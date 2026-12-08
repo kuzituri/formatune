@@ -46,9 +46,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.formatune.app.R
 import com.formatune.app.audio.EngineSnapshot
 import com.formatune.app.audio.LoopMode
 import com.formatune.app.audio.VoiceInfo
@@ -112,7 +114,7 @@ fun ControlsScreen(
                                 tint = MaterialTheme.colorScheme.primary,
                             )
                             Text(
-                                text = "Channel Mixer",
+                                text = stringResource(R.string.controls_channel_mixer),
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.SemiBold,
                             )
@@ -135,13 +137,13 @@ fun ControlsScreen(
                         TextButton(onClick = onResetMixer) {
                             Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.size(4.dp))
-                            Text("Reset")
+                            Text(stringResource(R.string.btn_reset))
                         }
                     }
 
                     if (snapshot.voices.isEmpty()) {
                         Text(
-                            text = "Load a track to inspect sound chip channels.",
+                            text = stringResource(R.string.controls_mixer_empty),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -193,7 +195,7 @@ fun ControlsScreen(
                                 tint = MaterialTheme.colorScheme.primary,
                             )
                             Text(
-                                text = "Tempo & Pitch",
+                                text = stringResource(R.string.controls_tempo_pitch),
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.SemiBold,
                             )
@@ -201,7 +203,7 @@ fun ControlsScreen(
                         TextButton(onClick = onResetTempoPitch) {
                             Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.size(4.dp))
-                            Text("Reset")
+                            Text(stringResource(R.string.btn_reset))
                         }
                     }
 
@@ -224,16 +226,15 @@ fun ControlsScreen(
                             )
                             Column {
                                 Text(
-                                    text = "Link Tempo & Pitch (Tape Speed)",
+                                    text = stringResource(R.string.controls_link_tempo_pitch),
                                     style = MaterialTheme.typography.bodyMedium,
                                     fontWeight = FontWeight.Medium,
                                 )
                                 Text(
-                                    text = if (cfg.linkTempoPitch) {
-                                        "Speed & pitch move together"
-                                    } else {
-                                        "Independent tempo and pitch control"
-                                    },
+                                    text = stringResource(
+                                        if (cfg.linkTempoPitch) R.string.controls_link_on_desc
+                                        else R.string.controls_link_off_desc
+                                    ),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -251,7 +252,7 @@ fun ControlsScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Text("Tempo", style = MaterialTheme.typography.labelLarge)
+                            Text(stringResource(R.string.controls_tempo), style = MaterialTheme.typography.labelLarge)
                             Text(
                                 text = String.format(Locale.US, "%.2fx", cfg.tempo),
                                 style = MaterialTheme.typography.labelLarge,
@@ -290,9 +291,9 @@ fun ControlsScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text("Pitch", style = MaterialTheme.typography.labelLarge)
+                            Text(stringResource(R.string.controls_pitch), style = MaterialTheme.typography.labelLarge)
                             Text(
-                                text = String.format(Locale.US, "%+.1f semitones", cfg.pitchSemitones),
+                                text = stringResource(R.string.controls_semitones, cfg.pitchSemitones),
                                 style = MaterialTheme.typography.labelLarge,
                                 color = MaterialTheme.colorScheme.primary,
                                 fontWeight = FontWeight.Bold,
@@ -333,7 +334,7 @@ fun ControlsScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Text("Stereo Separation", style = MaterialTheme.typography.labelLarge)
+                            Text(stringResource(R.string.controls_stereo_separation), style = MaterialTheme.typography.labelLarge)
                             Text(
                                 text = "${(cfg.stereoDepth * 100).roundToInt()}%",
                                 style = MaterialTheme.typography.labelLarge,
@@ -357,12 +358,12 @@ fun ControlsScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Hardware Echo / Reverb",
+                                text = stringResource(R.string.controls_hardware_echo),
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.Medium,
                             )
                             Text(
-                                text = "SNES SPC700 Echo & PlayStation SPU Reverb",
+                                text = stringResource(R.string.controls_hardware_echo_desc),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -401,7 +402,7 @@ fun ControlsScreen(
                             tint = MaterialTheme.colorScheme.primary,
                         )
                         Text(
-                            text = "Loop & Fade",
+                            text = stringResource(R.string.controls_loop_fade),
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold,
                         )
@@ -414,21 +415,21 @@ fun ControlsScreen(
                             onClick = { onLoopModeChange(false) },
                             shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
                             icon = { Icon(Icons.Rounded.Repeat, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                            label = { Text("Finite + Fade") },
+                            label = { Text(stringResource(R.string.controls_loop_finite)) },
                         )
                         SegmentedButton(
                             selected = isInfinite,
                             onClick = { onLoopModeChange(true) },
                             shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
                             icon = { Icon(Icons.Rounded.AllInclusive, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                            label = { Text("Infinite ∞") },
+                            label = { Text(stringResource(R.string.controls_loop_infinite)) },
                         )
                     }
 
                     // Loop Count Chips
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            text = "Loop Count (when loop metadata exists)",
+                            text = stringResource(R.string.controls_loop_count),
                             style = MaterialTheme.typography.labelLarge,
                         )
                         FlowRow(
@@ -451,9 +452,9 @@ fun ControlsScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Text("Fade-out Duration", style = MaterialTheme.typography.labelLarge)
+                            Text(stringResource(R.string.controls_fade_duration), style = MaterialTheme.typography.labelLarge)
                             Text(
-                                text = if (cfg.fadeSecs == 0) "Off" else "${cfg.fadeSecs}s",
+                                text = if (cfg.fadeSecs == 0) stringResource(R.string.label_off) else "${cfg.fadeSecs}s",
                                 style = MaterialTheme.typography.labelLarge,
                                 color = MaterialTheme.colorScheme.primary,
                                 fontWeight = FontWeight.Bold,
@@ -474,7 +475,7 @@ fun ControlsScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Text("Default Track Length", style = MaterialTheme.typography.labelLarge)
+                            Text(stringResource(R.string.controls_default_length), style = MaterialTheme.typography.labelLarge)
                             Text(
                                 text = "${cfg.defaultLengthSecs}s",
                                 style = MaterialTheme.typography.labelLarge,

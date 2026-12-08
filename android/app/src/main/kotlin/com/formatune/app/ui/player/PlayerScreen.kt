@@ -71,9 +71,11 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.formatune.app.R
 import com.formatune.app.audio.EngineSnapshot
 import com.formatune.app.audio.LoopMode
 import java.util.Locale
@@ -173,7 +175,7 @@ fun PlayerScreen(
                                 shape = RoundedCornerShape(10.dp),
                             ) {
                                 Text(
-                                    text = "Fading…",
+                                    text = stringResource(R.string.player_fading),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onTertiaryContainer,
                                     fontWeight = FontWeight.Bold,
@@ -186,7 +188,7 @@ fun PlayerScreen(
                                 shape = RoundedCornerShape(10.dp),
                             ) {
                                 Text(
-                                    text = "∞ Loop",
+                                    text = stringResource(R.string.player_infinite_loop_badge),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSecondaryContainer,
                                     fontWeight = FontWeight.SemiBold,
@@ -200,7 +202,7 @@ fun PlayerScreen(
                         ) {
                             Icon(
                                 imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                                contentDescription = "Toggle Favorite",
+                                contentDescription = stringResource(R.string.cd_favorite),
                                 tint = if (isFavorite) {
                                     MaterialTheme.colorScheme.primary
                                 } else {
@@ -215,7 +217,7 @@ fun PlayerScreen(
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Info,
-                                contentDescription = "Track Details",
+                                contentDescription = stringResource(R.string.cd_track_details),
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(20.dp),
                             )
@@ -334,7 +336,11 @@ fun PlayerScreen(
                                     tint = MaterialTheme.colorScheme.primary,
                                 )
                                 Text(
-                                    text = "Subtrack ${snapshot.metadata.trackIndex + 1} / ${snapshot.metadata.trackCount}",
+                                    text = stringResource(
+                                        R.string.player_subtrack_counter,
+                                        snapshot.metadata.trackIndex + 1,
+                                        snapshot.metadata.trackCount,
+                                    ),
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.SemiBold,
                                 )
@@ -382,7 +388,7 @@ fun PlayerScreen(
                 )
                 Text(
                     text = if (isInfinite) {
-                        "∞  (Loop ${formatTimeMs(durationMs)})"
+                        stringResource(R.string.player_infinite_duration, formatTimeMs(durationMs))
                     } else {
                         formatTimeMs(durationMs)
                     },
@@ -466,7 +472,7 @@ fun PlayerScreen(
         ) {
             AssistChip(
                 onClick = onOpenControls,
-                label = { Text("$activeVoices / $totalVoices ch") },
+                label = { Text(stringResource(R.string.player_chip_channels, activeVoices, totalVoices)) },
                 leadingIcon = {
                     Icon(Icons.Rounded.GraphicEq, contentDescription = null, modifier = Modifier.size(18.dp))
                 },
@@ -492,9 +498,9 @@ fun PlayerScreen(
                 label = {
                     Text(
                         if (isInfinite) {
-                            "Infinite Loop"
+                            stringResource(R.string.player_chip_infinite)
                         } else {
-                            "${snapshot.config.loopCount}x • ${snapshot.config.fadeSecs}s fade"
+                            stringResource(R.string.player_chip_finite, snapshot.config.loopCount, snapshot.config.fadeSecs)
                         },
                     )
                 },
@@ -515,7 +521,7 @@ fun PlayerScreen(
                     .padding(horizontal = 16.dp, vertical = 8.dp),
             ) {
                 Text(
-                    text = "Subtracks (${snapshot.subtracks.size})",
+                    text = stringResource(R.string.player_subtracks_title, snapshot.subtracks.size),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
@@ -562,16 +568,16 @@ fun PlayerScreen(
         ModalBottomSheet(onDismissRequest = { showTrackInfoSheet = false }) {
             val m = snapshot.metadata
             val rows = listOfNotNull(
-                "File" to snapshot.fileName,
-                "Format" to m.format,
-                "System / Engine" to m.system.ifBlank { null },
-                "Title" to m.song.ifBlank { null },
-                "Game / Album" to m.game.ifBlank { null },
-                "Author" to m.author.ifBlank { null },
-                "Copyright" to m.copyright.ifBlank { null },
-                "Comment" to m.comment.ifBlank { null },
-                "Voices / Channels" to "${snapshot.voices.size} channels",
-                "Effective Duration" to formatTimeMs(snapshot.effectiveDurationMs),
+                stringResource(R.string.detail_file) to snapshot.fileName,
+                stringResource(R.string.detail_format) to m.format,
+                stringResource(R.string.detail_system) to m.system.ifBlank { null },
+                stringResource(R.string.detail_title) to m.song.ifBlank { null },
+                stringResource(R.string.detail_game) to m.game.ifBlank { null },
+                stringResource(R.string.detail_author) to m.author.ifBlank { null },
+                stringResource(R.string.detail_copyright) to m.copyright.ifBlank { null },
+                stringResource(R.string.detail_comment) to m.comment.ifBlank { null },
+                stringResource(R.string.detail_voices) to stringResource(R.string.detail_voices_count, snapshot.voices.size),
+                stringResource(R.string.detail_duration) to formatTimeMs(snapshot.effectiveDurationMs),
             ).filter { it.second != null }
 
             Column(
@@ -581,7 +587,7 @@ fun PlayerScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    text = "Track Details",
+                    text = stringResource(R.string.player_track_details_title),
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
                 )

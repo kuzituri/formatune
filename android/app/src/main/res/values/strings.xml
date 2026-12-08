@@ -1,3 +1,115 @@
 <resources>
     <string name="app_name">Formatune</string>
+
+    <!-- Navigation Tabs -->
+    <string name="tab_player">Player</string>
+    <string name="tab_controls">Mixer &amp; DSP</string>
+    <string name="tab_library">Library</string>
+
+    <!-- Common -->
+    <string name="cd_settings">Decoder &amp; Engine Settings</string>
+    <string name="cd_play">Play</string>
+    <string name="cd_pause">Pause</string>
+    <string name="cd_next">Next</string>
+    <string name="cd_previous">Previous</string>
+    <string name="cd_favorite">Favorite</string>
+    <string name="cd_track_details">Track Details</string>
+    <string name="cd_toggle_infinite_loop">Toggle Infinite Loop</string>
+    <string name="cd_open_mixer">Open Mixer &amp; DSP</string>
+    <string name="cd_prev_subtrack">Previous subtrack</string>
+    <string name="cd_next_subtrack">Next subtrack</string>
+    <string name="cd_clear_search">Clear search</string>
+    <string name="cd_up_folder">Up one folder</string>
+    <string name="cd_remove_folder">Remove folder</string>
+    <string name="btn_reset">Reset</string>
+    <string name="label_off">Off</string>
+
+    <!-- Player Screen -->
+    <string name="player_fading">Fading…</string>
+    <string name="player_infinite_loop_badge">∞ Loop</string>
+    <string name="player_subtrack_counter">Subtrack %1$d / %2$d</string>
+    <string name="player_infinite_duration">∞ (Loop %1$s)</string>
+    <string name="player_chip_channels">%1$d / %2$d ch</string>
+    <string name="player_chip_infinite">Infinite Loop</string>
+    <string name="player_chip_finite">%1$dx • %2$ds fade</string>
+    <string name="player_subtracks_title">Subtracks (%1$d)</string>
+    <string name="player_track_details_title">Track Details</string>
+    <string name="detail_file">File</string>
+    <string name="detail_format">Format</string>
+    <string name="detail_system">System / Engine</string>
+    <string name="detail_title">Title</string>
+    <string name="detail_game">Game / Album</string>
+    <string name="detail_author">Author</string>
+    <string name="detail_copyright">Copyright</string>
+    <string name="detail_comment">Comment</string>
+    <string name="detail_voices">Voices / Channels</string>
+    <string name="detail_voices_count">%1$d channels</string>
+    <string name="detail_duration">Effective Duration</string>
+
+    <!-- Controls Screen (Mixer & DSP) -->
+    <string name="controls_channel_mixer">Channel Mixer</string>
+    <string name="controls_mixer_empty">Load a track to inspect sound chip channels.</string>
+    <string name="controls_tempo_pitch">Tempo &amp; Pitch</string>
+    <string name="controls_link_tempo_pitch">Link Tempo &amp; Pitch (Tape Speed)</string>
+    <string name="controls_link_on_desc">Speed &amp; pitch move together</string>
+    <string name="controls_link_off_desc">Independent tempo and pitch control</string>
+    <string name="controls_tempo">Tempo</string>
+    <string name="controls_pitch">Pitch</string>
+    <string name="controls_semitones">%1$+.1f semitones</string>
+    <string name="controls_stereo_separation">Stereo Separation</string>
+    <string name="controls_hardware_echo">Hardware Echo / Reverb</string>
+    <string name="controls_hardware_echo_desc">SNES SPC700 Echo &amp; PlayStation SPU Reverb</string>
+    <string name="controls_loop_fade">Loop &amp; Fade</string>
+    <string name="controls_loop_finite">Finite + Fade</string>
+    <string name="controls_loop_infinite">Infinite ∞</string>
+    <string name="controls_loop_count">Loop Count (when loop metadata exists)</string>
+    <string name="controls_fade_duration">Fade-out Duration</string>
+    <string name="controls_default_length">Default Track Length</string>
+
+    <!-- Library Folder Browser -->
+    <string name="library_add_folder">Add Folder</string>
+    <string name="library_open_file">Open File</string>
+    <string name="library_root_folders">Folders</string>
+    <string name="library_search_root">Search folders or files…</string>
+    <string name="library_search_folder">Filter in %1$s…</string>
+    <string name="library_count_both">%1$d dirs • %2$d tracks</string>
+    <string name="library_count_dirs">%1$d folders</string>
+    <string name="library_count_tracks">%1$d tracks</string>
+    <string name="library_favorites">Favorites</string>
+    <string name="library_all_files">All Files</string>
+    <string name="library_empty_root_title">No folders added yet</string>
+    <string name="library_empty_root_desc">Tap \'Add Folder\' to browse your music folders directly.</string>
+    <string name="library_empty_folder_title">No matching audio files in this folder</string>
+    <string name="library_empty_folder_desc">Try toggling \'All Files\' to show uncommon game audio extensions.</string>
+
+    <!-- Decoder & Engine Settings Sheet -->
+    <string name="settings_title">Decoder &amp; Engine Settings</string>
+    <string name="settings_gme_header">GME (SPC / NSF / GBS / VGM)</string>
+    <string name="settings_gme_accuracy">High-Accuracy Synthesis</string>
+    <string name="settings_gme_accuracy_desc">Higher precision SPC700 / NES chip emulation</string>
+    <string name="settings_vgmstream_header">VGMStream (FSB / SVS / PSH / BRSTM / ADX)</string>
+    <string name="settings_vgmstream_ignore_loop">Ignore Embedded Loop</string>
+    <string name="settings_vgmstream_ignore_loop_desc">Play stream once without looping</string>
+    <string name="settings_vgmstream_force_loop">Force Full-Track Loop</string>
+    <string name="settings_vgmstream_force_loop_desc">Loop streams even when no loop points are embedded</string>
+    <string name="settings_xmp_header">libxmp (MOD / XM / S3M / IT)</string>
+    <string name="settings_xmp_interp">Resampling Interpolation</string>
+    <string name="settings_xmp_interp_nearest">Nearest</string>
+    <string name="settings_xmp_interp_linear">Linear</string>
+    <string name="settings_xmp_interp_spline">Cubic Spline</string>
+    <string name="settings_xmp_dsp">Amiga / DSP Low-Pass Filter</string>
+    <string name="settings_xmp_dsp_desc">Classic warm hardware filter on tracker samples</string>
+    <string name="settings_xmp_stereo">Tracker Stereo Separation</string>
+    <string name="settings_psf_header">PlayStation PSF / PSF2</string>
+    <string name="settings_psf_prefer_hle">Prefer Built-in HLE BIOS (sexypsf)</string>
+    <string name="settings_psf_prefer_hle_desc">Use built-in open-source HLE BIOS for PSF1 even when custom BIOS is loaded</string>
+    <string name="settings_psf_bios_loaded">Custom hebios.bin loaded (available for PSF1 &amp; PSF2).</string>
+    <string name="settings_psf_bios_builtin">Built-in open-source HLE BIOS active for PSF1. Optional custom hebios.bin is only needed for PSF2.</string>
+    <string name="settings_psf_bios_replace">Replace Custom BIOS</string>
+    <string name="settings_psf_bios_load">Load Custom BIOS (Optional)</string>
+    <string name="settings_midi_header">MIDI SoundFont (.sf2)</string>
+    <string name="settings_midi_sf2_loaded">Loaded: %1$s</string>
+    <string name="settings_midi_sf2_empty">No SoundFont loaded. Select a .sf2 file to play General MIDI tracks.</string>
+    <string name="settings_midi_sf2_change">Change SoundFont (.sf2)</string>
+    <string name="settings_midi_sf2_select">Select SoundFont (.sf2)</string>
 </resources>

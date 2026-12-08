@@ -50,9 +50,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.formatune.app.R
 import com.formatune.app.data.BrowserEntry
 import com.formatune.app.data.BrowserLocation
 import com.formatune.app.data.LibraryItem
@@ -126,7 +128,7 @@ fun LibraryScreen(
                     ) {
                         Icon(Icons.Rounded.CreateNewFolder, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.size(6.dp))
-                        Text("Add Folder")
+                        Text(stringResource(R.string.library_add_folder))
                     }
 
                     OutlinedButton(
@@ -136,7 +138,7 @@ fun LibraryScreen(
                     ) {
                         Icon(Icons.Rounded.AudioFile, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.size(6.dp))
-                        Text("Open File")
+                        Text(stringResource(R.string.library_open_file))
                     }
                 }
                 if (isScanning) {
@@ -162,7 +164,7 @@ fun LibraryScreen(
                         IconButton(onClick = onNavigateUp, modifier = Modifier.size(36.dp)) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                contentDescription = "Up one folder",
+                                contentDescription = stringResource(R.string.cd_up_folder),
                             )
                         }
                         Row(
@@ -183,11 +185,11 @@ fun LibraryScreen(
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.Home,
-                                        contentDescription = "Root",
+                                        contentDescription = stringResource(R.string.library_root_folders),
                                         modifier = Modifier.size(15.dp),
                                     )
                                     Text(
-                                        text = "Folders",
+                                        text = stringResource(R.string.library_root_folders),
                                         style = MaterialTheme.typography.labelMedium,
                                     )
                                 }
@@ -239,15 +241,15 @@ fun LibraryScreen(
                     onValueChange = { searchQuery = it },
                     placeholder = {
                         Text(
-                            if (browserStack.isEmpty()) "Search folders or files…"
-                            else "Filter in ${browserStack.last().label}…"
+                            if (browserStack.isEmpty()) stringResource(R.string.library_search_root)
+                            else stringResource(R.string.library_search_folder, browserStack.last().label)
                         )
                     },
                     leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                     trailingIcon = {
                         if (searchQuery.isNotEmpty()) {
                             IconButton(onClick = { searchQuery = "" }) {
-                                Icon(Icons.Rounded.Close, contentDescription = "Clear search")
+                                Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.cd_clear_search))
                             }
                         }
                     },
@@ -265,9 +267,13 @@ fun LibraryScreen(
                         onClick = { favoritesOnly = false },
                         label = {
                             Text(
-                                if (folderCount > 0 && trackCount > 0) "$folderCount dirs • $trackCount tracks"
-                                else if (folderCount > 0) "$folderCount folders"
-                                else "$trackCount tracks"
+                                if (folderCount > 0 && trackCount > 0) {
+                                    stringResource(R.string.library_count_both, folderCount, trackCount)
+                                } else if (folderCount > 0) {
+                                    stringResource(R.string.library_count_dirs, folderCount)
+                                } else {
+                                    stringResource(R.string.library_count_tracks, trackCount)
+                                }
                             )
                         },
                     )
@@ -281,13 +287,13 @@ fun LibraryScreen(
                                 modifier = Modifier.size(16.dp),
                             )
                         },
-                        label = { Text("Favorites") },
+                        label = { Text(stringResource(R.string.library_favorites)) },
                     )
                     if (browserStack.isNotEmpty() && !browserStack.last().isBuiltinSamples) {
                         FilterChip(
                             selected = showAllFiles,
                             onClick = { onToggleShowAllFiles(!showAllFiles) },
-                            label = { Text("All Files") },
+                            label = { Text(stringResource(R.string.library_all_files)) },
                         )
                     }
                 }
@@ -308,20 +314,18 @@ fun LibraryScreen(
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Text(
-                            text = if (browserStack.isEmpty()) {
-                                "No folders added yet"
-                            } else {
-                                "No matching audio files in this folder"
-                            },
+                            text = stringResource(
+                                if (browserStack.isEmpty()) R.string.library_empty_root_title
+                                else R.string.library_empty_folder_title
+                            ),
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Medium,
                         )
                         Text(
-                            text = if (browserStack.isEmpty()) {
-                                "Tap 'Add Folder' to browse your music folders directly."
-                            } else {
-                                "Try toggling 'All Files' to show uncommon game audio extensions."
-                            },
+                            text = stringResource(
+                                if (browserStack.isEmpty()) R.string.library_empty_root_desc
+                                else R.string.library_empty_folder_desc
+                            ),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

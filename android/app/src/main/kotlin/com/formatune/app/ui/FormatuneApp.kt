@@ -57,20 +57,22 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.formatune.app.R
 import com.formatune.app.audio.AudioPlayerController
 import com.formatune.app.audio.EngineSnapshot
 import com.formatune.app.ui.controls.ControlsScreen
 import com.formatune.app.ui.library.LibraryScreen
 import com.formatune.app.ui.player.PlayerScreen
 
-enum class FormatuneTab(val label: String) {
-    PLAYER("Player"),
-    CONTROLS("Mixer & DSP"),
-    LIBRARY("Library"),
+enum class FormatuneTab(val labelRes: Int) {
+    PLAYER(R.string.tab_player),
+    CONTROLS(R.string.tab_controls),
+    LIBRARY(R.string.tab_library),
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -168,7 +170,7 @@ fun FormatuneApp() {
                     IconButton(onClick = { showEngineSettings = true }) {
                         Icon(
                             imageVector = Icons.Rounded.Settings,
-                            contentDescription = "Engine Settings",
+                            contentDescription = stringResource(R.string.cd_settings),
                         )
                     }
                 },
@@ -191,20 +193,20 @@ fun FormatuneApp() {
                     NavigationBarItem(
                         selected = selectedTab == FormatuneTab.PLAYER,
                         onClick = { selectedTab = FormatuneTab.PLAYER },
-                        icon = { Icon(Icons.Rounded.GraphicEq, contentDescription = "Player") },
-                        label = { Text(FormatuneTab.PLAYER.label) },
+                        icon = { Icon(Icons.Rounded.GraphicEq, contentDescription = stringResource(R.string.tab_player)) },
+                        label = { Text(stringResource(FormatuneTab.PLAYER.labelRes)) },
                     )
                     NavigationBarItem(
                         selected = selectedTab == FormatuneTab.CONTROLS,
                         onClick = { selectedTab = FormatuneTab.CONTROLS },
-                        icon = { Icon(Icons.Rounded.Tune, contentDescription = "Mixer & DSP") },
-                        label = { Text(FormatuneTab.CONTROLS.label) },
+                        icon = { Icon(Icons.Rounded.Tune, contentDescription = stringResource(R.string.tab_controls)) },
+                        label = { Text(stringResource(FormatuneTab.CONTROLS.labelRes)) },
                     )
                     NavigationBarItem(
                         selected = selectedTab == FormatuneTab.LIBRARY,
                         onClick = { selectedTab = FormatuneTab.LIBRARY },
-                        icon = { Icon(Icons.Rounded.LibraryMusic, contentDescription = "Library") },
-                        label = { Text(FormatuneTab.LIBRARY.label) },
+                        icon = { Icon(Icons.Rounded.LibraryMusic, contentDescription = stringResource(R.string.tab_library)) },
+                        label = { Text(stringResource(FormatuneTab.LIBRARY.labelRes)) },
                     )
                 }
             }
@@ -291,7 +293,7 @@ fun FormatuneApp() {
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 Text(
-                    text = "Decoder & Engine Settings",
+                    text = stringResource(R.string.settings_title),
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.SemiBold,
                 )
@@ -299,21 +301,21 @@ fun FormatuneApp() {
                 // 1. GME (SPC / NSF / GBS / VGM)
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        text = "GME (SPC / NSF / GBS / VGM)",
+                        text = stringResource(R.string.settings_gme_header),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Medium,
                     )
                     SettingsSwitchRow(
-                        title = "High-Accuracy Synthesis",
-                        subtitle = "Higher precision SPC700 / NES chip emulation",
+                        title = stringResource(R.string.settings_gme_accuracy),
+                        subtitle = stringResource(R.string.settings_gme_accuracy_desc),
                         checked = ds.gmeAccuracy,
                         onCheckedChange = {
                             AudioPlayerController.updateDecoderSettings(ds.copy(gmeAccuracy = it))
                         },
                     )
                     SettingsSwitchRow(
-                        title = "Hardware Echo / Reverb",
-                        subtitle = "SNES SPC700 echo & PS1/PS2 SPU reverb",
+                        title = stringResource(R.string.controls_hardware_echo),
+                        subtitle = stringResource(R.string.controls_hardware_echo_desc),
                         checked = snapshot.config.echoEnabled,
                         onCheckedChange = { AudioPlayerController.setEchoEnabled(it) },
                     )
@@ -324,13 +326,13 @@ fun FormatuneApp() {
                 // 2. VGMStream (FSB / SVS / PSH / BRSTM / ADX / HCA)
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        text = "VGMStream (FSB / SVS / PSH / BRSTM / ADX)",
+                        text = stringResource(R.string.settings_vgmstream_header),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Medium,
                     )
                     SettingsSwitchRow(
-                        title = "Ignore Embedded Loop",
-                        subtitle = "Play stream once without looping",
+                        title = stringResource(R.string.settings_vgmstream_ignore_loop),
+                        subtitle = stringResource(R.string.settings_vgmstream_ignore_loop_desc),
                         checked = ds.vgmstreamIgnoreLoop,
                         onCheckedChange = {
                             AudioPlayerController.updateDecoderSettings(
@@ -342,8 +344,8 @@ fun FormatuneApp() {
                         },
                     )
                     SettingsSwitchRow(
-                        title = "Force Full-Track Loop",
-                        subtitle = "Loop streams even when no loop points are embedded",
+                        title = stringResource(R.string.settings_vgmstream_force_loop),
+                        subtitle = stringResource(R.string.settings_vgmstream_force_loop_desc),
                         checked = ds.vgmstreamForceLoop,
                         onCheckedChange = {
                             AudioPlayerController.updateDecoderSettings(
@@ -361,29 +363,33 @@ fun FormatuneApp() {
                 // 3. libxmp (Tracker: MOD / XM / S3M / IT)
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "libxmp (MOD / XM / S3M / IT)",
+                        text = stringResource(R.string.settings_xmp_header),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Medium,
                     )
                     Text(
-                        text = "Resampling Interpolation",
+                        text = stringResource(R.string.settings_xmp_interp),
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(0 to "Nearest", 1 to "Linear", 2 to "Cubic Spline").forEach { (mode, label) ->
+                        listOf(
+                            0 to R.string.settings_xmp_interp_nearest,
+                            1 to R.string.settings_xmp_interp_linear,
+                            2 to R.string.settings_xmp_interp_spline,
+                        ).forEach { (mode, labelRes) ->
                             FilterChip(
                                 selected = ds.xmpInterp == mode,
                                 onClick = {
                                     AudioPlayerController.updateDecoderSettings(ds.copy(xmpInterp = mode))
                                 },
-                                label = { Text(label) },
+                                label = { Text(stringResource(labelRes)) },
                             )
                         }
                     }
                     SettingsSwitchRow(
-                        title = "Amiga / DSP Low-Pass Filter",
-                        subtitle = "Classic warm hardware filter on tracker samples",
+                        title = stringResource(R.string.settings_xmp_dsp),
+                        subtitle = stringResource(R.string.settings_xmp_dsp_desc),
                         checked = ds.xmpDspLowpass,
                         onCheckedChange = {
                             AudioPlayerController.updateDecoderSettings(ds.copy(xmpDspLowpass = it))
@@ -395,7 +401,7 @@ fun FormatuneApp() {
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Text(
-                                text = "Tracker Stereo Separation",
+                                text = stringResource(R.string.settings_xmp_stereo),
                                 style = MaterialTheme.typography.bodyMedium,
                             )
                             Text(
@@ -431,25 +437,24 @@ fun FormatuneApp() {
                             modifier = Modifier.size(20.dp),
                         )
                         Text(
-                            text = "PlayStation PSF / PSF2",
+                            text = stringResource(R.string.settings_psf_header),
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Medium,
                         )
                     }
                     SettingsSwitchRow(
-                        title = "Prefer Built-in HLE BIOS (sexypsf)",
-                        subtitle = "Use built-in open-source HLE BIOS for PSF1 even when custom BIOS is loaded",
+                        title = stringResource(R.string.settings_psf_prefer_hle),
+                        subtitle = stringResource(R.string.settings_psf_prefer_hle_desc),
                         checked = ds.psfPreferHle,
                         onCheckedChange = {
                             AudioPlayerController.updateDecoderSettings(ds.copy(psfPreferHle = it))
                         },
                     )
                     Text(
-                        text = if (snapshot.psfBiosLoaded) {
-                            "Custom hebios.bin loaded (available for PSF1 & PSF2)."
-                        } else {
-                            "Built-in open-source HLE BIOS active for PSF1. Optional custom hebios.bin is only needed for PSF2."
-                        },
+                        text = stringResource(
+                            if (snapshot.psfBiosLoaded) R.string.settings_psf_bios_loaded
+                            else R.string.settings_psf_bios_builtin
+                        ),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -457,7 +462,12 @@ fun FormatuneApp() {
                         onClick = { openBiosLauncher.launch(arrayOf("*/*")) },
                         shape = RoundedCornerShape(12.dp),
                     ) {
-                        Text(if (snapshot.psfBiosLoaded) "Replace Custom BIOS" else "Load Custom BIOS (Optional)")
+                        Text(
+                            stringResource(
+                                if (snapshot.psfBiosLoaded) R.string.settings_psf_bios_replace
+                                else R.string.settings_psf_bios_load
+                            )
+                        )
                     }
                 }
 
@@ -476,16 +486,16 @@ fun FormatuneApp() {
                             modifier = Modifier.size(20.dp),
                         )
                         Text(
-                            text = "MIDI SoundFont (.sf2)",
+                            text = stringResource(R.string.settings_midi_header),
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Medium,
                         )
                     }
                     Text(
                         text = if (snapshot.soundfontLoaded) {
-                            "Loaded: ${snapshot.soundfontName}"
+                            stringResource(R.string.settings_midi_sf2_loaded, snapshot.soundfontName)
                         } else {
-                            "No SoundFont loaded. Select a .sf2 file to play General MIDI tracks."
+                            stringResource(R.string.settings_midi_sf2_empty)
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -494,7 +504,12 @@ fun FormatuneApp() {
                         onClick = { openSoundFontLauncher.launch(arrayOf("*/*")) },
                         shape = RoundedCornerShape(12.dp),
                     ) {
-                        Text(if (snapshot.soundfontLoaded) "Change SoundFont (.sf2)" else "Select SoundFont (.sf2)")
+                        Text(
+                            stringResource(
+                                if (snapshot.soundfontLoaded) R.string.settings_midi_sf2_change
+                                else R.string.settings_midi_sf2_select
+                            )
+                        )
                     }
                 }
             }
