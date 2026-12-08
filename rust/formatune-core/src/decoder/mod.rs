@@ -1,3 +1,4 @@
+pub mod aopsf;
 pub mod demo;
 pub mod ftm;
 pub mod gme;

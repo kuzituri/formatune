@@ -111,6 +111,14 @@ object MusicLibrary {
     val BUNDLED_ITEMS: List<LibraryItem> = listOf(
         BUILTIN_DEMO_ITEM,
         LibraryItem(
+            id = "asset:starlight_horizon.mptm",
+            title = "Starlight Horizon (OpenMPT)",
+            subtitle = "6ch OpenMPT Module • libopenmpt",
+            fileName = "starlight_horizon.mptm",
+            formatBadge = "MPTM",
+            source = LibraryItem.Source.AssetSample("samples/starlight_horizon.mptm"),
+        ),
+        LibraryItem(
             id = "asset:cyber_amiga.mod",
             title = "Cyber Amiga Dream (ProTracker)",
             subtitle = "4ch Amiga Module • libxmp",

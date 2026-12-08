@@ -8,10 +8,10 @@ Built with a **Rust audio core** (`formatune-core` + C/C++ open-source decoders 
 
 ## Features
 
-- **11 Open-Source Audio Engines** (details in [docs/DECODERS.md](docs/DECODERS.md)):
+- **12 Open-Source Audio Engines** (details in [docs/DECODERS.md](docs/DECODERS.md)):
   - **Game_Music_Emu (`libgme`)**: `SPC` (SNES 8ch S-DSP + hardware echo toggle), `NSF`, `NSFE`, `GBS`, `VGM`, `VGZ`, `HES`, `AY`, `GYM`, `KSS`, `SAP`
   - **vgmstream + libvorbis + dr_mp3**: `FSB` (FSB4/FSB5 MP3/Vorbis/ADPCM), `SVS`, `PSH`, `BRSTM`, `BCSTM`, `BFSTM`, `ADX`, `HCA`, `DSP`, `IDSP`, `VAG`, `XA`, `WAV`, `OGG`, `WEM`, `SCD`, `AWB`, `MSF`, `STR`, `AIX`, `GENH`, `HPS`, `AST`, `RSD`, `RWSD`, plus standalone `MP3` (in-memory `libstreamfile_t`, automatic loop points & multi-channel mute)
-  - **sexypsf (Built-in HLE PS1 BIOS)** + **Highly Experimental**: `PSF`, `MINIPSF` play out-of-the-box using the built-in open-source HLE PS1 BIOS (`sexypsf`); optional custom `hebios.bin` enables Highly Experimental for `PSF2`/`MINIPSF2` & 24ch SPU mute/solo (automatic `.psflib`/`.psf2lib` resolution in SAF folders)
+  - **sexypsf (Built-in HLE PS1 BIOS)** + **aopsf (Built-in HLE PS2)** + **Highly Experimental**: `PSF`, `MINIPSF`, `PSF2`, `MINIPSF2` play out-of-the-box without external BIOS files (`sexypsf` + `aopsf`); optional custom `hebios.bin` enables Highly Experimental for 24ch SPU mute/solo (automatic `.psflib`/`.psf2lib` resolution in SAF folders)
   - **libxmp & libopenmpt**: `MPTM` (OpenMPT extended modules, Ogg/MP3/FLAC samples, subsongs), `MOD`, `XM`, `S3M`, `IT`, `MED`, `STM`, `MTM`, `ULT`, `669`, `FAR`, `OKT`, `PTM`, `MDL`, `IMF`, `AMF`, `DBM`, `UMX` (50+ tracker formats, up to 32ch mute/solo, subsongs)
   - **viogsf, vio2sf & lazyusf2**: `GSF`/`MINIGSF` (GBA 6ch), `2SF`/`MINI2SF` (Nintendo DS 16ch), and `USF`/`MINIUSF` + `.usflib` (Nintendo 64, HLE/LLE RSP audio toggle)
   - **famitracker-cx**: `FTM`, `0CC`, `DNM` (FamiTracker, 0CC-FamiTracker & Dn-FamiTracker 2A03 + VRC6/VRC7/FDS/MMC5/N106, multi-track & per-channel mute/solo)
@@ -31,7 +31,7 @@ formatune/
 ├── rust/
 │   ├── formatune-core/           # Platform-independent Rust audio engine & DSP
 │   ├── formatune-android/        # Android JNI cdylib (libformatune.so)
-│   ├── formatune-*-sys/          # Static C/C++ FFI crates (gme, vgmstream, he, sexypsf, xmp, gsf, 2sf, usf, ftm, openmpt)
+│   ├── formatune-*-sys/          # Static C/C++ FFI crates (gme, vgmstream, he, sexypsf, aopsf, xmp, gsf, 2sf, usf, ftm, openmpt)
 │   └── vendor/                   # Git submodules for upstream open-source decoders
 └── android/                      # Kotlin + Jetpack Compose (Material 3) Android app
 ```
@@ -66,7 +66,7 @@ cd ../android
 ./gradlew assembleDebug
 ```
 
-> **Note**: PlayStation 1 `PSF`/`MINIPSF` playback works out-of-the-box with the built-in open-source HLE BIOS (`sexypsf`). Optional custom `hebios.bin` (for `PSF2`) and `.sf2` SoundFonts (for `MIDI`) can be configured under **Engine Settings (gear icon)**. No copyrighted BIOS or SoundFont files are included in this repository.
+> **Note**: PlayStation 1 (`PSF`/`MINIPSF`) and PlayStation 2 (`PSF2`/`MINIPSF2`) playback works out-of-the-box with the built-in open-source HLE engines (`sexypsf` and `aopsf`). Optional custom `hebios.bin` (for Highly Experimental) and `.sf2` SoundFonts (for `MIDI`) can be configured under **Engine Settings (gear icon)**. No copyrighted BIOS or SoundFont files are included in this repository.
 
 ---
 

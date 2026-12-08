@@ -1,7 +1,10 @@
 use std::ffi::{c_char, c_void, CStr};
 use std::ptr;
+use std::sync::Mutex;
 
 use formatune_ftm_sys as sys;
+
+static FTM_LOCK: Mutex<()> = Mutex::new(());
 
 use crate::decoder::AudioDecoder;
 use crate::metadata::TrackMetadata;
@@ -32,6 +35,7 @@ unsafe impl Send for FtmDecoder {}
 impl Drop for FtmDecoder {
     fn drop(&mut self) {
         if !self.handle.is_null() {
+            let _guard = FTM_LOCK.lock().unwrap_or_else(|e| e.into_inner());
             unsafe {
                 sys::ftm_close(self.handle);
             }
@@ -72,6 +76,7 @@ impl FtmDecoder {
 
         let sr = sample_rate.clamp(22_050, 96_000);
         let mut err_buf = [0 as c_char; 256];
+        let _guard = FTM_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let handle = unsafe {
             sys::ftm_open(
                 data.as_ptr(),
@@ -81,6 +86,7 @@ impl FtmDecoder {
                 err_buf.len(),
             )
         };
+        drop(_guard);
         if handle.is_null() {
             let reason = buf_to_string(&err_buf);
             if reason.is_empty() {
@@ -154,9 +160,11 @@ impl FtmDecoder {
         if self.raw_scratch.len() < samples {
             self.raw_scratch.resize(samples, 0);
         }
+        let _guard = FTM_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         unsafe {
             sys::ftm_render_stereo(self.handle, self.raw_scratch.as_mut_ptr(), frames as u32);
         }
+        drop(_guard);
         for i in 0..frames {
             self.resample_buf.push([
                 self.raw_scratch[i * 2] as f32,
@@ -181,10 +189,12 @@ impl AudioDecoder for FtmDecoder {
 
     fn start_track(&mut self, index: usize) -> Result<(), String> {
         let idx = index.min(self.track_count.saturating_sub(1));
+        let _guard = FTM_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         unsafe {
             sys::ftm_select_track(self.handle, idx as i32);
             sys::ftm_set_mute_mask(self.handle, self.mute_mask);
         }
+        drop(_guard);
         self.current_track = idx;
         self.resample_buf.clear();
         self.resample_phase = 0.0;
@@ -284,6 +294,7 @@ impl AudioDecoder for FtmDecoder {
         }
         let step = self.tempo;
         if (step - 1.0).abs() < 1e-6 && self.resample_buf.is_empty() {
+            let _guard = FTM_LOCK.lock().unwrap_or_else(|e| e.into_inner());
             unsafe {
                 sys::ftm_render_stereo(self.handle, out.as_mut_ptr(), out_frames as u32);
             }
@@ -503,21 +514,30 @@ mod tests {
         frames.extend(std::iter::repeat_n(0u8, channels - 1));
         push_block(&mut occ, "FRAMES", 3, &frames);
 
-        // PATTERNS (v5): pattern 0 and pattern 130 (>= 128)
+        // PATTERNS (v5): pattern 0 (with 0CC HOLD_INSTRUMENT 0x41, ECHO note 15, EF_SKIP out-of-range) and pattern 130 (>= 128)
         let mut patterns = Vec::new();
-        for pat in [0i32, 130i32] {
-            patterns.extend_from_slice(&0i32.to_le_bytes()); // track
-            patterns.extend_from_slice(&0i32.to_le_bytes()); // channel
-            patterns.extend_from_slice(&pat.to_le_bytes()); // pattern
-            patterns.extend_from_slice(&1i32.to_le_bytes()); // items = 1
-            patterns.extend_from_slice(&0i32.to_le_bytes()); // row = 0
-            patterns.push(1u8); // note = C
-            patterns.push(3u8); // octave = 3
-            patterns.push(0u8); // inst = 0
-            patterns.push(15u8); // vol = 15
-            patterns.push(0u8); // eff0 num
-            patterns.push(0u8); // eff0 param
-        }
+        // pattern 0: 3 items (rows 0, 1, 2)
+        patterns.extend_from_slice(&0i32.to_le_bytes()); // track
+        patterns.extend_from_slice(&0i32.to_le_bytes()); // channel
+        patterns.extend_from_slice(&0i32.to_le_bytes()); // pattern
+        patterns.extend_from_slice(&3i32.to_le_bytes()); // items = 3
+        // row 0: C-3 inst 0
+        patterns.extend_from_slice(&0i32.to_le_bytes());
+        patterns.extend_from_slice(&[1u8, 3u8, 0u8, 15u8, 0u8, 0u8]);
+        // row 1: HOLD_INSTRUMENT (0x41) + ECHO note (15)
+        patterns.extend_from_slice(&1i32.to_le_bytes());
+        patterns.extend_from_slice(&[15u8, 3u8, 0x41u8, 15u8, 0u8, 0u8]);
+        // row 2: EF_SKIP (3) with param 99 (> patternLength 64)
+        patterns.extend_from_slice(&2i32.to_le_bytes());
+        patterns.extend_from_slice(&[0u8, 0u8, 64u8, 16u8, 3u8, 99u8]);
+
+        // pattern 130 (>= 128): 1 item
+        patterns.extend_from_slice(&0i32.to_le_bytes()); // track
+        patterns.extend_from_slice(&0i32.to_le_bytes()); // channel
+        patterns.extend_from_slice(&130i32.to_le_bytes()); // pattern
+        patterns.extend_from_slice(&1i32.to_le_bytes()); // items = 1
+        patterns.extend_from_slice(&0i32.to_le_bytes()); // row = 0
+        patterns.extend_from_slice(&[1u8, 3u8, 0u8, 15u8, 0u8, 0u8]);
         push_block(&mut occ, "PATTERNS", 5, &patterns);
 
         // DPCM SAMPLES (v1)
@@ -537,8 +557,8 @@ mod tests {
         let meta = dec.track_metadata(0);
         assert_eq!(meta.song, "Test 0CC");
 
-        let mut out = vec![0i16; 512 * 2];
+        let mut out = vec![0i16; 4096 * 2];
         dec.render_i16(&mut out)
-            .expect("FtmDecoder should render .0cc stereo frames cleanly");
+            .expect("FtmDecoder should render .0cc stereo frames across rows without crash");
     }
 }

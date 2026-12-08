@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use crate::decoder::aopsf::AoPsf2Decoder;
 use crate::decoder::demo::DemoChiptuneDecoder;
 use crate::decoder::ftm::FtmDecoder;
 use crate::decoder::gme::GmeDecoder;
@@ -110,8 +111,13 @@ impl FormatuneEngine {
                     return Ok(self.snapshot());
                 }
                 0x02 => {
-                    let dec = PsfDecoder::open_bytes(data, self.sample_rate, file_name, lookup_lib)?;
-                    self.install_decoder(Box::new(dec), file_name.to_string())?;
+                    if has_psf_bios() && !self.config.decoder_settings.psf_prefer_hle {
+                        let dec = PsfDecoder::open_bytes(data, self.sample_rate, file_name, lookup_lib)?;
+                        self.install_decoder(Box::new(dec), file_name.to_string())?;
+                    } else {
+                        let dec = AoPsf2Decoder::open_bytes(data, self.sample_rate, file_name, lookup_lib)?;
+                        self.install_decoder(Box::new(dec), file_name.to_string())?;
+                    }
                     return Ok(self.snapshot());
                 }
                 0x21 => {

@@ -40,3 +40,6 @@
 [submodule "rust/vendor/openmpt"]
 	path = rust/vendor/openmpt
 	url = https://github.com/OpenMPT/openmpt.git
+[submodule "rust/vendor/aopsf"]
+	path = rust/vendor/aopsf
+	url = https://github.com/derselbst/aopsf.git

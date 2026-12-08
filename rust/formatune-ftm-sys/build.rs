@@ -159,7 +159,15 @@ fn main() {
         )
         .replace(
             "\t\t\tSetDataAtPattern(m_iTrack, pattern, channel, row, &note);",
-            "\t\t\tif (!skip_pattern) SetDataAtPattern(m_iTrack, pattern, channel, row, &note);",
+            "\t\t\tif (note.Note > RELEASE) note.Note = NONE;\n\t\t\tif (note.Octave >= OCTAVE_RANGE) note.Octave = OCTAVE_RANGE - 1;\n\t\t\tif (note.Instrument > MAX_INSTRUMENTS) note.Instrument = MAX_INSTRUMENTS;\n\t\t\tif (!skip_pattern) SetDataAtPattern(m_iTrack, pattern, channel, row, &note);",
+        )
+        .replace(
+            "unsigned int FtmDocument::GetEffColumns(unsigned int Channel) const\n{\n\tftkr_Assert(Channel < MAX_CHANNELS);\n\treturn m_pSelectedTune->GetEffectColumnCount(Channel);\n}",
+            "unsigned int FtmDocument::GetEffColumns(unsigned int Channel) const\n{\n\tif (Channel >= MAX_CHANNELS)\n\t\treturn 0;\n\tunsigned int c = m_pSelectedTune->GetEffectColumnCount(Channel);\n\treturn c < MAX_EFFECT_COLUMNS ? c : (MAX_EFFECT_COLUMNS - 1);\n}",
+        )
+        .replace(
+            "CInstrument *FtmDocument::GetInstrument(int Index)\n{\n\t// This may return a NULL pointer\n\tftkr_Assert(Index >= 0 && Index < MAX_INSTRUMENTS);\n\treturn m_pInstruments[Index];\n}",
+            "CInstrument *FtmDocument::GetInstrument(int Index)\n{\n\t// This may return a NULL pointer\n\tif (Index < 0 || Index >= MAX_INSTRUMENTS)\n\t\treturn NULL;\n\treturn m_pInstruments[Index];\n}",
         )
         .replace(
             "\tftm_Assert(count < MAX_SEQUENCES);",
@@ -181,6 +189,9 @@ fn main() {
             && patched_doc.contains("bool skip_pattern = (pattern >= MAX_PATTERN);")
             && patched_doc.contains("if (n < MAX_EFFECT_COLUMNS)")
             && patched_doc.contains("if (!skip_pattern) SetDataAtPattern")
+            && patched_doc.contains("if (note.Note > RELEASE) note.Note = NONE;")
+            && patched_doc.contains("return c < MAX_EFFECT_COLUMNS ? c : (MAX_EFFECT_COLUMNS - 1);")
+            && patched_doc.contains("if (Index < 0 || Index >= MAX_INSTRUMENTS)")
             && patched_doc.contains("ftm_Assert(count <= (MAX_SEQUENCES * SEQ_COUNT));")
             && patched_doc.contains("int Indices[MAX_SEQUENCES * SEQ_COUNT];"),
         "FtmDocument.cpp patches for FT 0.4.6 / 0CC / Dn variants did not apply"
@@ -216,8 +227,48 @@ fn main() {
     let patched_sg_path = out_dir.join("SoundGen_variants.cpp");
     std::fs::write(&patched_sg_path, patched_sg).expect("write patched SoundGen.cpp");
 
+    let tc_src = std::fs::read_to_string(core_dir.join("TrackerController.cpp"))
+        .expect("read TrackerController.cpp")
+        .replace("\r\n", "\n");
+    let patched_tc = tc_src
+        .replace(
+            "\tint channels = m_document->GetAvailableChannels();",
+            "\tint channels = m_document->GetAvailableChannels();\n\tif (channels > MAX_CHANNELS) channels = MAX_CHANNELS;",
+        )
+        .replace(
+            "\t\tif (!muted(i))\n\t\t{\n\t\t\tm_trackerChannels[i]->SetNote(note);\n\t\t}",
+            "\t\tif (!muted(i) && m_trackerChannels[i] != NULL)\n\t\t{\n\t\t\tm_trackerChannels[i]->SetNote(note);\n\t\t}",
+        )
+        .replace(
+            "\tm_jumpRow = row;",
+            "\tunsigned int patLen = m_document ? m_document->GetPatternLength() : MAX_PATTERN_LENGTH;\n\tm_jumpRow = (patLen > 0 && row < patLen) ? row : 0;",
+        )
+        .replace(
+            "\t\t\tm_tempoDecrement = (m_tempo * 24) / m_speed;  // 24 = 6 * 4",
+            "\t\t\tif (m_speed == 0) m_speed = 1;\n\t\t\tm_tempoDecrement = (m_tempo * 24) / m_speed;  // 24 = 6 * 4",
+        )
+        .replace(
+            "\tm_tempo = tempo;\n\tm_speed = speed;\n\n\tm_tempoAccum = 0;\n\tm_tempoDecrement = (tempo * 24) / speed;",
+            "\tm_tempo = tempo;\n\tm_speed = (speed == 0) ? 1 : speed;\n\n\tm_tempoAccum = 0;\n\tm_tempoDecrement = (tempo * 24) / m_speed;",
+        )
+        .replace(
+            "void TrackerController::setMuted(int channel_offset, bool mute)\n{\n\tif (mute && !m_muted[channel_offset])\n\t{\n\t\tstChanNote halt;\n\t\thalt.Instrument = MAX_INSTRUMENTS;\n\t\thalt.Note = HALT;\n\t\tm_trackerChannels[channel_offset]->SetNote(halt);\n\t}\n\tm_muted[channel_offset] = mute;\n}",
+            "void TrackerController::setMuted(int channel_offset, bool mute)\n{\n\tif (channel_offset < 0 || channel_offset >= MAX_CHANNELS) return;\n\tif (mute && !m_muted[channel_offset] && m_trackerChannels[channel_offset] != NULL)\n\t{\n\t\tstChanNote halt;\n\t\thalt.Instrument = MAX_INSTRUMENTS;\n\t\thalt.Note = HALT;\n\t\tm_trackerChannels[channel_offset]->SetNote(halt);\n\t}\n\tm_muted[channel_offset] = mute;\n}",
+        );
+    assert!(
+        patched_tc.contains("if (channels > MAX_CHANNELS) channels = MAX_CHANNELS;")
+            && patched_tc.contains("if (!muted(i) && m_trackerChannels[i] != NULL)")
+            && patched_tc.contains("m_jumpRow = (patLen > 0 && row < patLen) ? row : 0;")
+            && patched_tc.contains("if (m_speed == 0) m_speed = 1;")
+            && patched_tc.contains("m_speed = (speed == 0) ? 1 : speed;")
+            && patched_tc.contains("if (channel_offset < 0 || channel_offset >= MAX_CHANNELS) return;"),
+        "TrackerController.cpp patches for 0CC safety did not apply"
+    );
+    let patched_tc_path = out_dir.join("TrackerController_variants.cpp");
+    std::fs::write(&patched_tc_path, patched_tc).expect("write patched TrackerController.cpp");
+
     for f in &cpp_files {
-        if *f == "FtmDocument.cpp" || *f == "Instrument2A03.cpp" || *f == "SoundGen.cpp" {
+        if *f == "FtmDocument.cpp" || *f == "Instrument2A03.cpp" || *f == "SoundGen.cpp" || *f == "TrackerController.cpp" {
             continue;
         }
         cpp_build.file(core_dir.join(f));
@@ -226,6 +277,7 @@ fn main() {
     cpp_build.file(&patched_doc_path);
     cpp_build.file(&patched_inst_path);
     cpp_build.file(&patched_sg_path);
+    cpp_build.file(&patched_tc_path);
     cpp_build.file(manifest_dir.join("ftm_bridge.cpp"));
     cpp_build.compile("ftm_core");
 }

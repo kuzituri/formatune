@@ -10,6 +10,7 @@ Formatune is built upon the following open-source libraries and projects. We are
 | **dr_mp3 (`dr_libs`)** | Public Domain / MIT-0 | https://github.com/mackron/dr_libs | Standalone MP3 decoding and MPEG Layer III backend for vgmstream (FSB4/FSB5 MP3) |
 | **Highly Experimental** | GPL-3.0 | https://gitlab.com/kode54/highly_experimental | PlayStation 1 & 2 (PSF / PSF2) emulation (with optional custom `hebios.bin`) |
 | **sexypsf** | GPL-2.0 | https://github.com/CoreDumpling/sexypsf | Built-in open-source HLE PS1 BIOS for zero-setup PSF1 / MINIPSF playback |
+| **aopsf** | BSD-3-Clause | https://github.com/derselbst/aopsf | Built-in open-source HLE PS2 IOP/SPU2 engine for zero-setup PSF2 / MINIPSF2 playback |
 | **psflib** | MIT | https://gitlab.com/kode54/psflib | PSF specification reference |
 | **libxmp** | LGPL-2.1 | https://github.com/libxmp/libxmp | Tracker module decoding (MOD, XM, S3M, IT, MED, STM, MTM, ULT, 669, FAR, etc.) |
 | **libopenmpt** | BSD-3-Clause | https://github.com/OpenMPT/openmpt | OpenMPT extended tracker module decoding (MPTM, subsongs, compressed/Ogg/MP3 samples, IT/XM fallback) |
@@ -23,4 +24,4 @@ Formatune is built upon the following open-source libraries and projects. We are
 
 Formatune as a combined work is distributed under the **GNU General Public License v3.0** (see [LICENSE](LICENSE)).
 
-> **Note on BIOS & SoundFonts**: Formatune includes an open-source HLE PS1 BIOS (`sexypsf`) so `.psf`/`.minipsf` tracks play out-of-the-box without external files. Formatune does **not** bundle any proprietary console BIOS images (`hebios.bin` / PS2 BIOS) or copyrighted SoundFont (`.sf2`) files; optional custom BIOS (for PSF2) and SoundFonts can be loaded via **Settings (gear icon)**.
+> **Note on BIOS & SoundFonts**: Formatune includes open-source HLE engines (`sexypsf` for PS1 and `aopsf` for PS2) so `.psf`/`.minipsf` and `.psf2`/`.minipsf2` tracks play out-of-the-box without external files. Formatune does **not** bundle any proprietary console BIOS images (`hebios.bin`) or copyrighted SoundFont (`.sf2`) files; optional custom BIOS (for Highly Experimental) and SoundFonts can be loaded via **Settings (gear icon)**.

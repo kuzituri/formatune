@@ -181,13 +181,17 @@ int ftm_select_track(void *handle, int track_index) {
     FtmContext *ctx = reinterpret_cast<FtmContext *>(handle);
     int count = ftm_track_count(handle);
     if (track_index < 0 || track_index >= count) track_index = 0;
-    ctx->sg.stopTracker();
-    ctx->doc.SelectTrack((unsigned int)track_index);
-    ctx->sg.setDocument(&ctx->doc);
-    ctx->sg.trackerController()->startAt(0, 0);
-    ctx->sg.startTracker();
-    ctx->current_track = track_index;
-    return 0;
+    try {
+        ctx->sg.stopTracker();
+        ctx->doc.SelectTrack((unsigned int)track_index);
+        ctx->sg.setDocument(&ctx->doc);
+        ctx->sg.trackerController()->startAt(0, 0);
+        ctx->sg.startTracker();
+        ctx->current_track = track_index;
+        return 0;
+    } catch (...) {
+        return -1;
+    }
 }
 
 void ftm_get_info(
@@ -275,7 +279,11 @@ void ftm_render_stereo(void *handle, int16_t *out_stereo, uint32_t stereo_frames
         ctx->mono_scratch.resize(stereo_frames, 0);
     }
     memset(ctx->mono_scratch.data(), 0, stereo_frames * sizeof(int16_t));
-    ctx->sink.pull(ctx->mono_scratch.data(), stereo_frames);
+    try {
+        ctx->sink.pull(ctx->mono_scratch.data(), stereo_frames);
+    } catch (...) {
+        memset(ctx->mono_scratch.data(), 0, stereo_frames * sizeof(int16_t));
+    }
     for (uint32_t i = 0; i < stereo_frames; ++i) {
         int16_t s = ctx->mono_scratch[i];
         out_stereo[i * 2] = s;

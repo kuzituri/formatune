@@ -342,9 +342,9 @@ mod tests {
         buf.extend_from_slice(&64u16.to_le_bytes()); // row count
         buf.extend_from_slice(&0u32.to_le_bytes()); // reserved
         buf.extend(std::iter::repeat_n(0u8, 64));
-        // OpenMPT MPTM extension footer: magic "228" + footer offset in last 4 bytes
+        // OpenMPT MPTM extension footer: magic "228" + "mptm" Ssb header (0x0d = empty map) + footer offset in last 4 bytes
         let mpt_start = buf.len() as u32;
-        buf.extend_from_slice(b"228\0");
+        buf.extend_from_slice(b"228\x04mptm\x0d\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00");
         buf.extend_from_slice(&mpt_start.to_le_bytes());
         buf
     }
@@ -370,5 +370,23 @@ mod tests {
         let mut out = vec![0i16; 512 * 2];
         dec.render_i16(&mut out)
             .expect("render_i16 should succeed");
+    }
+
+    #[test]
+    fn openmpt_decodes_bundled_starlight_horizon_sample() {
+        let bytes = include_bytes!("../../../../android/app/src/main/assets/samples/starlight_horizon.mptm");
+        let mut dec = OpenMptDecoder::open_bytes(bytes, 44_100, "starlight_horizon.mptm")
+            .expect("OpenMptDecoder should load bundled starlight_horizon.mptm");
+        let meta = dec.track_metadata(0);
+        assert_eq!(meta.song, "Starlight Horizon");
+        assert_eq!(meta.system, "OpenMPT MPTM");
+        assert!(meta.length_ms.is_some(), "expected non-zero MPTM duration");
+        assert_eq!(dec.voice_names().len(), 6);
+
+        let mut out = vec![0i16; 4096 * 2];
+        dec.render_i16(&mut out)
+            .expect("render_i16 should succeed on bundled MPTM sample");
+        let peak = out.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0);
+        assert!(peak > 500, "expected audible output from starlight_horizon.mptm, got peak {peak}");
     }
 }
