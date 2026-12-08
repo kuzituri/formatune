@@ -124,4 +124,6 @@ pub struct EngineSnapshot {
     pub config: PlaybackConfig,
     pub subtracks: Vec<SubtrackSummary>,
     pub psf_bios_loaded: bool,
+    pub soundfont_loaded: bool,
+    pub soundfont_name: String,
 }

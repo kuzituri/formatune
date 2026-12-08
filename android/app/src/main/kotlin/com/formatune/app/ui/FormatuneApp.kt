@@ -66,7 +66,9 @@ fun FormatuneApp() {
     var selectedTab by rememberSaveable { mutableStateOf(FormatuneTab.PLAYER) }
     val snapshot by AudioPlayerController.snapshot.collectAsStateWithLifecycle()
     val waveform by AudioPlayerController.waveform.collectAsStateWithLifecycle()
+    val spectrum by AudioPlayerController.spectrum.collectAsStateWithLifecycle()
     val library by AudioPlayerController.library.collectAsStateWithLifecycle()
+    val favoriteIds by AudioPlayerController.favoriteIds.collectAsStateWithLifecycle()
     val activeLibraryId by AudioPlayerController.activeLibraryId.collectAsStateWithLifecycle()
     val statusMessage by AudioPlayerController.statusMessage.collectAsStateWithLifecycle()
 
@@ -100,6 +102,14 @@ fun FormatuneApp() {
     ) { uri ->
         if (uri != null) {
             AudioPlayerController.importPsfBios(uri)
+        }
+    }
+
+    val openSoundFontLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            AudioPlayerController.importSoundFont(uri)
         }
     }
 
@@ -180,6 +190,11 @@ fun FormatuneApp() {
                 FormatuneTab.PLAYER -> PlayerScreen(
                     snapshot = snapshot,
                     waveform = waveform,
+                    spectrum = spectrum,
+                    isFavorite = activeLibraryId != null && activeLibraryId in favoriteIds,
+                    onToggleFavorite = {
+                        activeLibraryId?.let { AudioPlayerController.toggleFavorite(it) }
+                    },
                     onTogglePlay = { AudioPlayerController.togglePlayPause() },
                     onNext = { AudioPlayerController.nextTrack() },
                     onPrevious = { AudioPlayerController.previousTrack() },
@@ -212,15 +227,19 @@ fun FormatuneApp() {
                 FormatuneTab.LIBRARY -> LibraryScreen(
                     items = library,
                     activeItemId = activeLibraryId,
+                    favoriteIds = favoriteIds,
                     isPlaying = snapshot.isPlaying,
                     psfBiosLoaded = snapshot.psfBiosLoaded,
+                    soundfontLoaded = snapshot.soundfontLoaded,
                     onSelectItem = { item ->
                         AudioPlayerController.loadLibraryItem(item, autoPlay = true)
                         selectedTab = FormatuneTab.PLAYER
                     },
+                    onToggleFavorite = { AudioPlayerController.toggleFavorite(it) },
                     onOpenFile = { openFileLauncher.launch(arrayOf("*/*")) },
                     onAddFolder = { openFolderLauncher.launch(null) },
                     onSelectPsfBios = { openBiosLauncher.launch(arrayOf("*/*")) },
+                    onSelectSoundFont = { openSoundFontLauncher.launch(arrayOf("*/*")) },
                 )
             }
         }

@@ -3,6 +3,8 @@ members = [
     "formatune-gme-sys",
     "formatune-vgmstream-sys",
     "formatune-he-sys",
+    "formatune-xmp-sys",
+    "formatune-gsf-sys",
     "formatune-core",
     "formatune-android",
 ]

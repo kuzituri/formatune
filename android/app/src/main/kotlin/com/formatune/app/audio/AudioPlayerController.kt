@@ -38,8 +38,14 @@ object AudioPlayerController {
     private val _waveform = MutableStateFlow(FloatArray(64))
     val waveform: StateFlow<FloatArray> = _waveform.asStateFlow()
 
+    private val _spectrum = MutableStateFlow(FloatArray(24))
+    val spectrum: StateFlow<FloatArray> = _spectrum.asStateFlow()
+
     private val _library = MutableStateFlow<List<LibraryItem>>(emptyList())
     val library: StateFlow<List<LibraryItem>> = _library.asStateFlow()
+
+    private val _favoriteIds = MutableStateFlow<Set<String>>(emptySet())
+    val favoriteIds: StateFlow<Set<String>> = _favoriteIds.asStateFlow()
 
     private val _activeLibraryId = MutableStateFlow<String?>(null)
     val activeLibraryId: StateFlow<String?> = _activeLibraryId.asStateFlow()
@@ -52,8 +58,10 @@ object AudioPlayerController {
         appContext = context.applicationContext
         engine = NativeEngine(SAMPLE_RATE)
 
-        // Load persisted PSF BIOS (hebios.bin) from internal storage if present
+        // Load persisted PSF BIOS (hebios.bin) & SoundFont (.sf2) from internal storage if present
         loadPersistedPsfBios()
+        loadPersistedSoundFont()
+        _favoriteIds.value = MusicLibrary.getFavoriteIds(appContext)
 
         refreshLibrary()
         startAudioThread()
@@ -112,6 +120,45 @@ object AudioPlayerController {
         }
     }
 
+    fun importSoundFont(uri: android.net.Uri) {
+        scope.launch(Dispatchers.IO) {
+            val result = runCatching {
+                val bytes = appContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    ?: throw IllegalStateException("Cannot read SoundFont file")
+                val name = MusicLibrary.resolveDisplayName(appContext, uri) ?: "SoundFont.sf2"
+                val ok = engine.setSoundFont(bytes, name)
+                if (!ok) throw IllegalStateException("Invalid SoundFont (.sf2) file")
+                java.io.File(appContext.filesDir, "default.sf2").writeBytes(bytes)
+                appContext.getSharedPreferences("formatune_sf2", Context.MODE_PRIVATE)
+                    .edit().putString("sf2_name", name).apply()
+                name
+            }
+            result.fold(
+                onSuccess = { name ->
+                    _snapshot.value = engine.getSnapshot()
+                    _statusMessage.value = "SoundFont loaded: $name"
+                },
+                onFailure = { err ->
+                    _statusMessage.value = err.message ?: "Failed to load SoundFont"
+                },
+            )
+        }
+    }
+
+    private fun loadPersistedSoundFont() {
+        val file = java.io.File(appContext.filesDir, "default.sf2")
+        if (file.exists() && file.length() >= 256) {
+            val name = appContext.getSharedPreferences("formatune_sf2", Context.MODE_PRIVATE)
+                .getString("sf2_name", "default.sf2") ?: "default.sf2"
+            runCatching { engine.setSoundFont(file.readBytes(), name) }
+        }
+    }
+
+    fun toggleFavorite(id: String) {
+        if (!::appContext.isInitialized) return
+        _favoriteIds.value = MusicLibrary.toggleFavorite(appContext, id)
+    }
+
     fun setEchoEnabled(enabled: Boolean) {
         engine.setEchoEnabled(enabled)
         _snapshot.value = engine.getSnapshot()
@@ -134,7 +181,9 @@ object AudioPlayerController {
                         val bytes = appContext.contentResolver.openInputStream(item.source.uri)?.use { it.readBytes() }
                             ?: throw IllegalStateException("Cannot read file stream")
                         val ext = item.fileName.substringAfterLast('.', "").lowercase()
-                        if (ext == "minipsf" || ext == "minipsf2" || ext == "psf" || ext == "psf2") {
+                        if (ext == "minipsf" || ext == "minipsf2" || ext == "psf" || ext == "psf2" ||
+                            ext == "minigsf" || ext == "gsf"
+                        ) {
                             val libs = MusicLibrary.loadSiblingPsfLibs(appContext, item.source.parentFolderUri)
                             engine.loadBytesWithLibs(bytes, item.fileName, libs).getOrThrow()
                         } else {
@@ -364,6 +413,7 @@ object AudioPlayerController {
     private fun startUiTicker() {
         scope.launch {
             val waveBuf = FloatArray(64)
+            val specBuf = FloatArray(24)
             while (true) {
                 delay(65)
                 val snap = engine.getSnapshot()
@@ -371,6 +421,8 @@ object AudioPlayerController {
                 if (snap.isPlaying) {
                     engine.getWaveform(waveBuf)
                     _waveform.value = waveBuf.copyOf()
+                    engine.getSpectrum(specBuf)
+                    _spectrum.value = specBuf.copyOf()
                 }
             }
         }

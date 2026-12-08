@@ -26,7 +26,10 @@ import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.AllInclusive
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Repeat
@@ -41,6 +44,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilledTonalIconToggleButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
@@ -55,11 +59,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -71,11 +78,19 @@ import com.formatune.app.audio.EngineSnapshot
 import com.formatune.app.audio.LoopMode
 import java.util.Locale
 
+private enum class VisualizerMode(val badge: String) {
+    OSCILLOSCOPE("SCOPE"),
+    SPECTRUM("SPEC"),
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun PlayerScreen(
     snapshot: EngineSnapshot,
     waveform: FloatArray,
+    spectrum: FloatArray,
+    isFavorite: Boolean,
+    onToggleFavorite: () -> Unit,
     onTogglePlay: () -> Unit,
     onNext: () -> Unit,
     onPrevious: () -> Unit,
@@ -85,6 +100,8 @@ fun PlayerScreen(
     onOpenControls: () -> Unit,
 ) {
     var showSubtracksSheet by remember { mutableStateOf(false) }
+    var showTrackInfoSheet by remember { mutableStateOf(false) }
+    var vizMode by rememberSaveable { mutableStateOf(VisualizerMode.OSCILLOSCOPE) }
     var isDraggingSeek by remember { mutableStateOf(false) }
     var dragSeekFraction by remember { mutableFloatStateOf(0f) }
 
@@ -111,7 +128,7 @@ fun PlayerScreen(
             .padding(horizontal = 20.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
-        // Sound Chip & Real-Time Oscilloscope Card
+        // Sound Chip & Dual Visualizer Card
         ElevatedCard(
             shape = RoundedCornerShape(28.dp),
             colors = CardDefaults.elevatedCardColors(
@@ -133,61 +150,126 @@ fun PlayerScreen(
                     Surface(
                         color = MaterialTheme.colorScheme.primaryContainer,
                         shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.weight(1f, fill = false),
                     ) {
                         Text(
                             text = snapshot.metadata.system.ifBlank { snapshot.metadata.format },
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
                             fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                         )
                     }
 
-                    if (snapshot.isFading) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.tertiaryContainer,
-                            shape = RoundedCornerShape(10.dp),
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        if (snapshot.isFading) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.tertiaryContainer,
+                                shape = RoundedCornerShape(10.dp),
+                            ) {
+                                Text(
+                                    text = "Fading…",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                )
+                            }
+                        } else if (isInfinite) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                shape = RoundedCornerShape(10.dp),
+                            ) {
+                                Text(
+                                    text = "∞ Loop",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = onToggleFavorite,
+                            modifier = Modifier.size(34.dp),
                         ) {
-                            Text(
-                                text = "Fading…",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onTertiaryContainer,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            Icon(
+                                imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                contentDescription = "Toggle Favorite",
+                                tint = if (isFavorite) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                modifier = Modifier.size(20.dp),
                             )
                         }
-                    } else if (isInfinite) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.secondaryContainer,
-                            shape = RoundedCornerShape(10.dp),
+                        IconButton(
+                            onClick = { showTrackInfoSheet = true },
+                            modifier = Modifier.size(34.dp),
                         ) {
-                            Text(
-                                text = "∞ Loop",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            Icon(
+                                imageVector = Icons.Rounded.Info,
+                                contentDescription = "Track Details",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp),
                             )
                         }
                     }
                 }
 
-                // Oscilloscope Waveform View
+                // Interactive Dual Visualizer (Tap to toggle Oscilloscope <-> Spectrum)
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(124.dp)
+                        .height(128.dp)
                         .clip(RoundedCornerShape(18.dp))
-                        .background(MaterialTheme.colorScheme.surfaceContainerLowest),
-                    contentAlignment = Alignment.Center,
+                        .background(MaterialTheme.colorScheme.surfaceContainerLowest)
+                        .clickable {
+                            vizMode = if (vizMode == VisualizerMode.OSCILLOSCOPE) {
+                                VisualizerMode.SPECTRUM
+                            } else {
+                                VisualizerMode.OSCILLOSCOPE
+                            }
+                        },
                 ) {
-                    OscilloscopeCanvas(
-                        samples = waveform,
-                        isPlaying = snapshot.isPlaying,
+                    when (vizMode) {
+                        VisualizerMode.OSCILLOSCOPE -> OscilloscopeCanvas(
+                            samples = waveform,
+                            isPlaying = snapshot.isPlaying,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 8.dp, vertical = 14.dp),
+                        )
+                        VisualizerMode.SPECTRUM -> SpectrumCanvas(
+                            bands = spectrum,
+                            isPlaying = snapshot.isPlaying,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 12.dp, vertical = 14.dp),
+                        )
+                    }
+
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f),
+                        shape = RoundedCornerShape(6.dp),
                         modifier = Modifier
-                            .fillMaxSize()
-                            .padding(horizontal = 8.dp, vertical = 12.dp),
-                    )
+                            .align(Alignment.TopEnd)
+                            .padding(8.dp),
+                    ) {
+                        Text(
+                            text = vizMode.badge,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    }
                 }
 
                 // Track & Game Info
@@ -214,7 +296,7 @@ fun PlayerScreen(
                     }
                 }
 
-                // Multi-track selector pill (for NSF / GBS / Demo archives)
+                // Multi-track selector pill (for NSF / GBS / Demo / MOD sequences)
                 if (snapshot.metadata.trackCount > 1) {
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceContainerHighest,
@@ -230,9 +312,7 @@ fun PlayerScreen(
                         ) {
                             IconButton(
                                 onClick = {
-                                    val prev = (snapshot.metadata.trackIndex - 1)
-                                        .coerceAtLeast(0)
-                                    onSelectSubtrack(prev)
+                                    onSelectSubtrack((snapshot.metadata.trackIndex - 1).coerceAtLeast(0))
                                 },
                                 enabled = snapshot.metadata.trackIndex > 0,
                             ) {
@@ -262,9 +342,10 @@ fun PlayerScreen(
 
                             IconButton(
                                 onClick = {
-                                    val next = (snapshot.metadata.trackIndex + 1)
-                                        .coerceAtMost(snapshot.metadata.trackCount - 1)
-                                    onSelectSubtrack(next)
+                                    onSelectSubtrack(
+                                        (snapshot.metadata.trackIndex + 1)
+                                            .coerceAtMost(snapshot.metadata.trackCount - 1),
+                                    )
                                 },
                                 enabled = snapshot.metadata.trackIndex + 1 < snapshot.metadata.trackCount,
                             ) {
@@ -377,7 +458,7 @@ fun PlayerScreen(
             }
         }
 
-        // Live DSP Status Chips (quick jump to Mixer & DSP)
+        // Live DSP Status Chips
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
@@ -476,6 +557,60 @@ fun PlayerScreen(
             }
         }
     }
+
+    if (showTrackInfoSheet) {
+        ModalBottomSheet(onDismissRequest = { showTrackInfoSheet = false }) {
+            val m = snapshot.metadata
+            val rows = listOfNotNull(
+                "File" to snapshot.fileName,
+                "Format" to m.format,
+                "System / Engine" to m.system.ifBlank { null },
+                "Title" to m.song.ifBlank { null },
+                "Game / Album" to m.game.ifBlank { null },
+                "Author" to m.author.ifBlank { null },
+                "Copyright" to m.copyright.ifBlank { null },
+                "Comment" to m.comment.ifBlank { null },
+                "Voices / Channels" to "${snapshot.voices.size} channels",
+                "Effective Duration" to formatTimeMs(snapshot.effectiveDurationMs),
+            ).filter { it.second != null }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "Track Details",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                )
+                HorizontalDivider()
+                rows.forEach { (label, value) ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(0.38f),
+                        )
+                        Text(
+                            text = value!!,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(0.62f),
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(20.dp))
+            }
+        }
+    }
 }
 
 @Composable
@@ -517,6 +652,43 @@ private fun OscilloscopeCanvas(
                 join = StrokeJoin.Round,
             ),
         )
+    }
+}
+
+@Composable
+private fun SpectrumCanvas(
+    bands: FloatArray,
+    isPlaying: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val barColor = MaterialTheme.colorScheme.primary
+    val peakColor = MaterialTheme.colorScheme.tertiary
+    val trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
+
+    Canvas(modifier = modifier) {
+        if (bands.isEmpty()) return@Canvas
+        val count = bands.size
+        val gap = 6f
+        val barWidth = ((size.width - gap * (count - 1)) / count.toFloat()).coerceAtLeast(4f)
+        val radius = CornerRadius(barWidth / 2f, barWidth / 2f)
+
+        for (i in 0 until count) {
+            val x = i * (barWidth + gap)
+            drawRoundRect(
+                color = trackColor,
+                topLeft = Offset(x, 0f),
+                size = Size(barWidth, size.height),
+                cornerRadius = radius,
+            )
+            val level = if (isPlaying) bands[i].coerceIn(0.05f, 1f) else 0.06f
+            val h = size.height * level
+            drawRoundRect(
+                color = if (level > 0.75f) peakColor else barColor,
+                topLeft = Offset(x, size.height - h),
+                size = Size(barWidth, h),
+                cornerRadius = radius,
+            )
+        }
     }
 }
 

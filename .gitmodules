@@ -10,3 +10,9 @@
 [submodule "rust/vendor/psflib"]
 	path = rust/vendor/psflib
 	url = https://gitlab.com/kode54/psflib.git
+[submodule "rust/vendor/libxmp"]
+	path = rust/vendor/libxmp
+	url = https://github.com/libxmp/libxmp.git
+[submodule "rust/vendor/viogsf"]
+	path = rust/vendor/viogsf
+	url = https://github.com/kode54/viogsf.git

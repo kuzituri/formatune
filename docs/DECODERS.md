@@ -2,13 +2,16 @@
 
 Formatune は **Modizer**・**ZXTune**・**Droidsound-E (`droidsounde/plugins`)** の構成を参考に、すべての音源デコーダーを **オープンソースライブラリ** で構成し、Rust コア (`formatune-core`) の共通 `AudioDecoder` trait にプラガブルに統合する設計を採用しています。
 
-## 1. 実装済みデコーダー
+## 1. 実装済みデコーダー（6 エンジン統合済み）
 
 | デコーダー | 参照元 | オープンソースライブラリ / ライセンス | 対応フォーマット | チャンネル・DSP 制御 |
 |---|---|---|---|---|
 | **GME (SPC強化済)** | Modizer / ZXTune / Droidsound-E (`GMEPlugin`) | [libgme / Game_Music_Emu](https://github.com/libgme/game-music-emu) (LGPL-2.1) | `SPC`, `NSF`, `NSFE`, `GBS`, `VGM`, `VGZ` (`flate2` 展開), `HES`, `AY`, `GYM`, `KSS`, `SAP` | チャンネル名取得・個別 Mute/Solo・SNES SPC エコー ON/OFF |
 | **VGMStream** | Modizer / Droidsound-E (`VGMStreamPlugin`) | [vgmstream](https://github.com/vgmstream/vgmstream) (MIT/ISC) | `BRSTM`, `BCSTM`, `BFSTM`, `ADX`, `HCA`, `DSP`, `IDSP`, `VAG`, `XA`, `WAV`, `FSB`, `WEM`, `STR`, `AIX`, `GENH`, `HPS`, `AST`, `RSD`, `RWSD` 等 | マルチチャンネル個別 Mute/Solo・自動ループポイント連携・自動リサンプル |
 | **Highly Experimental** | Modizer / Droidsound-E (`HEPlugin`) | [highly_experimental](https://gitlab.com/kode54/highly_experimental) + Pure Rust PSF/PSF2FS パーサー | `PSF`, `MINIPSF`, `PSF2`, `MINIPSF2` (`hebios.bin` / PS2 BIOS 自動変換対応) | 24ch SPU 個別 Mute/Solo・SPU リバーブ ON/OFF・音程不変テンポ変更・SAF 同一フォルダ `.psflib`/`.psf2lib` 自動解決 |
+| **libxmp** | Modizer / ZXTune / Droidsound-E | [libxmp](https://github.com/libxmp/libxmp) (LGPL-2.1) | `MOD`, `XM`, `S3M`, `IT`, `MED`, `STM`, `MTM`, `ULT`, `669`, `FAR`, `OKT`, `PTM`, `MDL`, `IMF`, `AMF`, `DBM`, `UMX` 等 50+ 形式 | 最大 32ch トラッカー個別 Mute/Solo・音程不変テンポ・ステレオ分離・サブソング対応 |
+| **viogsf (GBA)** | Modizer / ZXTune / Droidsound-E | [viogsf](https://github.com/kode54/viogsf) (GPL-2.0) + Pure Rust PSF パーサー | `GSF`, `MINIGSF` + `.gsflib`（SAF 同一フォルダ自動解決、外部 BIOS 不要） | GBA 6ch（Pulse 1/2, Wave, Noise, DirectSound A/B）個別 Mute/Solo |
+| **RustySynth (MIDI)** | Modizer / Droidsound-E (`MIDIPlugin`) | [rustysynth](https://crates.io/crates/rustysynth) (MIT, Pure Rust) | `MID`, `MIDI`, `SMF`, `RMI` + SoundFont2 (`.sf2`) | テンポ変更・SoundFont2 切替・ステレオ Mute/Solo |
 | **Built-in Demo** | Formatune オリジナル | Pure Rust (`formatune-core`) | 内蔵 4ch 8-bit APU デモ (3トラック) | 4ch 個別 Mute/Solo 対応 |
 
 ---

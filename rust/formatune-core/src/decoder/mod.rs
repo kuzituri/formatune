@@ -1,7 +1,10 @@
 pub mod demo;
 pub mod gme;
+pub mod gsf;
+pub mod midi;
 pub mod psf;
 pub mod vgmstream;
+pub mod xmp;
 
 use crate::metadata::TrackMetadata;
 
@@ -28,6 +31,13 @@ pub const SUPPORTED_EXTENSIONS: &[&str] = &[
     "nsf", "nsfe", "spc", "gbs", "vgm", "vgz", "hes", "ay", "gym", "kss", "sap",
     // Highly Experimental (PS1 / PS2)
     "psf", "minipsf", "psf2", "minipsf2",
+    // viogsf (GBA)
+    "gsf", "minigsf",
+    // libxmp (Tracker Modules)
+    "mod", "xm", "s3m", "it", "med", "stm", "mtm", "ult", "669", "far", "okt", "ptm", "mdl",
+    "imf", "amf", "dbm", "umx",
+    // RustySynth (MIDI)
+    "mid", "midi", "smf", "rmi",
     // VGMStream (Console stream audio)
     "brstm", "bcstm", "bfstm", "adx", "hca", "dsp", "idsp", "vag", "xa", "wav", "fsb", "wem",
     "str", "aix", "genh", "hps", "ast", "rsd", "rwsd", "lwav",

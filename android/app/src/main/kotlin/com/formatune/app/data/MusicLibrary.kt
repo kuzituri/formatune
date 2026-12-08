@@ -25,12 +25,20 @@ object MusicLibrary {
     private const val PREFS_NAME = "formatune_library_prefs"
     private const val KEY_FOLDERS = "persisted_folder_uris"
     private const val KEY_FILES = "persisted_file_uris"
+    private const val KEY_FAVORITES = "favorite_item_ids"
 
     val SUPPORTED_EXTENSIONS = setOf(
         // GME (Console chiptunes & SNES SPC)
         "nsf", "nsfe", "spc", "gbs", "vgm", "vgz", "hes", "ay", "gym", "kss", "sap",
         // Highly Experimental (PS1 / PS2)
         "psf", "minipsf", "psf2", "minipsf2",
+        // viogsf (GBA)
+        "gsf", "minigsf",
+        // libxmp (Tracker Modules)
+        "mod", "xm", "s3m", "it", "med", "stm", "mtm", "ult", "669", "far", "okt",
+        "ptm", "mdl", "imf", "amf", "dbm", "umx",
+        // RustySynth (MIDI)
+        "mid", "midi", "smf", "rmi",
         // VGMStream (Console stream audio)
         "brstm", "bcstm", "bfstm", "adx", "hca", "dsp", "idsp", "vag", "xa", "wav",
         "fsb", "wem", "str", "aix", "genh", "hps", "ast", "rsd", "rwsd", "lwav",
@@ -46,6 +54,14 @@ object MusicLibrary {
     )
 
     private val BUNDLED_SAMPLES = listOf(
+        LibraryItem(
+            id = "asset:cyber_amiga.mod",
+            title = "Cyber Amiga Dream (ProTracker)",
+            subtitle = "4ch Amiga Module • libxmp",
+            fileName = "cyber_amiga.mod",
+            formatBadge = "MOD",
+            source = LibraryItem.Source.AssetSample("samples/cyber_amiga.mod"),
+        ),
         LibraryItem(
             id = "asset:crystal_echo.spc",
             title = "Crystal Echo (SNES SPC700)",
@@ -197,7 +213,7 @@ object MusicLibrary {
             if (doc.isDirectory) continue
             val name = doc.name ?: continue
             val ext = name.substringAfterLast('.', "").lowercase()
-            if (ext == "psflib" || ext == "psf2lib") {
+            if (ext == "psflib" || ext == "psf2lib" || ext == "gsflib") {
                 val bytes = runCatching {
                     context.contentResolver.openInputStream(doc.uri)?.use { it.readBytes() }
                 }.getOrNull()
@@ -209,7 +225,22 @@ object MusicLibrary {
         return libs
     }
 
-    private fun resolveDisplayName(context: Context, uri: Uri): String? {
+    fun getFavoriteIds(context: Context): Set<String> {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return prefs.getStringSet(KEY_FAVORITES, emptySet()).orEmpty().toSet()
+    }
+
+    fun toggleFavorite(context: Context, id: String): Set<String> {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val updated = prefs.getStringSet(KEY_FAVORITES, emptySet()).orEmpty().toMutableSet()
+        if (!updated.add(id)) {
+            updated.remove(id)
+        }
+        prefs.edit().putStringSet(KEY_FAVORITES, updated).apply()
+        return updated.toSet()
+    }
+
+    fun resolveDisplayName(context: Context, uri: Uri): String? {
         return runCatching {
             context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
                 ?.use { cursor ->

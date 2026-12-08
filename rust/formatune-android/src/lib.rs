@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use formatune_core::{set_psf_bios, FormatuneEngine, LoopMode, RenderStatus};
+use formatune_core::{set_psf_bios, set_soundfont, FormatuneEngine, LoopMode, RenderStatus};
 use jni::objects::{JByteArray, JClass, JFloatArray, JObjectArray, JShortArray, JString};
 use jni::sys::{jboolean, jdouble, jint, jlong, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
@@ -321,6 +321,46 @@ pub extern "system" fn Java_com_formatune_app_audio_NativeEngine_nativeSetPsfBio
     } else {
         JNI_FALSE
     }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_formatune_app_audio_NativeEngine_nativeSetSoundFont(
+    mut env: JNIEnv,
+    _class: JClass,
+    data: JByteArray,
+    name: JString,
+) -> jboolean {
+    let Ok(bytes) = env.convert_byte_array(&data) else {
+        return JNI_FALSE;
+    };
+    let sf_name: String = env
+        .get_string(&name)
+        .map(|s| s.into())
+        .unwrap_or_else(|_| "SoundFont.sf2".to_string());
+    if set_soundfont(&bytes, &sf_name).is_ok() {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_formatune_app_audio_NativeEngine_nativeGetSpectrum(
+    env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    out_buf: JFloatArray,
+) -> jint {
+    let len = match env.get_array_length(&out_buf) {
+        Ok(l) if l > 0 => l as usize,
+        _ => return 0,
+    };
+    let bands = with_engine(handle, |eng| eng.spectrum_preview().to_vec()).unwrap_or_default();
+    let count = len.min(bands.len());
+    if count > 0 {
+        let _ = env.set_float_array_region(&out_buf, 0, &bands[..count]);
+    }
+    count as jint
 }
 
 #[no_mangle]

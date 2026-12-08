@@ -29,6 +29,8 @@ class NativeEngine(sampleRate: Int = 44_100) {
 
     fun setPsfBios(data: ByteArray): Boolean = nativeSetPsfBios(data)
 
+    fun setSoundFont(data: ByteArray, name: String): Boolean = nativeSetSoundFont(data, name)
+
     fun setEchoEnabled(enabled: Boolean) = nativeSetEchoEnabled(handle, enabled)
 
     fun selectTrack(trackIndex: Int): Result<EngineSnapshot> =
@@ -76,6 +78,8 @@ class NativeEngine(sampleRate: Int = 44_100) {
 
     fun getWaveform(outBuf: FloatArray): Int = nativeGetWaveform(handle, outBuf)
 
+    fun getSpectrum(outBuf: FloatArray): Int = nativeGetSpectrum(handle, outBuf)
+
     fun destroy() {
         if (handle != 0L) {
             nativeDestroy(handle)
@@ -114,6 +118,7 @@ class NativeEngine(sampleRate: Int = 44_100) {
             libBlobs: Array<ByteArray>,
         ): String
         @JvmStatic private external fun nativeSetPsfBios(data: ByteArray): Boolean
+        @JvmStatic private external fun nativeSetSoundFont(data: ByteArray, name: String): Boolean
         @JvmStatic private external fun nativeSetEchoEnabled(handle: Long, enabled: Boolean)
         @JvmStatic private external fun nativeSelectTrack(handle: Long, trackIndex: Int): String
         @JvmStatic private external fun nativeSetPlaying(handle: Long, playing: Boolean)
@@ -133,5 +138,6 @@ class NativeEngine(sampleRate: Int = 44_100) {
         @JvmStatic private external fun nativeRenderPcm(handle: Long, outBuf: ShortArray): Int
         @JvmStatic private external fun nativeGetSnapshotJson(handle: Long): String
         @JvmStatic private external fun nativeGetWaveform(handle: Long, outBuf: FloatArray): Int
+        @JvmStatic private external fun nativeGetSpectrum(handle: Long, outBuf: FloatArray): Int
     }
 }

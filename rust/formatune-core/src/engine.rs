@@ -2,8 +2,11 @@ use std::collections::HashMap;
 
 use crate::decoder::demo::DemoChiptuneDecoder;
 use crate::decoder::gme::GmeDecoder;
+use crate::decoder::gsf::GsfDecoder;
+use crate::decoder::midi::{has_soundfont, soundfont_name, MidiDecoder};
 use crate::decoder::psf::{has_psf_bios, PsfDecoder};
 use crate::decoder::vgmstream::VgmstreamDecoder;
+use crate::decoder::xmp::XmpDecoder;
 use crate::decoder::AudioDecoder;
 use crate::dsp::loop_fade::LoopFadeController;
 use crate::dsp::mixer::ChannelMixer;
@@ -34,6 +37,8 @@ pub struct FormatuneEngine {
     subtracks: Vec<SubtrackSummary>,
     /// Latest mono downmixed waveform samples (-1.0..1.0) for lightweight UI scope display.
     waveform_preview: Vec<f32>,
+    /// 24-band smoothed magnitude spectrum (0.0..1.0) for real-time spectrum visualizer.
+    spectrum_preview: Vec<f32>,
 }
 
 impl FormatuneEngine {
@@ -50,6 +55,7 @@ impl FormatuneEngine {
             current_metadata: TrackMetadata::default(),
             subtracks: Vec::new(),
             waveform_preview: vec![0.0; 64],
+            spectrum_preview: vec![0.0; 24],
         }
     }
 
@@ -65,28 +71,40 @@ impl FormatuneEngine {
     }
 
     /// Automatic Decoder Registry:
-    /// 1. PSF1 / PSF2 magic (`PSF\x01`, `PSF\x02`) -> Highly Experimental (`PsfDecoder`)
-    /// 2. GME formats (SPC, NSF, NSFE, GBS, VGM, VGZ, HES, AY, GYM, KSS, SAP) -> `GmeDecoder`
-    /// 3. Stream formats (BRSTM, BCSTM, BFSTM, ADX, HCA, DSP, VAG, XA, WAV, FSB, WEM...) -> `VgmstreamDecoder`
+    /// 1. PSF1 / PSF2 (`PSF\x01`, `PSF\x02`) -> Highly Experimental (`PsfDecoder`)
+    /// 2. GBA GSF (`PSF\x22`) -> `viogsf` (`GsfDecoder`)
+    /// 3. MIDI (`MThd` / `.mid`, `.smf`, `.rmi`) -> `RustySynth` (`MidiDecoder`)
+    /// 4. Tracker Modules (`.mod`, `.xm`, `.s3m`, `.it`, `.med`...) -> `libxmp` (`XmpDecoder`)
+    /// 5. Console Chiptunes / SPC (`.spc`, `.nsf`, `.gbs`, `.vgm`, `.vgz`...) -> `libgme` (`GmeDecoder`)
+    /// 6. Game Stream Audio (`.brstm`, `.bcstm`, `.adx`, `.hca`, `.dsp`, `.wav`...) -> `vgmstream` (`VgmstreamDecoder`)
     pub fn load_bytes_with_libs(
         &mut self,
         data: &[u8],
         file_name: &str,
         libs: &HashMap<String, Vec<u8>>,
     ) -> Result<EngineSnapshot, String> {
-        let is_psf1_or_2 = data.len() >= 4
-            && &data[0..3] == b"PSF"
-            && (data[3] == 0x01 || data[3] == 0x02);
+        let lookup_lib = |lib_name: &str| {
+            let target = lib_name.to_ascii_lowercase();
+            libs.iter()
+                .find(|(k, _)| k.to_ascii_lowercase() == target)
+                .map(|(_, v)| v.clone())
+        };
 
-        if is_psf1_or_2 {
-            let dec = PsfDecoder::open_bytes(data, self.sample_rate, file_name, |lib_name| {
-                let target = lib_name.to_ascii_lowercase();
-                libs.iter()
-                    .find(|(k, _)| k.to_ascii_lowercase() == target)
-                    .map(|(_, v)| v.clone())
-            })?;
-            self.install_decoder(Box::new(dec), file_name.to_string())?;
-            return Ok(self.snapshot());
+        // 1. PSF family magic detection
+        if data.len() >= 4 && &data[0..3] == b"PSF" {
+            match data[3] {
+                0x01 | 0x02 => {
+                    let dec = PsfDecoder::open_bytes(data, self.sample_rate, file_name, lookup_lib)?;
+                    self.install_decoder(Box::new(dec), file_name.to_string())?;
+                    return Ok(self.snapshot());
+                }
+                0x22 => {
+                    let dec = GsfDecoder::open_bytes(data, self.sample_rate, file_name, lookup_lib)?;
+                    self.install_decoder(Box::new(dec), file_name.to_string())?;
+                    return Ok(self.snapshot());
+                }
+                _ => {}
+            }
         }
 
         let ext = file_name
@@ -94,6 +112,30 @@ impl FormatuneEngine {
             .next()
             .unwrap_or("")
             .to_ascii_lowercase();
+
+        // 2. MIDI (.mid / .midi / .smf / .rmi or MThd magic)
+        let is_midi = (data.len() >= 4 && &data[0..4] == b"MThd")
+            || matches!(ext.as_str(), "mid" | "midi" | "smf" | "rmi");
+        if is_midi {
+            let dec = MidiDecoder::open_bytes(data, self.sample_rate, file_name)?;
+            self.install_decoder(Box::new(dec), file_name.to_string())?;
+            return Ok(self.snapshot());
+        }
+
+        // 3. Tracker modules (libxmp)
+        let prefer_xmp = matches!(
+            ext.as_str(),
+            "mod" | "xm" | "s3m" | "it" | "med" | "stm" | "mtm" | "ult" | "669" | "far" | "okt"
+                | "ptm" | "mdl" | "imf" | "amf" | "dbm" | "umx"
+        );
+        if prefer_xmp {
+            if let Ok(dec) = XmpDecoder::open_bytes(data, self.sample_rate, file_name) {
+                self.install_decoder(Box::new(dec), file_name.to_string())?;
+                return Ok(self.snapshot());
+            }
+        }
+
+        // 4. GME chiptunes & SNES SPC
         let prefer_gme = matches!(
             ext.as_str(),
             "nsf" | "nsfe" | "spc" | "gbs" | "vgm" | "vgz" | "hes" | "ay" | "gym" | "kss" | "sap"
@@ -106,7 +148,6 @@ impl FormatuneEngine {
                     return Ok(self.snapshot());
                 }
                 Err(gme_err) => {
-                    // Fallback to vgmstream if GME cannot open it
                     if let Ok(vgm_dec) =
                         VgmstreamDecoder::open_bytes(data, self.sample_rate, file_name)
                     {
@@ -118,19 +159,25 @@ impl FormatuneEngine {
             }
         }
 
-        // Try vgmstream first for stream audio formats, then fallback to GME
+        // 5. VGMStream -> fallback to libxmp -> fallback to GME
         match VgmstreamDecoder::open_bytes(data, self.sample_rate, file_name) {
             Ok(dec) => {
                 self.install_decoder(Box::new(dec), file_name.to_string())?;
                 Ok(self.snapshot())
             }
-            Err(vgm_err) => match GmeDecoder::open_bytes(data, self.sample_rate, file_name) {
-                Ok(gme_dec) => {
-                    self.install_decoder(Box::new(gme_dec), file_name.to_string())?;
-                    Ok(self.snapshot())
+            Err(vgm_err) => {
+                if let Ok(xmp_dec) = XmpDecoder::open_bytes(data, self.sample_rate, file_name) {
+                    self.install_decoder(Box::new(xmp_dec), file_name.to_string())?;
+                    return Ok(self.snapshot());
                 }
-                Err(_) => Err(vgm_err),
-            },
+                match GmeDecoder::open_bytes(data, self.sample_rate, file_name) {
+                    Ok(gme_dec) => {
+                        self.install_decoder(Box::new(gme_dec), file_name.to_string())?;
+                        Ok(self.snapshot())
+                    }
+                    Err(_) => Err(vgm_err),
+                }
+            }
         }
     }
 
@@ -394,15 +441,40 @@ impl FormatuneEngine {
 
         let ended = self.loop_fade.process_in_place(out, musical_speed);
 
-        // Capture lightweight 64-point mono oscilloscope preview
+        // Capture lightweight 64-point mono oscilloscope + 24-band smoothed spectrum
         let frames = out.len() / 2;
         if frames > 0 {
-            let stride = (frames / self.waveform_preview.len()).max(1);
+            let n_wave = self.waveform_preview.len();
+            let stride = (frames / n_wave).max(1);
             for (i, slot) in self.waveform_preview.iter_mut().enumerate() {
                 let frame_idx = (i * stride).min(frames - 1);
                 let l = out[frame_idx * 2] as f32;
                 let r = out[frame_idx * 2 + 1] as f32;
                 *slot = ((l + r) * 0.5) / 32768.0;
+            }
+
+            // Compute 24-band real-time DFT magnitude on 64-sample Hann-windowed frame
+            let bands = self.spectrum_preview.len();
+            for b in 0..bands {
+                let k = (b + 1) as f32;
+                let mut re = 0.0f32;
+                let mut im = 0.0f32;
+                for (n, &s) in self.waveform_preview.iter().enumerate() {
+                    let nf = n as f32;
+                    let hann = 0.5 * (1.0 - (2.0 * std::f32::consts::PI * nf / (n_wave as f32)).cos());
+                    let angle = 2.0 * std::f32::consts::PI * k * nf / (n_wave as f32);
+                    let ws = s * hann;
+                    re += ws * angle.cos();
+                    im -= ws * angle.sin();
+                }
+                let mag = ((re * re + im * im).sqrt() / (n_wave as f32 * 0.18)).clamp(0.0, 1.0);
+                let target = mag.sqrt();
+                let prev = self.spectrum_preview[b];
+                self.spectrum_preview[b] = if target > prev {
+                    prev * 0.35 + target * 0.65
+                } else {
+                    prev * 0.80 + target * 0.20
+                };
             }
         }
 
@@ -415,6 +487,10 @@ impl FormatuneEngine {
 
     pub fn waveform_preview(&self) -> &[f32] {
         &self.waveform_preview
+    }
+
+    pub fn spectrum_preview(&self) -> &[f32] {
+        &self.spectrum_preview
     }
 
     pub fn snapshot(&self) -> EngineSnapshot {
@@ -433,6 +509,8 @@ impl FormatuneEngine {
             config: self.config.clone(),
             subtracks: self.subtracks.clone(),
             psf_bios_loaded: has_psf_bios(),
+            soundfont_loaded: has_soundfont(),
+            soundfont_name: soundfont_name(),
         }
     }
 }

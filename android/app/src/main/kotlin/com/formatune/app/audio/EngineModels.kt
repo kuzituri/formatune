@@ -73,5 +73,7 @@ data class EngineSnapshot(
     val config: PlaybackConfig = PlaybackConfig(),
     val subtracks: List<SubtrackSummary> = emptyList(),
     val psfBiosLoaded: Boolean = false,
+    val soundfontLoaded: Boolean = false,
+    val soundfontName: String = "",
     val error: String? = null,
 )

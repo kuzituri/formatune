@@ -1,0 +1,13 @@
+use std::ffi::c_void;
+
+extern "C" {
+    pub fn gsf_create(
+        rom_data: *const u8,
+        rom_size: u32,
+        entry_point: u32,
+        sample_rate: u32,
+    ) -> *mut c_void;
+    pub fn gsf_destroy(handle: *mut c_void);
+    pub fn gsf_set_mute_mask(handle: *mut c_void, mute_mask: u32);
+    pub fn gsf_render(handle: *mut c_void, out_buf: *mut i16, sample_count: u32) -> i32;
+}

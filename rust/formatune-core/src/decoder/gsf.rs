@@ -1,0 +1,324 @@
+use std::ffi::c_void;
+use std::ptr;
+
+use formatune_gsf_sys as sys;
+
+use crate::decoder::AudioDecoder;
+use crate::metadata::TrackMetadata;
+use crate::psf_common::{resolve_psf_chain, PsfContainer};
+
+/// Game Boy Advance GSF / MINIGSF decoder (PSF version 0x22) powered by open-source `viogsf`.
+pub struct GsfDecoder {
+    handle: *mut c_void,
+    rom_image: Vec<u8>,
+    entry_point: u32,
+    main_container: PsfContainer,
+    file_name: String,
+    sample_rate: u32,
+    mute_mask: u32,
+    tempo: f64,
+    resample_buf: Vec<[f32; 2]>,
+    resample_phase: f64,
+    raw_scratch: Vec<i16>,
+}
+
+// Safety: GsfDecoder exclusively owns its C++ GsfContext under Engine Mutex.
+unsafe impl Send for GsfDecoder {}
+
+impl Drop for GsfDecoder {
+    fn drop(&mut self) {
+        if !self.handle.is_null() {
+            unsafe {
+                sys::gsf_destroy(self.handle);
+            }
+            self.handle = ptr::null_mut();
+        }
+    }
+}
+
+impl GsfDecoder {
+    pub fn open_bytes<F>(
+        data: &[u8],
+        sample_rate: u32,
+        file_name: &str,
+        fetch_lib: F,
+    ) -> Result<Self, String>
+    where
+        F: FnMut(&str) -> Option<Vec<u8>>,
+    {
+        let (main_container, chain) = resolve_psf_chain(file_name, data, Some(0x22), fetch_lib)?;
+
+        // Assemble GBA ROM image from GSF chain (each program starts with 12-byte GSF header:
+        // entry_point: u32 LE, load_offset: u32 LE, load_size: u32 LE)
+        let mut entry_point = 0x0800_0000u32;
+        let mut max_end = 0usize;
+        let mut chunks: Vec<(usize, &[u8])> = Vec::new();
+
+        for container in &chain {
+            let p = &container.program;
+            if p.len() < 12 {
+                continue;
+            }
+            let ep = u32::from_le_bytes([p[0], p[1], p[2], p[3]]);
+            let raw_offset = u32::from_le_bytes([p[4], p[5], p[6], p[7]]);
+            let load_size = u32::from_le_bytes([p[8], p[9], p[10], p[11]]) as usize;
+            if ep != 0 {
+                entry_point = ep;
+            }
+            let offset = (raw_offset & 0x01FF_FFFF) as usize;
+            let avail = p.len() - 12;
+            let len = load_size.min(avail);
+            if len > 0 {
+                let end = offset.saturating_add(len).min(32 * 1024 * 1024);
+                if end > offset {
+                    max_end = max_end.max(end);
+                    chunks.push((offset, &p[12..12 + (end - offset)]));
+                }
+            }
+        }
+
+        if max_end == 0 {
+            return Err("GSF file contains no valid GBA ROM program data".to_string());
+        }
+
+        // Pad to at least 256 bytes / power-of-two friendly size
+        let rom_len = max_end.max(256);
+        let mut rom_image = vec![0u8; rom_len];
+        for (off, slice) in chunks {
+            rom_image[off..off + slice.len()].copy_from_slice(slice);
+        }
+
+        let mut dec = Self {
+            handle: ptr::null_mut(),
+            rom_image,
+            entry_point,
+            main_container,
+            file_name: file_name.to_string(),
+            sample_rate,
+            mute_mask: 0,
+            tempo: 1.0,
+            resample_buf: Vec::with_capacity(2048),
+            resample_phase: 0.0,
+            raw_scratch: Vec::new(),
+        };
+        dec.reset_emulator()?;
+        Ok(dec)
+    }
+
+    fn reset_emulator(&mut self) -> Result<(), String> {
+        if !self.handle.is_null() {
+            unsafe {
+                sys::gsf_destroy(self.handle);
+            }
+            self.handle = ptr::null_mut();
+        }
+        let handle = unsafe {
+            sys::gsf_create(
+                self.rom_image.as_ptr(),
+                self.rom_image.len() as u32,
+                self.entry_point,
+                self.sample_rate,
+            )
+        };
+        if handle.is_null() {
+            return Err("Failed to initialize GBA GSF emulator".to_string());
+        }
+        self.handle = handle;
+        unsafe {
+            sys::gsf_set_mute_mask(self.handle, self.mute_mask);
+        }
+        self.resample_buf.clear();
+        self.resample_phase = 0.0;
+        Ok(())
+    }
+
+    fn pull_native(&mut self, frames: usize) -> Result<(), String> {
+        let samples = frames * 2;
+        if self.raw_scratch.len() < samples {
+            self.raw_scratch.resize(samples, 0);
+        }
+        let rc = unsafe {
+            sys::gsf_render(
+                self.handle,
+                self.raw_scratch.as_mut_ptr(),
+                samples as u32,
+            )
+        };
+        if rc != 0 {
+            return Err(format!("GSF render failed (code {rc})"));
+        }
+        for i in 0..frames {
+            self.resample_buf
+                .push([self.raw_scratch[i * 2] as f32, self.raw_scratch[i * 2 + 1] as f32]);
+        }
+        Ok(())
+    }
+}
+
+impl AudioDecoder for GsfDecoder {
+    fn format_name(&self) -> String {
+        "GSF".to_string()
+    }
+
+    fn track_count(&self) -> usize {
+        1
+    }
+
+    fn current_track(&self) -> usize {
+        0
+    }
+
+    fn start_track(&mut self, _index: usize) -> Result<(), String> {
+        self.reset_emulator()
+    }
+
+    fn track_metadata(&self, _index: usize) -> TrackMetadata {
+        let base_name = self
+            .file_name
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or(&self.file_name)
+            .split('.')
+            .next()
+            .unwrap_or("GSF Track")
+            .to_string();
+
+        let song = self
+            .main_container
+            .tag("title")
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| base_name.clone());
+
+        let game = self
+            .main_container
+            .tag("game")
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+            .unwrap_or(base_name);
+
+        let author = self
+            .main_container
+            .tag("artist")
+            .or_else(|| self.main_container.tag("composer"))
+            .unwrap_or("")
+            .to_string();
+
+        let copyright = self
+            .main_container
+            .tag("copyright")
+            .or_else(|| self.main_container.tag("year"))
+            .unwrap_or("")
+            .to_string();
+
+        let comment = self
+            .main_container
+            .tag("comment")
+            .or_else(|| self.main_container.tag("gsfby"))
+            .unwrap_or("")
+            .to_string();
+
+        let length_ms = self.main_container.length_ms();
+        let fade_ms = self.main_container.fade_ms();
+
+        TrackMetadata {
+            track_index: 0,
+            track_count: 1,
+            format: "GSF".to_string(),
+            system: "Game Boy Advance (viogsf)".to_string(),
+            game,
+            song,
+            author,
+            copyright,
+            comment,
+            length_ms,
+            intro_length_ms: None,
+            loop_length_ms: None,
+            play_length_ms: length_ms.unwrap_or(150_000),
+            fade_length_ms: fade_ms,
+        }
+    }
+
+    fn voice_names(&self) -> Vec<String> {
+        vec![
+            "Pulse 1".to_string(),
+            "Pulse 2".to_string(),
+            "Wave".to_string(),
+            "Noise".to_string(),
+            "DirectSound A".to_string(),
+            "DirectSound B".to_string(),
+        ]
+    }
+
+    fn set_mute_mask(&mut self, mask: u32) {
+        self.mute_mask = mask;
+        if !self.handle.is_null() {
+            unsafe {
+                sys::gsf_set_mute_mask(self.handle, mask);
+            }
+        }
+    }
+
+    fn set_tempo(&mut self, tempo: f64) {
+        self.tempo = tempo.clamp(0.25, 2.0);
+    }
+
+    fn set_stereo_depth(&mut self, _depth: f64) {}
+
+    fn seek_ms(&mut self, ms: u64) -> Result<(), String> {
+        self.reset_emulator()?;
+        if ms == 0 {
+            return Ok(());
+        }
+        let target_frames = ((ms.min(300_000) as f64) * (self.sample_rate as f64) / 1000.0) as usize;
+        let mut skipped = 0usize;
+        while skipped < target_frames {
+            let chunk = (target_frames - skipped).min(2048);
+            self.pull_native(chunk)?;
+            self.resample_buf.clear();
+            skipped += chunk;
+        }
+        Ok(())
+    }
+
+    fn render_i16(&mut self, out: &mut [i16]) -> Result<(), String> {
+        let out_frames = out.len() / 2;
+        if out_frames == 0 {
+            return Ok(());
+        }
+        if (self.tempo - 1.0).abs() < 1e-4 {
+            self.resample_buf.clear();
+            self.resample_phase = 0.0;
+            let rc = unsafe {
+                sys::gsf_render(self.handle, out.as_mut_ptr(), out.len() as u32)
+            };
+            if rc != 0 {
+                return Err(format!("GSF render failed (code {rc})"));
+            }
+            return Ok(());
+        }
+
+        for i in 0..out_frames {
+            let base = self.resample_phase.floor() as usize;
+            let needed = base + 2;
+            if self.resample_buf.len() < needed {
+                self.pull_native(needed - self.resample_buf.len())?;
+            }
+            let frac = (self.resample_phase - base as f64) as f32;
+            let a = self.resample_buf[base];
+            let b = self.resample_buf[base + 1];
+            let l = a[0] + (b[0] - a[0]) * frac;
+            let r = a[1] + (b[1] - a[1]) * frac;
+            out[i * 2] = l.round().clamp(i16::MIN as f32, i16::MAX as f32) as i16;
+            out[i * 2 + 1] = r.round().clamp(i16::MIN as f32, i16::MAX as f32) as i16;
+            self.resample_phase += self.tempo;
+        }
+
+        let consume = self.resample_phase.floor() as usize;
+        if consume > 0 && consume <= self.resample_buf.len() {
+            self.resample_buf.drain(0..consume);
+            self.resample_phase -= consume as f64;
+        }
+        Ok(())
+    }
+}
