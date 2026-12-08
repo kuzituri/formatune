@@ -6,6 +6,7 @@ use crate::decoder::gme::GmeDecoder;
 use crate::decoder::gsf::GsfDecoder;
 use crate::decoder::midi::{has_soundfont, soundfont_name, MidiDecoder};
 use crate::decoder::mp3::Mp3Decoder;
+use crate::decoder::openmpt::OpenMptDecoder;
 use crate::decoder::psf::{has_psf_bios, PsfDecoder};
 use crate::decoder::sexypsf::SexyPsfDecoder;
 use crate::decoder::twosf::TwoSfDecoder;
@@ -162,7 +163,13 @@ impl FormatuneEngine {
             }
         }
 
-        // 3. Tracker modules (libxmp)
+        // 3. OpenMPT (.mptm) & Tracker modules (libxmp -> fallback to libopenmpt)
+        if ext == "mptm" {
+            let dec = OpenMptDecoder::open_bytes(data, self.sample_rate, file_name)?;
+            self.install_decoder(Box::new(dec), file_name.to_string())?;
+            return Ok(self.snapshot());
+        }
+
         let prefer_xmp = matches!(
             ext.as_str(),
             "mod" | "xm" | "s3m" | "it" | "med" | "stm" | "mtm" | "ult" | "669" | "far" | "okt"
@@ -170,6 +177,10 @@ impl FormatuneEngine {
         );
         if prefer_xmp {
             if let Ok(dec) = XmpDecoder::open_bytes(data, self.sample_rate, file_name) {
+                self.install_decoder(Box::new(dec), file_name.to_string())?;
+                return Ok(self.snapshot());
+            }
+            if let Ok(dec) = OpenMptDecoder::open_bytes(data, self.sample_rate, file_name) {
                 self.install_decoder(Box::new(dec), file_name.to_string())?;
                 return Ok(self.snapshot());
             }

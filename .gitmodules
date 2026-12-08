@@ -37,3 +37,6 @@
 [submodule "rust/vendor/lazyusf2"]
 	path = rust/vendor/lazyusf2
 	url = https://gitlab.com/kode54/lazyusf2.git
+[submodule "rust/vendor/openmpt"]
+	path = rust/vendor/openmpt
+	url = https://github.com/OpenMPT/openmpt.git

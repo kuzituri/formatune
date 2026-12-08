@@ -63,8 +63,8 @@ object MusicLibrary {
         "gsf", "minigsf", "2sf", "mini2sf", "usf", "miniusf",
         // FamiTracker & derivatives (famitracker-cx: FTM / 0CC-FamiTracker / Dn-FamiTracker)
         "ftm", "0cc", "dnm",
-        // Tracker Modules (libxmp)
-        "mod", "xm", "s3m", "it", "med", "stm", "mtm", "ult", "669", "far", "okt",
+        // OpenMPT (.mptm) & Tracker Modules (libxmp)
+        "mptm", "mod", "xm", "s3m", "it", "med", "stm", "mtm", "ult", "669", "far", "okt",
         "ptm", "mdl", "imf", "amf", "dbm", "umx", "sfx", "m15", "digi", "gdm", "j2b",
         // MIDI (RustySynth)
         "mid", "midi", "smf", "rmi",
@@ -81,7 +81,7 @@ object MusicLibrary {
     )
 
     val MULTI_TRACK_EXTENSIONS = setOf(
-        "nsf", "nsfe", "gbs", "hes", "ay", "kss", "sap", "ftm", "0cc", "dnm",
+        "nsf", "nsfe", "gbs", "hes", "ay", "kss", "sap", "ftm", "0cc", "dnm", "mptm",
         "fsb", "awb", "acb", "xwb", "rwsd", "sab", "bnk",
     )
 

@@ -8,11 +8,11 @@ Built with a **Rust audio core** (`formatune-core` + C/C++ open-source decoders 
 
 ## Features
 
-- **10 Open-Source Audio Engines** (details in [docs/DECODERS.md](docs/DECODERS.md)):
+- **11 Open-Source Audio Engines** (details in [docs/DECODERS.md](docs/DECODERS.md)):
   - **Game_Music_Emu (`libgme`)**: `SPC` (SNES 8ch S-DSP + hardware echo toggle), `NSF`, `NSFE`, `GBS`, `VGM`, `VGZ`, `HES`, `AY`, `GYM`, `KSS`, `SAP`
   - **vgmstream + libvorbis + dr_mp3**: `FSB` (FSB4/FSB5 MP3/Vorbis/ADPCM), `SVS`, `PSH`, `BRSTM`, `BCSTM`, `BFSTM`, `ADX`, `HCA`, `DSP`, `IDSP`, `VAG`, `XA`, `WAV`, `OGG`, `WEM`, `SCD`, `AWB`, `MSF`, `STR`, `AIX`, `GENH`, `HPS`, `AST`, `RSD`, `RWSD`, plus standalone `MP3` (in-memory `libstreamfile_t`, automatic loop points & multi-channel mute)
   - **sexypsf (Built-in HLE PS1 BIOS)** + **Highly Experimental**: `PSF`, `MINIPSF` play out-of-the-box using the built-in open-source HLE PS1 BIOS (`sexypsf`); optional custom `hebios.bin` enables Highly Experimental for `PSF2`/`MINIPSF2` & 24ch SPU mute/solo (automatic `.psflib`/`.psf2lib` resolution in SAF folders)
-  - **libxmp**: `MOD`, `XM`, `S3M`, `IT`, `MED`, `STM`, `MTM`, `ULT`, `669`, `FAR`, `OKT`, `PTM`, `MDL`, `IMF`, `AMF`, `DBM`, `UMX` (50+ tracker formats, up to 32ch mute/solo, subsongs)
+  - **libxmp & libopenmpt**: `MPTM` (OpenMPT extended modules, Ogg/MP3/FLAC samples, subsongs), `MOD`, `XM`, `S3M`, `IT`, `MED`, `STM`, `MTM`, `ULT`, `669`, `FAR`, `OKT`, `PTM`, `MDL`, `IMF`, `AMF`, `DBM`, `UMX` (50+ tracker formats, up to 32ch mute/solo, subsongs)
   - **viogsf, vio2sf & lazyusf2**: `GSF`/`MINIGSF` (GBA 6ch), `2SF`/`MINI2SF` (Nintendo DS 16ch), and `USF`/`MINIUSF` + `.usflib` (Nintendo 64, HLE/LLE RSP audio toggle)
   - **famitracker-cx**: `FTM`, `0CC`, `DNM` (FamiTracker, 0CC-FamiTracker & Dn-FamiTracker 2A03 + VRC6/VRC7/FDS/MMC5/N106, multi-track & per-channel mute/solo)
   - **RustySynth**: `MID`, `MIDI`, `SMF`, `RMI` + SoundFont2 (`.sf2`)
@@ -31,7 +31,7 @@ formatune/
 ├── rust/
 │   ├── formatune-core/           # Platform-independent Rust audio engine & DSP
 │   ├── formatune-android/        # Android JNI cdylib (libformatune.so)
-│   ├── formatune-*-sys/          # Static C/C++ FFI crates (gme, vgmstream, he, sexypsf, xmp, gsf, 2sf, usf, ftm)
+│   ├── formatune-*-sys/          # Static C/C++ FFI crates (gme, vgmstream, he, sexypsf, xmp, gsf, 2sf, usf, ftm, openmpt)
 │   └── vendor/                   # Git submodules for upstream open-source decoders
 └── android/                      # Kotlin + Jetpack Compose (Material 3) Android app
 ```

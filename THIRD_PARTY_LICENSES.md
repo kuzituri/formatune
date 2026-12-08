@@ -12,6 +12,7 @@ Formatune is built upon the following open-source libraries and projects. We are
 | **sexypsf** | GPL-2.0 | https://github.com/CoreDumpling/sexypsf | Built-in open-source HLE PS1 BIOS for zero-setup PSF1 / MINIPSF playback |
 | **psflib** | MIT | https://gitlab.com/kode54/psflib | PSF specification reference |
 | **libxmp** | LGPL-2.1 | https://github.com/libxmp/libxmp | Tracker module decoding (MOD, XM, S3M, IT, MED, STM, MTM, ULT, 669, FAR, etc.) |
+| **libopenmpt** | BSD-3-Clause | https://github.com/OpenMPT/openmpt | OpenMPT extended tracker module decoding (MPTM, subsongs, compressed/Ogg/MP3 samples, IT/XM fallback) |
 | **viogsf** | GPL-2.0 | https://github.com/kode54/viogsf | Game Boy Advance (GSF / MINIGSF) emulation |
 | **vio2sf** | GPL-2.0 | https://gitlab.com/kode54/vio2sf | Nintendo DS (2SF / MINI2SF) emulation |
 | **lazyusf2** | GPL-2.0 | https://gitlab.com/kode54/lazyusf2 | Nintendo 64 (USF / MINIUSF) emulation |

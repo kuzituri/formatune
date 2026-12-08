@@ -9,6 +9,7 @@ members = [
     "formatune-2sf-sys",
     "formatune-usf-sys",
     "formatune-ftm-sys",
+    "formatune-openmpt-sys",
     "formatune-core",
     "formatune-android",
 ]

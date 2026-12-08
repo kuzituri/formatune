@@ -4,6 +4,7 @@ pub mod gme;
 pub mod gsf;
 pub mod midi;
 pub mod mp3;
+pub mod openmpt;
 pub mod psf;
 pub mod sexypsf;
 pub mod twosf;
@@ -39,8 +40,8 @@ pub const SUPPORTED_EXTENSIONS: &[&str] = &[
     "psf", "minipsf", "psf2", "minipsf2",
     // viogsf (GBA)
     "gsf", "minigsf",
-    // libxmp (Tracker Modules)
-    "mod", "xm", "s3m", "it", "med", "stm", "mtm", "ult", "669", "far", "okt", "ptm", "mdl",
+    // OpenMPT / libxmp (Tracker Modules)
+    "mptm", "mod", "xm", "s3m", "it", "med", "stm", "mtm", "ult", "669", "far", "okt", "ptm", "mdl",
     "imf", "amf", "dbm", "umx",
     // RustySynth (MIDI)
     "mid", "midi", "smf", "rmi",
