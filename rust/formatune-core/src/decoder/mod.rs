@@ -7,6 +7,7 @@ pub mod mp3;
 pub mod psf;
 pub mod sexypsf;
 pub mod twosf;
+pub mod usf;
 pub mod vgmstream;
 pub mod xmp;
 

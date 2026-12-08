@@ -44,11 +44,31 @@ fn buf_to_string(buf: &[c_char]) -> String {
     unsafe { CStr::from_ptr(buf.as_ptr()).to_string_lossy().trim().to_string() }
 }
 
+/// Normalizes FamiTracker variant headers (0CC-FamiTracker, Dn-FamiTracker `.dnm`, etc.)
+/// to the classic "FamiTracker Module" header understood by famitracker-cx.
+/// Returns the byte slice starting at the "FamiTracker Module" marker, if found.
+fn normalize_ftm_header(data: &[u8]) -> Option<&[u8]> {
+    const MARKER: &[u8] = b"FamiTracker Module";
+    let scan = data.len().min(48);
+    data[..scan]
+        .windows(MARKER.len())
+        .position(|w| w.eq_ignore_ascii_case(MARKER))
+        .map(|pos| &data[pos..])
+}
+
+pub fn looks_like_ftm(data: &[u8]) -> bool {
+    normalize_ftm_header(data).is_some()
+}
+
 impl FtmDecoder {
     pub fn open_bytes(data: &[u8], sample_rate: u32, file_name: &str) -> Result<Self, String> {
-        if data.len() < 18 || &data[0..18] != b"FamiTracker Module" {
-            return Err(format!("'{}' is not a valid FamiTracker (.ftm) file", file_name));
-        }
+        let normalized = normalize_ftm_header(data).ok_or_else(|| {
+            format!("'{}' is not a valid FamiTracker (.ftm / .0cc / .dnm) file", file_name)
+        })?;
+        // Force canonical casing of the header marker for the C parser
+        let mut owned = normalized.to_vec();
+        owned[..18].copy_from_slice(b"FamiTracker Module");
+        let data: &[u8] = &owned;
 
         let sr = sample_rate.clamp(22_050, 96_000);
         let handle = unsafe { sys::ftm_open(data.as_ptr(), data.len() as u32, sr) };

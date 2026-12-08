@@ -507,6 +507,25 @@ fun FormatuneApp() {
 
                 HorizontalDivider()
 
+                // 3d. Nintendo 64 USF (lazyusf2)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = stringResource(R.string.settings_usf_header),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    SettingsSwitchRow(
+                        title = stringResource(R.string.settings_usf_hle),
+                        subtitle = stringResource(R.string.settings_usf_hle_desc),
+                        checked = ds.usfHleAudio,
+                        onCheckedChange = {
+                            AudioPlayerController.updateDecoderSettings(ds.copy(usfHleAudio = it))
+                        },
+                    )
+                }
+
+                HorizontalDivider()
+
                 // 4. PlayStation PSF / PSF2
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(

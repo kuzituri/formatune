@@ -9,6 +9,7 @@ use crate::decoder::mp3::Mp3Decoder;
 use crate::decoder::psf::{has_psf_bios, PsfDecoder};
 use crate::decoder::sexypsf::SexyPsfDecoder;
 use crate::decoder::twosf::TwoSfDecoder;
+use crate::decoder::usf::UsfDecoder;
 use crate::decoder::vgmstream::VgmstreamDecoder;
 use crate::decoder::xmp::XmpDecoder;
 use crate::decoder::AudioDecoder;
@@ -112,6 +113,11 @@ impl FormatuneEngine {
                     self.install_decoder(Box::new(dec), file_name.to_string())?;
                     return Ok(self.snapshot());
                 }
+                0x21 => {
+                    let dec = UsfDecoder::open_bytes(data, self.sample_rate, file_name, lookup_lib)?;
+                    self.install_decoder(Box::new(dec), file_name.to_string())?;
+                    return Ok(self.snapshot());
+                }
                 0x22 => {
                     let dec = GsfDecoder::open_bytes(data, self.sample_rate, file_name, lookup_lib)?;
                     self.install_decoder(Box::new(dec), file_name.to_string())?;
@@ -142,7 +148,7 @@ impl FormatuneEngine {
         }
 
         // 2b. FamiTracker (.ftm)
-        if ext == "ftm" || (data.len() >= 18 && &data[0..18] == b"FamiTracker Module") {
+        if matches!(ext.as_str(), "ftm" | "0cc" | "dnm") || crate::decoder::ftm::looks_like_ftm(data) {
             let dec = FtmDecoder::open_bytes(data, self.sample_rate, file_name)?;
             self.install_decoder(Box::new(dec), file_name.to_string())?;
             return Ok(self.snapshot());
@@ -304,8 +310,8 @@ impl FormatuneEngine {
             "nsf" | "nsfe" | "spc" | "gbs" | "vgm" | "vgz" | "hes" | "ay" | "gym" | "kss" | "sap"
         );
 
-        let dec: Box<dyn AudioDecoder> = if ext == "ftm"
-            || (data.len() >= 18 && &data[0..18] == b"FamiTracker Module")
+        let dec: Box<dyn AudioDecoder> = if matches!(ext.as_str(), "ftm" | "0cc" | "dnm")
+            || crate::decoder::ftm::looks_like_ftm(data)
         {
             Box::new(FtmDecoder::open_bytes(data, 44_100, file_name)?)
         } else if is_gme {

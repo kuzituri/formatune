@@ -14,7 +14,8 @@ Formatune is built upon the following open-source libraries and projects. We are
 | **libxmp** | LGPL-2.1 | https://github.com/libxmp/libxmp | Tracker module decoding (MOD, XM, S3M, IT, MED, STM, MTM, ULT, 669, FAR, etc.) |
 | **viogsf** | GPL-2.0 | https://github.com/kode54/viogsf | Game Boy Advance (GSF / MINIGSF) emulation |
 | **vio2sf** | GPL-2.0 | https://gitlab.com/kode54/vio2sf | Nintendo DS (2SF / MINI2SF) emulation |
-| **famitracker-cx** | GPL-2.0 | https://github.com/nukep/famitracker-cx | NES FamiTracker (.ftm) playback (2A03 + VRC6/VRC7/FDS/MMC5/N106) |
+| **lazyusf2** | GPL-2.0 | https://gitlab.com/kode54/lazyusf2 | Nintendo 64 (USF / MINIUSF) emulation |
+| **famitracker-cx** | GPL-2.0 | https://github.com/nukep/famitracker-cx | NES FamiTracker (.ftm / .0cc / .dnm) playback (2A03 + VRC6/VRC7/FDS/MMC5/N106) |
 | **RustySynth** | MIT | https://crates.io/crates/rustysynth | Pure-Rust MIDI (.mid/.smf) + SoundFont2 (.sf2) synthesis |
 | **flate2 / serde / jni** | MIT / Apache-2.0 | https://crates.io | Rust compression, serialization, and JNI bindings |
 | **AndroidX / Jetpack Compose / Material 3** | Apache-2.0 | https://developer.android.com/jetpack | Android Material You user interface |

@@ -98,6 +98,9 @@ pub struct DecoderSettings {
     /// vio2sf (NDS): SPU resampling interpolation (0 = None, 1 = Linear, 2 = Cosine).
     #[serde(default = "default_twosf_interp")]
     pub twosf_interp: u32,
+    /// lazyusf2 (N64): enable fast HLE RSP audio (true = fast HLE, false = accurate LLE).
+    #[serde(default = "default_true")]
+    pub usf_hle_audio: bool,
 }
 
 fn default_true() -> bool {
@@ -130,6 +133,7 @@ impl Default for DecoderSettings {
             gsf_declicking: true,
             gsf_filtering: 0.5,
             twosf_interp: 2,
+            usf_hle_audio: true,
         }
     }
 }

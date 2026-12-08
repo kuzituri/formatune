@@ -59,10 +59,10 @@ object MusicLibrary {
         "nsf", "nsfe", "spc", "gbs", "vgm", "vgz", "hes", "ay", "gym", "kss", "sap",
         // PlayStation PSF1 (sexypsf Built-in HLE BIOS) & PSF1/PSF2 (Highly Experimental)
         "psf", "minipsf", "psf2", "minipsf2",
-        // GBA (viogsf) & Nintendo DS (vio2sf)
-        "gsf", "minigsf", "2sf", "mini2sf",
-        // FamiTracker (famitracker-cx)
-        "ftm",
+        // GBA (viogsf), Nintendo DS (vio2sf), Nintendo 64 (lazyusf2)
+        "gsf", "minigsf", "2sf", "mini2sf", "usf", "miniusf",
+        // FamiTracker & derivatives (famitracker-cx: FTM / 0CC-FamiTracker / Dn-FamiTracker)
+        "ftm", "0cc", "dnm",
         // Tracker Modules (libxmp)
         "mod", "xm", "s3m", "it", "med", "stm", "mtm", "ult", "669", "far", "okt",
         "ptm", "mdl", "imf", "amf", "dbm", "umx", "sfx", "m15", "digi", "gdm", "j2b",
@@ -81,7 +81,7 @@ object MusicLibrary {
     )
 
     val MULTI_TRACK_EXTENSIONS = setOf(
-        "nsf", "nsfe", "gbs", "hes", "ay", "kss", "sap", "ftm",
+        "nsf", "nsfe", "gbs", "hes", "ay", "kss", "sap", "ftm", "0cc", "dnm",
         "fsb", "awb", "acb", "xwb", "rwsd", "sab", "bnk",
     )
 
@@ -93,7 +93,7 @@ object MusicLibrary {
     }
 
     private val NON_AUDIO_EXTENSIONS = setOf(
-        "psflib", "psf2lib", "gsflib", "usflib", "2sflib", "ncsf", "sseq",
+        "psflib", "psf2lib", "gsflib", "ncsf", "sseq",
         "txt", "md", "nfo", "diz", "log", "ini", "cfg", "xml", "json", "csv",
         "jpg", "jpeg", "png", "gif", "bmp", "webp", "svg", "ico",
         "pdf", "doc", "docx", "apk", "zip", "7z", "rar", "tar", "gz", "bin", "sf2",
@@ -367,7 +367,7 @@ object MusicLibrary {
                     val docId = cursor.getString(idIdx) ?: continue
                     val name = cursor.getString(nameIdx) ?: continue
                     val ext = name.substringAfterLast('.', "").lowercase()
-                    if (ext == "psflib" || ext == "psf2lib" || ext == "gsflib" || ext == "2sflib") {
+                    if (ext == "psflib" || ext == "psf2lib" || ext == "gsflib" || ext == "2sflib" || ext == "usflib") {
                         val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
                         val bytes = runCatching {
                             context.contentResolver.openInputStream(docUri)?.use { it.readBytes() }

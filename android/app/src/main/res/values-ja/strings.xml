@@ -111,6 +111,9 @@
     <string name="settings_twosf_interp_none">なし</string>
     <string name="settings_twosf_interp_linear">線形補間</string>
     <string name="settings_twosf_interp_cosine">コサイン補間</string>
+    <string name="settings_usf_header">Nintendo 64 USF (lazyusf2)</string>
+    <string name="settings_usf_hle">高速 HLE RSP オーディオ</string>
+    <string name="settings_usf_hle_desc">軽量・高速。オフにすると高精度な LLE RSP（重く、端末によっては音切れの可能性あり）</string>
     <string name="settings_psf_header">PlayStation PSF / PSF2</string>
     <string name="settings_psf_prefer_hle">内蔵 HLE BIOS (sexypsf) を優先</string>
     <string name="settings_psf_prefer_hle_desc">カスタム BIOS 読込済みでも PSF1 は内蔵オープンソース HLE BIOS を使用します</string>

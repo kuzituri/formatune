@@ -102,9 +102,37 @@ fn main() {
         }
     }
 
+    // Generate a tolerant copy of FtmDocument.cpp (0CC-FamiTracker / Dn-FamiTracker variants):
+    //  - accept file versions newer than 4.30 (0CC = 0x0440, Dn = 0x0450+)
+    //  - skip unknown blocks (GROOVES, BOOKMARKS, PARAMS extensions, ...) instead of aborting
+    let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
+    let ftm_doc_src = std::fs::read_to_string(core_dir.join("FtmDocument.cpp"))
+        .expect("read FtmDocument.cpp")
+        .replace("\r\n", "\n");
+    let patched = ftm_doc_src
+        .replace(
+            "if (ver > FILE_VER)",
+            "if (false && ver > FILE_VER)",
+        )
+        .replace(
+            "\t\telse\n\t\t{\n\t\t\treturn false;\n\t\t}\n\t}\n\n#undef CMP",
+            "\t\telse\n\t\t{\n\t\t\t/* unknown block from a newer FamiTracker variant: skipped */\n\t\t}\n\t}\n\n#undef CMP",
+        );
+    assert!(
+        patched.contains("false && ver > FILE_VER")
+            && patched.contains("skipped */"),
+        "FtmDocument.cpp patch for 0CC/Dn variants did not apply"
+    );
+    let patched_path = out_dir.join("FtmDocument_variants.cpp");
+    std::fs::write(&patched_path, patched).expect("write patched FtmDocument.cpp");
+
     for f in &cpp_files {
+        if *f == "FtmDocument.cpp" {
+            continue;
+        }
         cpp_build.file(core_dir.join(f));
     }
+    cpp_build.file(&patched_path);
     cpp_build.file(manifest_dir.join("ftm_bridge.cpp"));
     cpp_build.compile("ftm_core");
 }

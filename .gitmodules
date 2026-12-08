@@ -34,3 +34,6 @@
 [submodule "rust/vendor/famitracker-cx"]
 	path = rust/vendor/famitracker-cx
 	url = https://github.com/nukep/famitracker-cx.git
+[submodule "rust/vendor/lazyusf2"]
+	path = rust/vendor/lazyusf2
+	url = https://gitlab.com/kode54/lazyusf2.git

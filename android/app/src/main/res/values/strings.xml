@@ -111,6 +111,9 @@
     <string name="settings_twosf_interp_none">None</string>
     <string name="settings_twosf_interp_linear">Linear</string>
     <string name="settings_twosf_interp_cosine">Cosine</string>
+    <string name="settings_usf_header">Nintendo 64 USF (lazyusf2)</string>
+    <string name="settings_usf_hle">Fast HLE RSP Audio</string>
+    <string name="settings_usf_hle_desc">Faster and lighter. Turn off for accurate LLE RSP (heavy, may stutter on some devices)</string>
     <string name="settings_psf_header">PlayStation PSF / PSF2</string>
     <string name="settings_psf_prefer_hle">Prefer Built-in HLE BIOS (sexypsf)</string>
     <string name="settings_psf_prefer_hle_desc">Use built-in open-source HLE BIOS for PSF1 even when custom BIOS is loaded</string>

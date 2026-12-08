@@ -386,7 +386,7 @@ object AudioPlayerController {
                             ?: throw IllegalStateException("Cannot read file stream")
                         val ext = item.fileName.substringAfterLast('.', "").lowercase()
                         if (ext == "minipsf" || ext == "minipsf2" || ext == "psf" || ext == "psf2" ||
-                            ext == "minigsf" || ext == "gsf" || ext == "mini2sf" || ext == "2sf"
+                            ext == "minigsf" || ext == "gsf" || ext == "mini2sf" || ext == "2sf" || ext == "usf" || ext == "miniusf"
                         ) {
                             val libs = MusicLibrary.loadSiblingPsfLibs(
                                 appContext,

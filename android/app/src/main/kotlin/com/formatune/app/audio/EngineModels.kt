@@ -52,6 +52,7 @@ data class DecoderSettings(
     val gsfDeclicking: Boolean = true,
     val gsfFiltering: Float = 0.5f,
     val twosfInterp: Int = 2,
+    val usfHleAudio: Boolean = true,
 )
 
 @Serializable
