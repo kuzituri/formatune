@@ -96,7 +96,12 @@ object AudioPlayerController {
                 val entries = if (stack.isEmpty()) {
                     MusicLibrary.listRootEntries(appContext)
                 } else {
-                    MusicLibrary.listDirectoryEntries(appContext, stack.last(), _showAllFiles.value)
+                    val top = stack.last()
+                    if (top.containerItem != null) {
+                        listContainerSubtracks(top.containerItem)
+                    } else {
+                        MusicLibrary.listDirectoryEntries(appContext, top, _showAllFiles.value)
+                    }
                 }
                 _browserEntries.value = entries
                 val tracks = entries.filterIsInstance<BrowserEntry.Track>().map { it.item }
@@ -106,6 +111,78 @@ object AudioPlayerController {
             } finally {
                 _isScanningLibrary.value = false
             }
+        }
+    }
+
+    /**
+     * Opens a multi-track container (NSF / NSFE / GBS / HES / AY / KSS / SAP / FSB / Built-in Demo)
+     * inside the folder browser if it has >1 subtrack; otherwise plays it directly.
+     */
+    fun openOrPlayItem(item: LibraryItem, onPlayStarted: () -> Unit) {
+        if (!MusicLibrary.isMultiTrackContainer(item)) {
+            loadLibraryItem(item, autoPlay = true)
+            onPlayStarted()
+            return
+        }
+        scope.launch(Dispatchers.IO) {
+            _isScanningLibrary.value = true
+            try {
+                val subEntries = listContainerSubtracks(item)
+                if (subEntries.size > 1) {
+                    val loc = BrowserLocation(
+                        label = item.fileName,
+                        containerItem = item,
+                    )
+                    _browserStack.value = _browserStack.value + loc
+                    _browserEntries.value = subEntries
+                    _library.value = subEntries.map { it.item }
+                } else {
+                    loadLibraryItem(item, autoPlay = true)
+                    kotlinx.coroutines.withContext(Dispatchers.Main) {
+                        onPlayStarted()
+                    }
+                }
+            } finally {
+                _isScanningLibrary.value = false
+            }
+        }
+    }
+
+    private fun listContainerSubtracks(container: LibraryItem): List<BrowserEntry.Track> {
+        val subs = when (container.source) {
+            is LibraryItem.Source.BuiltinDemo -> listOf(
+                SubtrackSummary(0, "Skyline Pulse (8-bit Overworld)", 150_000),
+                SubtrackSummary(1, "Boss Encounter (Arpeggio)", 150_000),
+                SubtrackSummary(2, "Starlight Ending", 150_000),
+            )
+            is LibraryItem.Source.AssetSample -> {
+                val bytes = runCatching {
+                    appContext.assets.open(container.source.assetPath).use { it.readBytes() }
+                }.getOrNull() ?: return emptyList()
+                engine.inspectSubtracks(bytes, container.fileName)
+            }
+            is LibraryItem.Source.ContentUri -> {
+                val bytes = runCatching {
+                    appContext.contentResolver.openInputStream(container.source.uri)?.use { it.readBytes() }
+                }.getOrNull() ?: return emptyList()
+                engine.inspectSubtracks(bytes, container.fileName)
+            }
+        }
+        return subs.map { sub ->
+            val num = String.format(java.util.Locale.US, "%02d", sub.index + 1)
+            val secs = (sub.durationMs / 1000L).coerceAtLeast(0L)
+            val durStr = String.format(java.util.Locale.US, "%d:%02d", secs / 60L, secs % 60L)
+            BrowserEntry.Track(
+                LibraryItem(
+                    id = "${container.id}#sub:${sub.index}",
+                    title = "$num. ${sub.title}",
+                    subtitle = "${container.fileName} • $durStr",
+                    fileName = container.fileName,
+                    formatBadge = container.formatBadge,
+                    source = container.source,
+                    subtrackIndex = sub.index,
+                )
+            )
         }
     }
 
@@ -326,6 +403,10 @@ object AudioPlayerController {
 
             result.fold(
                 onSuccess = {
+                    val targetSub = item.subtrackIndex
+                    if (targetSub != null && targetSub > 0) {
+                        engine.selectTrack(targetSub)
+                    }
                     _activeLibraryId.value = item.id
                     engine.setPlaying(autoPlay)
                     val snap = engine.getSnapshot()

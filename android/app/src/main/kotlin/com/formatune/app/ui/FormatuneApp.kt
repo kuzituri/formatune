@@ -271,8 +271,9 @@ fun FormatuneApp() {
                     onNavigateToStackIndex = { AudioPlayerController.navigateToStackIndex(it) },
                     onToggleShowAllFiles = { AudioPlayerController.setShowAllFiles(it) },
                     onSelectItem = { item ->
-                        AudioPlayerController.loadLibraryItem(item, autoPlay = true)
-                        selectedTab = FormatuneTab.PLAYER
+                        AudioPlayerController.openOrPlayItem(item) {
+                            selectedTab = FormatuneTab.PLAYER
+                        }
                     },
                     onToggleFavorite = { AudioPlayerController.toggleFavorite(it) },
                     onOpenFile = { openFileLauncher.launch(arrayOf("*/*")) },

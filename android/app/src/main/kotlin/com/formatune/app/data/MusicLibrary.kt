@@ -13,6 +13,7 @@ data class LibraryItem(
     val fileName: String,
     val formatBadge: String,
     val source: Source,
+    val subtrackIndex: Int? = null,
 ) {
     sealed interface Source {
         data object BuiltinDemo : Source
@@ -30,6 +31,7 @@ data class BrowserLocation(
     val treeUri: Uri? = null,
     val documentId: String? = null,
     val isBuiltinSamples: Boolean = false,
+    val containerItem: LibraryItem? = null,
 )
 
 sealed interface BrowserEntry {
@@ -75,6 +77,18 @@ object MusicLibrary {
         "isd", "mus", "nxa", "p3d", "sab", "sad", "sd9", "sgb", "sgd", "smh", "sng",
         "sps", "stma", "swav", "vgs", "vs", "mib", "mih", "int", "raw", "pcm", "adp",
     )
+
+    val MULTI_TRACK_EXTENSIONS = setOf(
+        "nsf", "nsfe", "gbs", "hes", "ay", "kss", "sap",
+        "fsb", "awb", "acb", "xwb", "rwsd", "sab", "bnk",
+    )
+
+    fun isMultiTrackContainer(item: LibraryItem): Boolean {
+        if (item.subtrackIndex != null) return false
+        if (item.source is LibraryItem.Source.BuiltinDemo) return true
+        val ext = item.fileName.substringAfterLast('.', "").lowercase()
+        return ext in MULTI_TRACK_EXTENSIONS
+    }
 
     private val NON_AUDIO_EXTENSIONS = setOf(
         "psflib", "psf2lib", "gsflib", "usflib", "2sflib", "ncsf", "sseq",

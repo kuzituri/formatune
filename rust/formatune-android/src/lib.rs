@@ -464,6 +464,28 @@ pub extern "system" fn Java_com_formatune_app_audio_NativeEngine_nativeSetDecode
     JNI_TRUE
 }
 
+#[no_mangle]
+pub extern "system" fn Java_com_formatune_app_audio_NativeEngine_nativeInspectSubtracks(
+    mut env: JNIEnv,
+    _class: JClass,
+    data: JByteArray,
+    file_name: JString,
+) -> jstring {
+    let bytes = match env.convert_byte_array(&data) {
+        Ok(b) => b,
+        Err(_) => return to_jstring(&env, "[]"),
+    };
+    let name: String = env
+        .get_string(&file_name)
+        .map(|s| s.into())
+        .unwrap_or_else(|_| "unknown".to_string());
+
+    match FormatuneEngine::inspect_subtracks(&bytes, &name) {
+        Ok(list) => to_jstring(&env, &serde_json::to_string(&list).unwrap_or_else(|_| "[]".to_string())),
+        Err(_) => to_jstring(&env, "[]"),
+    }
+}
+
 fn escape_json(s: &str) -> String {
     s.replace('\\', "\\\\").replace('"', "\\\"")
 }

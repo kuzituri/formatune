@@ -58,6 +58,7 @@ import com.formatune.app.R
 import com.formatune.app.data.BrowserEntry
 import com.formatune.app.data.BrowserLocation
 import com.formatune.app.data.LibraryItem
+import com.formatune.app.data.MusicLibrary
 
 @Composable
 fun LibraryScreen(
@@ -289,7 +290,7 @@ fun LibraryScreen(
                         },
                         label = { Text(stringResource(R.string.library_favorites)) },
                     )
-                    if (browserStack.isNotEmpty() && !browserStack.last().isBuiltinSamples) {
+                    if (browserStack.isNotEmpty() && !browserStack.last().isBuiltinSamples && browserStack.last().containerItem == null) {
                         FilterChip(
                             selected = showAllFiles,
                             onClick = { onToggleShowAllFiles(!showAllFiles) },
@@ -359,12 +360,17 @@ fun LibraryScreen(
 
                 is BrowserEntry.Track -> {
                     val item = entry.item
+                    val isContainer = MusicLibrary.isMultiTrackContainer(item)
                     TrackRowCard(
                         item = item,
                         isActive = item.id == activeItemId,
                         isFavorite = item.id in favoriteIds,
                         isPlaying = isPlaying && item.id == activeItemId,
-                        onClick = { onSelectItem(item) },
+                        isContainer = isContainer,
+                        onClick = {
+                            if (isContainer) searchQuery = ""
+                            onSelectItem(item)
+                        },
                         onToggleFavorite = { onToggleFavorite(item.id) },
                     )
                 }
@@ -459,6 +465,7 @@ private fun TrackRowCard(
     isActive: Boolean,
     isFavorite: Boolean,
     isPlaying: Boolean,
+    isContainer: Boolean = false,
     onClick: () -> Unit,
     onToggleFavorite: () -> Unit,
 ) {
@@ -537,7 +544,13 @@ private fun TrackRowCard(
             }
 
             Icon(
-                imageVector = if (isPlaying) Icons.Rounded.GraphicEq else Icons.Rounded.PlayArrow,
+                imageVector = if (isPlaying) {
+                    Icons.Rounded.GraphicEq
+                } else if (isContainer) {
+                    Icons.Rounded.ChevronRight
+                } else {
+                    Icons.Rounded.PlayArrow
+                },
                 contentDescription = null,
                 tint = if (isActive) {
                     MaterialTheme.colorScheme.primary

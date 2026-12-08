@@ -276,6 +276,48 @@ impl FormatuneEngine {
         self.is_playing && self.decoder.is_some()
     }
 
+    /// Inspects subtracks of a multi-track file (NSF, NSFE, GBS, HES, AY, KSS, SAP, FSB, etc.)
+    /// without disturbing the currently playing engine state.
+    pub fn inspect_subtracks(data: &[u8], file_name: &str) -> Result<Vec<SubtrackSummary>, String> {
+        let ext = file_name
+            .rsplit('.')
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+
+        let is_gme = matches!(
+            ext.as_str(),
+            "nsf" | "nsfe" | "spc" | "gbs" | "vgm" | "vgz" | "hes" | "ay" | "gym" | "kss" | "sap"
+        );
+
+        let dec: Box<dyn AudioDecoder> = if is_gme {
+            match GmeDecoder::open_bytes(data, 44_100, file_name) {
+                Ok(d) => Box::new(d),
+                Err(_) => Box::new(VgmstreamDecoder::open_bytes(data, 44_100, file_name)?),
+            }
+        } else {
+            match VgmstreamDecoder::open_bytes(data, 44_100, file_name) {
+                Ok(d) => Box::new(d),
+                Err(_) => Box::new(GmeDecoder::open_bytes(data, 44_100, file_name)?),
+            }
+        };
+
+        let count = dec.track_count().min(512);
+        let default_cfg = PlaybackConfig::default();
+        let loop_fade = LoopFadeController::new(44_100);
+        let mut out = Vec::with_capacity(count);
+        for i in 0..count {
+            let meta = dec.track_metadata(i);
+            let dur = loop_fade.effective_duration_ms(&meta, &default_cfg);
+            out.push(SubtrackSummary {
+                index: i,
+                title: meta.song,
+                duration_ms: dur,
+            });
+        }
+        Ok(out)
+    }
+
     pub fn seek_ms(&mut self, ms: u64) -> Result<(), String> {
         let dec = self
             .decoder
