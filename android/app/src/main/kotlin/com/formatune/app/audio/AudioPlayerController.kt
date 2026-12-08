@@ -415,6 +415,7 @@ object AudioPlayerController {
                     updateForegroundService(snap)
                 },
                 onFailure = { err ->
+                    android.util.Log.e("FormatuneNative", "Failed to load ${item.fileName}: ${err.message}", err)
                     _statusMessage.value = err.message ?: "Failed to decode file"
                 },
             )

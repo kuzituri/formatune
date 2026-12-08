@@ -414,4 +414,131 @@ mod tests {
         dec.render_i16(&mut out)
             .expect("FtmDecoder should render stereo frames cleanly");
     }
+
+    #[test]
+    fn ftm_loads_and_renders_0cc_groove_and_n163_s5b() {
+        let mut occ = Vec::new();
+        occ.extend_from_slice(b"FamiTracker Module");
+        occ.extend_from_slice(&0x0440u32.to_le_bytes());
+
+        // INFO (v1): 3 x 32-byte strings
+        let mut info = vec![0u8; 96];
+        info[..8].copy_from_slice(b"Test 0CC");
+        info[32..39].copy_from_slice(b"0CCUser");
+        info[64..68].copy_from_slice(b"2026");
+        push_block(&mut occ, "INFO", 1, &info);
+
+        // PARAMS (v6): chip = N163 (0x10) | S5B (0x20), channels = 12 (5 + 4 N163 + 3 S5B)
+        let channels: usize = 12;
+        let mut params = Vec::new();
+        params.push(0x10 | 0x20); // exp chip = N163 + S5B
+        params.extend_from_slice(&(channels as i32).to_le_bytes());
+        params.extend_from_slice(&0i32.to_le_bytes()); // NTSC
+        params.extend_from_slice(&0i32.to_le_bytes()); // engine speed
+        params.extend_from_slice(&1i32.to_le_bytes()); // vibrato style
+        params.extend_from_slice(&4i32.to_le_bytes()); // highlight 1
+        params.extend_from_slice(&16i32.to_le_bytes()); // highlight 2
+        params.extend_from_slice(&4i32.to_le_bytes()); // N163 channel count (block_ver >= 5 && chip & 0x10)
+        params.extend_from_slice(&32i32.to_le_bytes()); // speed split point
+        push_block(&mut occ, "PARAMS", 6, &params);
+
+        // HEADER (v4)
+        let mut header = Vec::new();
+        header.push(0u8); // m_iTracks = 0 (1 track)
+        header.extend_from_slice(b"0ccMain\0");
+        for ch in 0..channels {
+            header.push(ch as u8);
+            header.push(0u8); // 1 effect column (stored as count - 1)
+        }
+        // HEADER v4 trailing per-track highlight rows
+        header.extend_from_slice(&4i32.to_le_bytes());
+        header.extend_from_slice(&16i32.to_le_bytes());
+        push_block(&mut occ, "HEADER", 4, &header);
+
+        // INSTRUMENTS (v6): 2A03 + N163 (type 5) + S5B (type 6)
+        let mut insts = Vec::new();
+        insts.extend_from_slice(&3i32.to_le_bytes()); // count = 3
+
+        // Instr 0: 2A03 (type 1)
+        insts.extend_from_slice(&0i32.to_le_bytes());
+        insts.push(1u8);
+        insts.extend_from_slice(&5i32.to_le_bytes()); // seqCnt = 5
+        insts.extend_from_slice(&[0u8; 10]);
+        insts.extend_from_slice(&[0u8; 8 * 12 * 3]); // DPCM v6 table
+        insts.extend_from_slice(&5u32.to_le_bytes());
+        insts.extend_from_slice(b"Pulse");
+
+        // Instr 1: N163 (type 5)
+        insts.extend_from_slice(&1i32.to_le_bytes());
+        insts.push(5u8);
+        insts.extend_from_slice(&5i32.to_le_bytes()); // seqCnt = 5
+        insts.extend_from_slice(&[0u8; 10]);
+        insts.extend_from_slice(&32i32.to_le_bytes()); // waveSize = 32
+        insts.extend_from_slice(&0i32.to_le_bytes()); // wavePos = 0
+        insts.extend_from_slice(&2i32.to_le_bytes()); // waveCount = 2
+        insts.extend_from_slice(&[7u8; 32 * 2]); // 2 waves of 32 samples
+        insts.extend_from_slice(&4u32.to_le_bytes());
+        insts.extend_from_slice(b"N163");
+
+        // Instr 2: S5B (type 6)
+        insts.extend_from_slice(&2i32.to_le_bytes());
+        insts.push(6u8);
+        insts.extend_from_slice(&5i32.to_le_bytes()); // seqCnt = 5
+        insts.extend_from_slice(&[0u8; 10]);
+        insts.extend_from_slice(&3u32.to_le_bytes());
+        insts.extend_from_slice(b"S5B");
+
+        push_block(&mut occ, "INSTRUMENTS", 6, &insts);
+
+        // SEQUENCES (v6)
+        push_block(&mut occ, "SEQUENCES", 6, &0i32.to_le_bytes());
+
+        // FRAMES (v3): speed = 0 (Groove #0) and pattern >= 128
+        let mut frames = Vec::new();
+        frames.extend_from_slice(&1i32.to_le_bytes()); // frameCount = 1
+        frames.extend_from_slice(&0i32.to_le_bytes()); // speed = 0 (Groove #0)
+        frames.extend_from_slice(&150i32.to_le_bytes()); // tempo = 150
+        frames.extend_from_slice(&64i32.to_le_bytes()); // patternLength = 64
+        frames.push(130u8); // pattern index >= MAX_PATTERN (128) on channel 0
+        frames.extend(std::iter::repeat_n(0u8, channels - 1));
+        push_block(&mut occ, "FRAMES", 3, &frames);
+
+        // PATTERNS (v5): pattern 0 and pattern 130 (>= 128)
+        let mut patterns = Vec::new();
+        for pat in [0i32, 130i32] {
+            patterns.extend_from_slice(&0i32.to_le_bytes()); // track
+            patterns.extend_from_slice(&0i32.to_le_bytes()); // channel
+            patterns.extend_from_slice(&pat.to_le_bytes()); // pattern
+            patterns.extend_from_slice(&1i32.to_le_bytes()); // items = 1
+            patterns.extend_from_slice(&0i32.to_le_bytes()); // row = 0
+            patterns.push(1u8); // note = C
+            patterns.push(3u8); // octave = 3
+            patterns.push(0u8); // inst = 0
+            patterns.push(15u8); // vol = 15
+            patterns.push(0u8); // eff0 num
+            patterns.push(0u8); // eff0 param
+        }
+        push_block(&mut occ, "PATTERNS", 5, &patterns);
+
+        // DPCM SAMPLES (v1)
+        push_block(&mut occ, "DPCM SAMPLES", 1, &0i32.to_le_bytes());
+
+        // 0CC-specific extension blocks
+        push_block(&mut occ, "GROOVES", 1, &[1, 0, 2, 6, 4, 1]);
+        push_block(&mut occ, "PARAMS_EXTRA", 2, &[1, 0, 0, 0, 0, 0]);
+
+        // END marker
+        let mut end_id = [0u8; 16];
+        end_id[..3].copy_from_slice(b"END");
+        occ.extend_from_slice(&end_id);
+
+        let mut dec = FtmDecoder::open_bytes(&occ, 44_100, "test_0cc.0cc")
+            .expect("FtmDecoder should load .0cc with N163/S5B, Groove #0, and pattern >= 128");
+        let meta = dec.track_metadata(0);
+        assert_eq!(meta.song, "Test 0CC");
+
+        let mut out = vec![0i16; 512 * 2];
+        dec.render_i16(&mut out)
+            .expect("FtmDecoder should render .0cc stereo frames cleanly");
+    }
 }

@@ -102,12 +102,16 @@ fn main() {
         }
     }
 
-    // Generate tolerant copies of FtmDocument.cpp & Instrument2A03.cpp (FT 0.4.6 / 0CC / Dn):
+    // Generate tolerant copies of FtmDocument.cpp, Instrument2A03.cpp, and SoundGen.cpp (FT 0.4.6 / 0CC / Dn):
     //  - accept file versions newer than 4.30 (FT 0.4.6 = 0x0440, 0CC/Dn = 0x0440+)
-    //  - skip unknown blocks (GROOVES, BOOKMARKS, PARAMS extensions, ...) instead of aborting
-    //  - read block_ver >= 3 in readNew_frames (FRAMES v4 in 0CC/Dn)
-    //  - consume N163 channel count in readNew_params for block_ver >= 5 when N163 bit (0x10) is set
+    //  - skip unknown blocks (GROOVES, BOOKMARKS, DETUNETABLES, PARAMS_EXTRA, ...) instead of aborting
+    //  - read block_ver >= 3 in readNew_frames (FRAMES v4 in 0CC/Dn) & handle speed==0 (Groove #0) & pattern>=MAX_PATTERN
+    //  - consume N163 channel count in readNew_params for block_ver >= 5 when N163 bit (0x10) is set & allow <= MAX_CHANNELS
+    //  - gracefully skip N163 (type 5) & S5B (type 6) instruments instead of throwing UNIMPLEMENTED_CX
+    //  - allow 0CC pattern indices >= 128, items == 0, and > MAX_EFFECT_COLUMNS in readNew_patterns
+    //  - allow up to MAX_SEQUENCES * SEQ_COUNT in readNew_sequences_vrc6
     //  - consume 3rd byte (DPCM initial delta counter) in CInstrument2A03::Load for Version >= 6
+    //  - ensure non-null CTrackerChannel placeholders in SoundGen::createChannels for MMC5 voice / N163 / S5B
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
     let ftm_doc_src = std::fs::read_to_string(core_dir.join("FtmDocument.cpp"))
         .expect("read FtmDocument.cpp")
@@ -122,18 +126,63 @@ fn main() {
             "\t\telse\n\t\t{\n\t\t\t/* unknown block from a newer FamiTracker variant: skipped */\n\t\t}\n\t}\n\n#undef CMP",
         )
         .replace(
-            "\t\t\tif (block_ver == 3)\n\t\t\t{",
-            "\t\t\tif (block_ver >= 3)\n\t\t\t{",
+            "ftm_Assert(m_iChannelsAvailable < MAX_CHANNELS);",
+            "ftm_Assert(m_iChannelsAvailable <= MAX_CHANNELS);",
         )
         .replace(
             "\tif (block_ver >= 6)\n\t{",
             "\tif (block_ver >= 5 && (m_iExpansionChip & 0x10))\n\t{\n\t\tdoc->getBlockInt(); /* N163 channel count */\n\t}\n\n\tif (block_ver >= 6)\n\t{",
+        )
+        .replace(
+            "\t\tif (!fami_isInstrumentImplemented(type))\n\t\t\tthrow FtmDocumentException(FtmDocumentException::UNIMPLEMENTED_CX, \"Instrument not supported\\n\"\n\t\t\t\t\t\t\t\t\t   \"Supported: 2A03/2A07, MMC5, VRC6, VRC7, FDS\");\n\n\t\tCInstrument *inst = CreateInstrument(type);\n\n\t\tftm_Assert(inst->Load(doc));\n\n\t\tunsigned int size = doc->getBlockInt();\n\t\tftm_Assert(size < 256);\n\t\tchar name[257];\n\t\tdoc->getBlock(name, size);\n\t\tname[size] = 0;\n\t\tinst->SetName(name);\n\n\t\tm_pInstruments[index] = inst;",
+            "\t\tif (!fami_isInstrumentImplemented(type)) {\n\t\t\tif (type == 5) {\n\t\t\t\tint seqCnt = doc->getBlockInt();\n\t\t\t\tfor (int s = 0; s < seqCnt; s++) {\n\t\t\t\t\tdoc->getBlockChar();\n\t\t\t\t\tdoc->getBlockChar();\n\t\t\t\t}\n\t\t\t\tint waveSize = doc->getBlockInt();\n\t\t\t\tdoc->getBlockInt(); /* wavePos */\n\t\t\t\tint waveCount = doc->getBlockInt();\n\t\t\t\tif (waveSize > 0 && waveCount > 0 && waveSize <= 256 && waveCount <= 64) {\n\t\t\t\t\tfor (int w = 0; w < waveCount * waveSize; w++) {\n\t\t\t\t\t\tdoc->getBlockChar();\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t} else if (type == 6) {\n\t\t\t\tint seqCnt = doc->getBlockInt();\n\t\t\t\tfor (int s = 0; s < seqCnt; s++) {\n\t\t\t\t\tdoc->getBlockChar();\n\t\t\t\t\tdoc->getBlockChar();\n\t\t\t\t}\n\t\t\t} else {\n\t\t\t\tthrow FtmDocumentException(FtmDocumentException::UNIMPLEMENTED_CX, \"Instrument not supported\\n\"\n\t\t\t\t\t\t\t\t\t   \"Supported: 2A03/2A07, MMC5, VRC6, VRC7, FDS\");\n\t\t\t}\n\t\t\tunsigned int size = doc->getBlockInt();\n\t\t\tftm_Assert(size < 256);\n\t\t\tchar name[257];\n\t\t\tdoc->getBlock(name, size);\n\t\t\tcontinue;\n\t\t}\n\n\t\tCInstrument *inst = CreateInstrument(type);\n\n\t\tftm_Assert(inst->Load(doc));\n\n\t\tunsigned int size = doc->getBlockInt();\n\t\tftm_Assert(size < 256);\n\t\tchar name[257];\n\t\tdoc->getBlock(name, size);\n\t\tname[size] = 0;\n\t\tinst->SetName(name);\n\n\t\tm_pInstruments[index] = inst;",
+        )
+        .replace(
+            "\t\t\tftm_Assert(speed > 0);",
+            "\t\t\tif (speed == 0) speed = DEFAULT_SPEED;",
+        )
+        .replace(
+            "\t\t\tif (block_ver == 3)\n\t\t\t{",
+            "\t\t\tif (block_ver >= 3)\n\t\t\t{",
+        )
+        .replace(
+            "\t\t\t\t\tunsigned int pattern = (unsigned char)doc->getBlockChar();\n\t\t\t\t\tftm_Assert(pattern < MAX_PATTERN);",
+            "\t\t\t\t\tunsigned int pattern = (unsigned char)doc->getBlockChar();\n\t\t\t\t\tif (pattern >= MAX_PATTERN) pattern = MAX_PATTERN - 1;",
+        )
+        .replace(
+            "\t\tif (channel > MAX_CHANNELS)\n\t\t\treturn true;\n\n\t\tftm_Assert(track < MAX_TRACKS);\n\t\tftm_Assert(channel < MAX_CHANNELS);\n\t\tftm_Assert(pattern < MAX_PATTERN);\n\t\tftm_Assert((items - 1) < MAX_PATTERN_LENGTH);",
+            "\t\tif (channel >= MAX_CHANNELS)\n\t\t\treturn true;\n\n\t\tftm_Assert(track < MAX_TRACKS);\n\t\tftm_Assert(channel < MAX_CHANNELS);\n\t\tif (items == 0)\n\t\t\tcontinue;\n\t\tftm_Assert((items - 1) < MAX_PATTERN_LENGTH);\n\t\tbool skip_pattern = (pattern >= MAX_PATTERN);",
+        )
+        .replace(
+            "\t\t\t\t\tnote.EffNumber[n]\t= EffectNumber;\n\t\t\t\t\tnote.EffParam[n] \t= EffectParam;",
+            "\t\t\t\t\tif (n < MAX_EFFECT_COLUMNS) {\n\t\t\t\t\t\tnote.EffNumber[n]\t= EffectNumber;\n\t\t\t\t\t\tnote.EffParam[n] \t= EffectParam;\n\t\t\t\t\t}",
+        )
+        .replace(
+            "\t\t\tSetDataAtPattern(m_iTrack, pattern, channel, row, &note);",
+            "\t\t\tif (!skip_pattern) SetDataAtPattern(m_iTrack, pattern, channel, row, &note);",
+        )
+        .replace(
+            "\tftm_Assert(count < MAX_SEQUENCES);",
+            "\tftm_Assert(count <= (MAX_SEQUENCES * SEQ_COUNT));",
+        )
+        .replace(
+            "\t\tint Indices[MAX_SEQUENCES];\n\t\tint Types[MAX_SEQUENCES];",
+            "\t\tint Indices[MAX_SEQUENCES * SEQ_COUNT];\n\t\tint Types[MAX_SEQUENCES * SEQ_COUNT];",
         );
     assert!(
         patched_doc.contains("false && ver > FILE_VER")
             && patched_doc.contains("skipped */")
+            && patched_doc.contains("m_iChannelsAvailable <= MAX_CHANNELS")
+            && patched_doc.contains("N163 channel count")
+            && patched_doc.contains("if (type == 5)")
+            && patched_doc.contains("if (speed == 0) speed = DEFAULT_SPEED;")
             && patched_doc.contains("if (block_ver >= 3)")
-            && patched_doc.contains("N163 channel count"),
+            && patched_doc.contains("if (pattern >= MAX_PATTERN) pattern = MAX_PATTERN - 1;")
+            && patched_doc.contains("bool skip_pattern = (pattern >= MAX_PATTERN);")
+            && patched_doc.contains("if (n < MAX_EFFECT_COLUMNS)")
+            && patched_doc.contains("if (!skip_pattern) SetDataAtPattern")
+            && patched_doc.contains("ftm_Assert(count <= (MAX_SEQUENCES * SEQ_COUNT));")
+            && patched_doc.contains("int Indices[MAX_SEQUENCES * SEQ_COUNT];"),
         "FtmDocument.cpp patches for FT 0.4.6 / 0CC / Dn variants did not apply"
     );
     let patched_doc_path = out_dir.join("FtmDocument_variants.cpp");
@@ -153,8 +202,22 @@ fn main() {
     let patched_inst_path = out_dir.join("Instrument2A03_variants.cpp");
     std::fs::write(&patched_inst_path, patched_inst).expect("write patched Instrument2A03.cpp");
 
+    let sg_src = std::fs::read_to_string(core_dir.join("SoundGen.cpp"))
+        .expect("read SoundGen.cpp")
+        .replace("\r\n", "\n");
+    let patched_sg = sg_src.replace(
+        "\tassignChannel(CHANID_VRC7_CH6, new CVRC7Channel(this));\n\n\t// TODO - dan",
+        "\tassignChannel(CHANID_VRC7_CH6, new CVRC7Channel(this));\n\n\tfor (int i = 0; i < CHANNELS; i++) {\n\t\tif (m_pTrackerChannels[i] == NULL)\n\t\t\tm_pTrackerChannels[i] = new CTrackerChannel;\n\t}\n\n\t// TODO - dan",
+    );
+    assert!(
+        patched_sg.contains("m_pTrackerChannels[i] = new CTrackerChannel;"),
+        "SoundGen.cpp patch for placeholder CTrackerChannel did not apply"
+    );
+    let patched_sg_path = out_dir.join("SoundGen_variants.cpp");
+    std::fs::write(&patched_sg_path, patched_sg).expect("write patched SoundGen.cpp");
+
     for f in &cpp_files {
-        if *f == "FtmDocument.cpp" || *f == "Instrument2A03.cpp" {
+        if *f == "FtmDocument.cpp" || *f == "Instrument2A03.cpp" || *f == "SoundGen.cpp" {
             continue;
         }
         cpp_build.file(core_dir.join(f));
@@ -162,6 +225,7 @@ fn main() {
     cpp_build.file(src_root.join("core").join("io.cpp"));
     cpp_build.file(&patched_doc_path);
     cpp_build.file(&patched_inst_path);
+    cpp_build.file(&patched_sg_path);
     cpp_build.file(manifest_dir.join("ftm_bridge.cpp"));
     cpp_build.compile("ftm_core");
 }
