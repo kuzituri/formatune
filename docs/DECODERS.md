@@ -52,9 +52,9 @@ Formatune は **Modizer**・**ZXTune**・**Droidsound-E (`droidsounde/plugins`)*
 
 ---
 
-## 4. PSF / xSF 系デコーダー実装時の既知バグ対策（Droidsound-E / nEo 調査メモ）
+## 4. PSF / xSF 系デコーダー実装時の既知バグ対策（設計メモ）
 
-Google Drive の `droidsounde/plugins`（`HEPlugin.smali`, `PSFFile.smali`）を確認した結果、以下の不具合・落とし穴が判明しているため、Formatune では Rust コア側で根本対策します。
+既存の Android / iOS レトロ音楽プレーヤー（Droidsound-E / Modizer 等）の PSF プラグイン実装で発生しやすい不具合・落とし穴を踏まえ、Formatune では Rust コア側で以下を根本対策しています。
 
 1. **PSF2 / MINIPSF2 のサンプリングレート不整合**
    - `HEPlugin.load()` が `endsWith(".psf2")` のみ判定しており `.minipsf2` が 44.1kHz 扱いになる問題。
