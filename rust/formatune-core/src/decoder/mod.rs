@@ -1,10 +1,12 @@
 pub mod demo;
+pub mod ftm;
 pub mod gme;
 pub mod gsf;
 pub mod midi;
 pub mod mp3;
 pub mod psf;
 pub mod sexypsf;
+pub mod twosf;
 pub mod vgmstream;
 pub mod xmp;
 

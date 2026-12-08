@@ -476,6 +476,37 @@ fun FormatuneApp() {
 
                 HorizontalDivider()
 
+                // 3c. Nintendo DS 2SF (vio2sf)
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = stringResource(R.string.settings_twosf_header),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Text(
+                        text = stringResource(R.string.settings_twosf_interp),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(
+                            0 to R.string.settings_twosf_interp_none,
+                            1 to R.string.settings_twosf_interp_linear,
+                            2 to R.string.settings_twosf_interp_cosine,
+                        ).forEach { (mode, labelRes) ->
+                            FilterChip(
+                                selected = ds.twosfInterp == mode,
+                                onClick = {
+                                    AudioPlayerController.updateDecoderSettings(ds.copy(twosfInterp = mode))
+                                },
+                                label = { Text(stringResource(labelRes)) },
+                            )
+                        }
+                    }
+                }
+
+                HorizontalDivider()
+
                 // 4. PlayStation PSF / PSF2
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(

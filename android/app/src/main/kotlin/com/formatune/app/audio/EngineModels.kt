@@ -51,6 +51,7 @@ data class DecoderSettings(
     val gsfInterpolation: Boolean = true,
     val gsfDeclicking: Boolean = true,
     val gsfFiltering: Float = 0.5f,
+    val twosfInterp: Int = 2,
 )
 
 @Serializable

@@ -1,12 +1,14 @@
 use std::collections::HashMap;
 
 use crate::decoder::demo::DemoChiptuneDecoder;
+use crate::decoder::ftm::FtmDecoder;
 use crate::decoder::gme::GmeDecoder;
 use crate::decoder::gsf::GsfDecoder;
 use crate::decoder::midi::{has_soundfont, soundfont_name, MidiDecoder};
 use crate::decoder::mp3::Mp3Decoder;
 use crate::decoder::psf::{has_psf_bios, PsfDecoder};
 use crate::decoder::sexypsf::SexyPsfDecoder;
+use crate::decoder::twosf::TwoSfDecoder;
 use crate::decoder::vgmstream::VgmstreamDecoder;
 use crate::decoder::xmp::XmpDecoder;
 use crate::decoder::AudioDecoder;
@@ -115,6 +117,11 @@ impl FormatuneEngine {
                     self.install_decoder(Box::new(dec), file_name.to_string())?;
                     return Ok(self.snapshot());
                 }
+                0x24 => {
+                    let dec = TwoSfDecoder::open_bytes(data, self.sample_rate, file_name, lookup_lib)?;
+                    self.install_decoder(Box::new(dec), file_name.to_string())?;
+                    return Ok(self.snapshot());
+                }
                 _ => {}
             }
         }
@@ -134,7 +141,14 @@ impl FormatuneEngine {
             return Ok(self.snapshot());
         }
 
-        // 2b. Standalone MP3 (.mp3)
+        // 2b. FamiTracker (.ftm)
+        if ext == "ftm" || (data.len() >= 18 && &data[0..18] == b"FamiTracker Module") {
+            let dec = FtmDecoder::open_bytes(data, self.sample_rate, file_name)?;
+            self.install_decoder(Box::new(dec), file_name.to_string())?;
+            return Ok(self.snapshot());
+        }
+
+        // 2c. Standalone MP3 (.mp3)
         if ext == "mp3" {
             if let Ok(dec) = Mp3Decoder::open_bytes(data, self.sample_rate, file_name) {
                 self.install_decoder(Box::new(dec), file_name.to_string())?;
@@ -290,7 +304,11 @@ impl FormatuneEngine {
             "nsf" | "nsfe" | "spc" | "gbs" | "vgm" | "vgz" | "hes" | "ay" | "gym" | "kss" | "sap"
         );
 
-        let dec: Box<dyn AudioDecoder> = if is_gme {
+        let dec: Box<dyn AudioDecoder> = if ext == "ftm"
+            || (data.len() >= 18 && &data[0..18] == b"FamiTracker Module")
+        {
+            Box::new(FtmDecoder::open_bytes(data, 44_100, file_name)?)
+        } else if is_gme {
             match GmeDecoder::open_bytes(data, 44_100, file_name) {
                 Ok(d) => Box::new(d),
                 Err(_) => Box::new(VgmstreamDecoder::open_bytes(data, 44_100, file_name)?),

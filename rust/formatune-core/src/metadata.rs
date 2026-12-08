@@ -95,6 +95,9 @@ pub struct DecoderSettings {
     /// viogsf (GBA): low-pass filter strength (0.0 ..= 1.0, default 0.5).
     #[serde(default = "default_gsf_filtering")]
     pub gsf_filtering: f32,
+    /// vio2sf (NDS): SPU resampling interpolation (0 = None, 1 = Linear, 2 = Cosine).
+    #[serde(default = "default_twosf_interp")]
+    pub twosf_interp: u32,
 }
 
 fn default_true() -> bool {
@@ -108,6 +111,9 @@ fn default_xmp_mix() -> u32 {
 }
 fn default_gsf_filtering() -> f32 {
     0.5
+}
+fn default_twosf_interp() -> u32 {
+    2
 }
 
 impl Default for DecoderSettings {
@@ -123,6 +129,7 @@ impl Default for DecoderSettings {
             gsf_interpolation: true,
             gsf_declicking: true,
             gsf_filtering: 0.5,
+            twosf_interp: 2,
         }
     }
 }

@@ -6,6 +6,8 @@ members = [
     "formatune-sexypsf-sys",
     "formatune-xmp-sys",
     "formatune-gsf-sys",
+    "formatune-2sf-sys",
+    "formatune-ftm-sys",
     "formatune-core",
     "formatune-android",
 ]

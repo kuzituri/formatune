@@ -59,8 +59,10 @@ object MusicLibrary {
         "nsf", "nsfe", "spc", "gbs", "vgm", "vgz", "hes", "ay", "gym", "kss", "sap",
         // PlayStation PSF1 (sexypsf Built-in HLE BIOS) & PSF1/PSF2 (Highly Experimental)
         "psf", "minipsf", "psf2", "minipsf2",
-        // GBA (viogsf)
-        "gsf", "minigsf",
+        // GBA (viogsf) & Nintendo DS (vio2sf)
+        "gsf", "minigsf", "2sf", "mini2sf",
+        // FamiTracker (famitracker-cx)
+        "ftm",
         // Tracker Modules (libxmp)
         "mod", "xm", "s3m", "it", "med", "stm", "mtm", "ult", "669", "far", "okt",
         "ptm", "mdl", "imf", "amf", "dbm", "umx", "sfx", "m15", "digi", "gdm", "j2b",
@@ -79,7 +81,7 @@ object MusicLibrary {
     )
 
     val MULTI_TRACK_EXTENSIONS = setOf(
-        "nsf", "nsfe", "gbs", "hes", "ay", "kss", "sap",
+        "nsf", "nsfe", "gbs", "hes", "ay", "kss", "sap", "ftm",
         "fsb", "awb", "acb", "xwb", "rwsd", "sab", "bnk",
     )
 
@@ -365,7 +367,7 @@ object MusicLibrary {
                     val docId = cursor.getString(idIdx) ?: continue
                     val name = cursor.getString(nameIdx) ?: continue
                     val ext = name.substringAfterLast('.', "").lowercase()
-                    if (ext == "psflib" || ext == "psf2lib" || ext == "gsflib") {
+                    if (ext == "psflib" || ext == "psf2lib" || ext == "gsflib" || ext == "2sflib") {
                         val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
                         val bytes = runCatching {
                             context.contentResolver.openInputStream(docUri)?.use { it.readBytes() }
