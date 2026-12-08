@@ -244,15 +244,49 @@ impl VgmstreamDecoder {
             self.raw_scratch.resize(needed_samples, 0);
         }
 
-        let rc = unsafe {
-            sys::libvgmstream_fill(
-                self.lib,
-                self.raw_scratch.as_mut_ptr() as *mut c_void,
-                count as c_int,
-            )
-        };
-        if rc < 0 {
-            return Err(format!("vgmstream fill error ({rc})"));
+        let mut filled = 0usize;
+        let mut zero_retries = 0u32;
+
+        while filled < count {
+            let rem = count - filled;
+            let dst = unsafe { self.raw_scratch.as_mut_ptr().add(filled * ch) as *mut c_void };
+            let rc = unsafe { sys::libvgmstream_fill(self.lib, dst, rem as c_int) };
+            if rc < 0 {
+                return Err(format!("vgmstream fill error ({rc})"));
+            }
+
+            let (got, done) = unsafe {
+                let dec = (*self.lib).decoder;
+                if dec.is_null() {
+                    (rem, false)
+                } else {
+                    ((*dec).buf_samples.clamp(0, rem as c_int) as usize, (*dec).done)
+                }
+            };
+
+            filled += got;
+
+            if filled < count || done {
+                if !self.ignore_loop && done {
+                    unsafe {
+                        sys::libvgmstream_reset(self.lib);
+                    }
+                    if got == 0 {
+                        zero_retries += 1;
+                        if zero_retries >= 2 {
+                            // Safety guard against empty/corrupt stream
+                            self.raw_scratch[filled * ch..count * ch].fill(0);
+                            break;
+                        }
+                    } else {
+                        zero_retries = 0;
+                    }
+                } else if got == 0 {
+                    // ignore_loop=true or end-of-stream: pad remaining with silence
+                    self.raw_scratch[filled * ch..count * ch].fill(0);
+                    break;
+                }
+            }
         }
 
         let mask = self.mute_mask;
