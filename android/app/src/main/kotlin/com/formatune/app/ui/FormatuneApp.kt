@@ -68,6 +68,7 @@ fun FormatuneApp() {
     val waveform by AudioPlayerController.waveform.collectAsStateWithLifecycle()
     val spectrum by AudioPlayerController.spectrum.collectAsStateWithLifecycle()
     val library by AudioPlayerController.library.collectAsStateWithLifecycle()
+    val isScanningLibrary by AudioPlayerController.isScanningLibrary.collectAsStateWithLifecycle()
     val favoriteIds by AudioPlayerController.favoriteIds.collectAsStateWithLifecycle()
     val activeLibraryId by AudioPlayerController.activeLibraryId.collectAsStateWithLifecycle()
     val statusMessage by AudioPlayerController.statusMessage.collectAsStateWithLifecycle()
@@ -229,6 +230,7 @@ fun FormatuneApp() {
                     activeItemId = activeLibraryId,
                     favoriteIds = favoriteIds,
                     isPlaying = snapshot.isPlaying,
+                    isScanning = isScanningLibrary,
                     psfBiosLoaded = snapshot.psfBiosLoaded,
                     soundfontLoaded = snapshot.soundfontLoaded,
                     onSelectItem = { item ->

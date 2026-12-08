@@ -3,8 +3,8 @@ package com.formatune.app.data
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
-import androidx.documentfile.provider.DocumentFile
 
 data class LibraryItem(
     val id: String,
@@ -17,7 +17,11 @@ data class LibraryItem(
     sealed interface Source {
         data object BuiltinDemo : Source
         data class AssetSample(val assetPath: String) : Source
-        data class ContentUri(val uri: Uri, val parentFolderUri: Uri? = null) : Source
+        data class ContentUri(
+            val uri: Uri,
+            val treeUri: Uri? = null,
+            val parentDocumentId: String? = null,
+        ) : Source
     }
 }
 
@@ -53,7 +57,8 @@ object MusicLibrary {
         source = LibraryItem.Source.BuiltinDemo,
     )
 
-    private val BUNDLED_SAMPLES = listOf(
+    val BUNDLED_ITEMS: List<LibraryItem> = listOf(
+        BUILTIN_DEMO_ITEM,
         LibraryItem(
             id = "asset:cyber_amiga.mod",
             title = "Cyber Amiga Dream (ProTracker)",
@@ -96,13 +101,19 @@ object MusicLibrary {
         ),
     )
 
-    fun loadAllItems(context: Context): List<LibraryItem> {
-        val result = mutableListOf<LibraryItem>()
-        result += BUILTIN_DEMO_ITEM
-        result += BUNDLED_SAMPLES
+    /**
+     * Scans built-in items, single files, and persisted SAF folders off the main thread using
+     * fast batch `DocumentsContract` queries (one query per directory instead of per-file IPC).
+     */
+    fun scanAllItems(
+        context: Context,
+        onBatchUpdate: ((List<LibraryItem>) -> Unit)? = null,
+    ): List<LibraryItem> {
+        val result = BUNDLED_ITEMS.toMutableList()
+        val seenIds = result.map { it.id }.toMutableSet()
+        onBatchUpdate?.invoke(result.toList())
 
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val seenIds = result.map { it.id }.toMutableSet()
 
         // Individual opened files
         val fileUris = prefs.getStringSet(KEY_FILES, emptySet()).orEmpty()
@@ -123,47 +134,109 @@ object MusicLibrary {
                 )
             }
         }
+        onBatchUpdate?.invoke(result.toList())
 
-        // Persisted folders via SAF
+        // Persisted folders via fast DocumentsContract BFS traversal
         val folderUris = prefs.getStringSet(KEY_FOLDERS, emptySet()).orEmpty()
         for (folderStr in folderUris) {
             val treeUri = runCatching { Uri.parse(folderStr) }.getOrNull() ?: continue
-            val root = DocumentFile.fromTreeUri(context, treeUri) ?: continue
-            val folderName = root.name ?: "Music Folder"
-            collectFolderFiles(root, folderName, result, seenIds, depth = 0)
+            val rootDocId = runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrNull() ?: continue
+            val rootLabel = rootDocId.substringAfterLast('/').substringAfterLast(':').ifBlank { "Music" }
+            scanTreeFast(
+                context = context,
+                treeUri = treeUri,
+                rootDocId = rootDocId,
+                rootLabel = rootLabel,
+                out = result,
+                seenIds = seenIds,
+                onBatchUpdate = onBatchUpdate,
+            )
         }
 
         return result
     }
 
-    private fun collectFolderFiles(
-        dir: DocumentFile,
-        folderLabel: String,
+    private fun scanTreeFast(
+        context: Context,
+        treeUri: Uri,
+        rootDocId: String,
+        rootLabel: String,
         out: MutableList<LibraryItem>,
         seenIds: MutableSet<String>,
-        depth: Int,
+        onBatchUpdate: ((List<LibraryItem>) -> Unit)?,
     ) {
-        if (depth > 3) return
-        val children = runCatching { dir.listFiles() }.getOrNull() ?: return
-        for (doc in children.sortedBy { it.name?.lowercase() ?: "" }) {
-            if (doc.isDirectory) {
-                collectFolderFiles(doc, doc.name ?: folderLabel, out, seenIds, depth + 1)
-            } else {
-                val name = doc.name ?: continue
-                val ext = name.substringAfterLast('.', "").lowercase()
-                if (ext !in SUPPORTED_EXTENSIONS) continue
-                val id = "uri:${doc.uri}"
-                if (seenIds.add(id)) {
-                    out += LibraryItem(
-                        id = id,
-                        title = name.substringBeforeLast('.'),
-                        subtitle = "$folderLabel • ${ext.uppercase()}",
-                        fileName = name,
-                        formatBadge = ext.uppercase(),
-                        source = LibraryItem.Source.ContentUri(doc.uri, dir.uri),
-                    )
+        val resolver = context.contentResolver
+        val projection = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE,
+        )
+
+        // BFS queue: (docId, folderLabel, depth)
+        val queue = ArrayDeque<Triple<String, String, Int>>()
+        queue.add(Triple(rootDocId, rootLabel, 0))
+        var scannedDirs = 0
+        var lastEmitCount = out.size
+
+        while (queue.isNotEmpty() && scannedDirs < 300) {
+            val (parentId, label, depth) = queue.removeFirst()
+            scannedDirs++
+
+            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentId)
+            val batch = mutableListOf<LibraryItem>()
+
+            runCatching {
+                resolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+                    val idIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                    val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                    val mimeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+
+                    while (cursor.moveToNext()) {
+                        if (idIdx < 0 || nameIdx < 0) continue
+                        val docId = cursor.getString(idIdx) ?: continue
+                        val name = cursor.getString(nameIdx) ?: continue
+                        val mime = if (mimeIdx >= 0) cursor.getString(mimeIdx) else null
+
+                        if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                            if (depth < 4 && !name.startsWith(".")) {
+                                queue.add(Triple(docId, name, depth + 1))
+                            }
+                        } else {
+                            val ext = name.substringAfterLast('.', "").lowercase()
+                            if (ext !in SUPPORTED_EXTENSIONS) continue
+                            val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                            val itemId = "uri:$docUri"
+                            if (seenIds.add(itemId)) {
+                                batch += LibraryItem(
+                                    id = itemId,
+                                    title = name.substringBeforeLast('.'),
+                                    subtitle = "$label • ${ext.uppercase()}",
+                                    fileName = name,
+                                    formatBadge = ext.uppercase(),
+                                    source = LibraryItem.Source.ContentUri(
+                                        uri = docUri,
+                                        treeUri = treeUri,
+                                        parentDocumentId = parentId,
+                                    ),
+                                )
+                            }
+                        }
+                    }
                 }
             }
+
+            if (batch.isNotEmpty()) {
+                batch.sortBy { it.title.lowercase() }
+                out.addAll(batch)
+                if (out.size - lastEmitCount >= 40) {
+                    lastEmitCount = out.size
+                    onBatchUpdate?.invoke(out.toList())
+                }
+            }
+        }
+
+        if (out.size != lastEmitCount) {
+            onBatchUpdate?.invoke(out.toList())
         }
     }
 
@@ -204,21 +277,40 @@ object MusicLibrary {
         )
     }
 
-    fun loadSiblingPsfLibs(context: Context, folderUri: Uri?): Map<String, ByteArray> {
-        if (folderUri == null) return emptyMap()
-        val dir = DocumentFile.fromTreeUri(context, folderUri) ?: return emptyMap()
+    /**
+     * Loads sibling `.psflib`, `.psf2lib`, and `.gsflib` files from the same SAF directory
+     * using a single fast DocumentsContract query.
+     */
+    fun loadSiblingPsfLibs(
+        context: Context,
+        treeUri: Uri?,
+        parentDocumentId: String?,
+    ): Map<String, ByteArray> {
+        if (treeUri == null || parentDocumentId == null) return emptyMap()
         val libs = mutableMapOf<String, ByteArray>()
-        val children = runCatching { dir.listFiles() }.getOrNull() ?: return emptyMap()
-        for (doc in children) {
-            if (doc.isDirectory) continue
-            val name = doc.name ?: continue
-            val ext = name.substringAfterLast('.', "").lowercase()
-            if (ext == "psflib" || ext == "psf2lib" || ext == "gsflib") {
-                val bytes = runCatching {
-                    context.contentResolver.openInputStream(doc.uri)?.use { it.readBytes() }
-                }.getOrNull()
-                if (bytes != null) {
-                    libs[name] = bytes
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocumentId)
+        val projection = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+        )
+        runCatching {
+            context.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+                val idIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                while (cursor.moveToNext()) {
+                    if (idIdx < 0 || nameIdx < 0) continue
+                    val docId = cursor.getString(idIdx) ?: continue
+                    val name = cursor.getString(nameIdx) ?: continue
+                    val ext = name.substringAfterLast('.', "").lowercase()
+                    if (ext == "psflib" || ext == "psf2lib" || ext == "gsflib") {
+                        val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                        val bytes = runCatching {
+                            context.contentResolver.openInputStream(docUri)?.use { it.readBytes() }
+                        }.getOrNull()
+                        if (bytes != null) {
+                            libs[name] = bytes
+                        }
+                    }
                 }
             }
         }

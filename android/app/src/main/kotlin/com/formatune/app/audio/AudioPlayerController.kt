@@ -41,8 +41,11 @@ object AudioPlayerController {
     private val _spectrum = MutableStateFlow(FloatArray(24))
     val spectrum: StateFlow<FloatArray> = _spectrum.asStateFlow()
 
-    private val _library = MutableStateFlow<List<LibraryItem>>(emptyList())
+    private val _library = MutableStateFlow<List<LibraryItem>>(MusicLibrary.BUNDLED_ITEMS)
     val library: StateFlow<List<LibraryItem>> = _library.asStateFlow()
+
+    private val _isScanningLibrary = MutableStateFlow(false)
+    val isScanningLibrary: StateFlow<Boolean> = _isScanningLibrary.asStateFlow()
 
     private val _favoriteIds = MutableStateFlow<Set<String>>(emptySet())
     val favoriteIds: StateFlow<Set<String>> = _favoriteIds.asStateFlow()
@@ -72,22 +75,47 @@ object AudioPlayerController {
     }
 
     fun refreshLibrary() {
-        _library.value = MusicLibrary.loadAllItems(appContext)
+        scope.launch(Dispatchers.IO) {
+            _isScanningLibrary.value = true
+            try {
+                val all = MusicLibrary.scanAllItems(appContext) { partial ->
+                    _library.value = partial
+                }
+                _library.value = all
+            } finally {
+                _isScanningLibrary.value = false
+            }
+        }
     }
 
     fun addFolderUri(uri: android.net.Uri) {
-        MusicLibrary.addPersistedFolder(appContext, uri)
-        refreshLibrary()
-        _statusMessage.value = "Folder added to library"
+        scope.launch(Dispatchers.IO) {
+            _isScanningLibrary.value = true
+            _statusMessage.value = "Scanning folder…"
+            try {
+                MusicLibrary.addPersistedFolder(appContext, uri)
+                val all = MusicLibrary.scanAllItems(appContext) { partial ->
+                    _library.value = partial
+                }
+                _library.value = all
+                _statusMessage.value = "Folder added (${all.size} tracks)"
+            } catch (e: Exception) {
+                _statusMessage.value = "Failed to scan folder: ${e.message}"
+            } finally {
+                _isScanningLibrary.value = false
+            }
+        }
     }
 
     fun openSingleFileUri(uri: android.net.Uri) {
-        val item = MusicLibrary.registerSingleFile(appContext, uri)
-        refreshLibrary()
-        if (item != null) {
-            loadLibraryItem(item, autoPlay = true)
-        } else {
-            _statusMessage.value = "Could not open selected file"
+        scope.launch(Dispatchers.IO) {
+            val item = MusicLibrary.registerSingleFile(appContext, uri)
+            refreshLibrary()
+            if (item != null) {
+                loadLibraryItem(item, autoPlay = true)
+            } else {
+                _statusMessage.value = "Could not open selected file"
+            }
         }
     }
 
@@ -184,7 +212,11 @@ object AudioPlayerController {
                         if (ext == "minipsf" || ext == "minipsf2" || ext == "psf" || ext == "psf2" ||
                             ext == "minigsf" || ext == "gsf"
                         ) {
-                            val libs = MusicLibrary.loadSiblingPsfLibs(appContext, item.source.parentFolderUri)
+                            val libs = MusicLibrary.loadSiblingPsfLibs(
+                                appContext,
+                                item.source.treeUri,
+                                item.source.parentDocumentId,
+                            )
                             engine.loadBytesWithLibs(bytes, item.fileName, libs).getOrThrow()
                         } else {
                             engine.loadBytes(bytes, item.fileName).getOrThrow()
