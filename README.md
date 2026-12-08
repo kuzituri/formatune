@@ -10,7 +10,7 @@ Built with a **Rust audio core** (`formatune-core` + C/C++ open-source decoders 
 
 - **7 Open-Source Audio Engines** (details in [docs/DECODERS.md](docs/DECODERS.md)):
   - **Game_Music_Emu (`libgme`)**: `SPC` (SNES 8ch S-DSP + hardware echo toggle), `NSF`, `NSFE`, `GBS`, `VGM`, `VGZ`, `HES`, `AY`, `GYM`, `KSS`, `SAP`
-  - **vgmstream**: `BRSTM`, `BCSTM`, `BFSTM`, `ADX`, `HCA`, `DSP`, `IDSP`, `VAG`, `XA`, `WAV`, `FSB`, `WEM`, `STR`, `AIX`, `GENH`, `HPS`, `AST`, `RSD`, `RWSD` (in-memory `libstreamfile_t`, automatic loop points & multi-channel mute)
+  - **vgmstream + libvorbis + dr_mp3**: `FSB` (FSB4/FSB5 MP3/Vorbis/ADPCM), `SVS`, `PSH`, `BRSTM`, `BCSTM`, `BFSTM`, `ADX`, `HCA`, `DSP`, `IDSP`, `VAG`, `XA`, `WAV`, `OGG`, `WEM`, `SCD`, `AWB`, `MSF`, `STR`, `AIX`, `GENH`, `HPS`, `AST`, `RSD`, `RWSD`, plus standalone `MP3` (in-memory `libstreamfile_t`, automatic loop points & multi-channel mute)
   - **sexypsf (Built-in HLE PS1 BIOS)** + **Highly Experimental**: `PSF`, `MINIPSF` play out-of-the-box using the built-in open-source HLE PS1 BIOS (`sexypsf`); optional custom `hebios.bin` enables Highly Experimental for `PSF2`/`MINIPSF2` & 24ch SPU mute/solo (automatic `.psflib`/`.psf2lib` resolution in SAF folders)
   - **libxmp**: `MOD`, `XM`, `S3M`, `IT`, `MED`, `STM`, `MTM`, `ULT`, `669`, `FAR`, `OKT`, `PTM`, `MDL`, `IMF`, `AMF`, `DBM`, `UMX` (50+ tracker formats, up to 32ch mute/solo, subsongs)
   - **viogsf**: `GSF`, `MINIGSF` + `.gsflib` (Game Boy Advance 6ch mute/solo, no external BIOS required)
@@ -19,7 +19,7 @@ Built with a **Rust audio core** (`formatune-core` + C/C++ open-source decoders 
 - **Per-Channel Mixer**: Real-time **Mute (M)** / **Solo (S)** per sound chip voice or stream channel
 - **Tempo & Pitch Control**: Independent or tape-linked Tempo (`0.25x`–`2.00x`) and Pitch (`-12` to `+12` semitones) + Stereo Separation + Hardware Echo / Reverb toggle
 - **Loop & Fade Control**: Finite loop count + sample-accurate quadratic fade-out, or **Infinite Loop (`∞`)**
-- **Material 3 / Material You UI**: Dynamic Color (Android 12+), tap-to-switch **Oscilloscope / 24-band Spectrum Analyzer**, Track Details sheet, Library search & Favorites, persistent SAF folders, background playback
+- **Material 3 / Material You UI**: Dynamic Color (Android 12+), tap-to-switch **Oscilloscope / 24-band Spectrum Analyzer**, Track Details sheet, **Real Folder Browser** with breadcrumbs & Favorites, per-decoder **Engine Settings** sheet, background playback
 
 ---
 

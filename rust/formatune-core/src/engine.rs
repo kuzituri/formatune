@@ -4,6 +4,7 @@ use crate::decoder::demo::DemoChiptuneDecoder;
 use crate::decoder::gme::GmeDecoder;
 use crate::decoder::gsf::GsfDecoder;
 use crate::decoder::midi::{has_soundfont, soundfont_name, MidiDecoder};
+use crate::decoder::mp3::Mp3Decoder;
 use crate::decoder::psf::{has_psf_bios, PsfDecoder};
 use crate::decoder::sexypsf::SexyPsfDecoder;
 use crate::decoder::vgmstream::VgmstreamDecoder;
@@ -13,7 +14,7 @@ use crate::dsp::loop_fade::LoopFadeController;
 use crate::dsp::mixer::ChannelMixer;
 use crate::dsp::pitch::PitchResampler;
 use crate::metadata::{
-    EngineSnapshot, LoopMode, PlaybackConfig, SubtrackSummary, TrackMetadata,
+    DecoderSettings, EngineSnapshot, LoopMode, PlaybackConfig, SubtrackSummary, TrackMetadata,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,7 +96,7 @@ impl FormatuneEngine {
         if data.len() >= 4 && &data[0..3] == b"PSF" {
             match data[3] {
                 0x01 => {
-                    if has_psf_bios() {
+                    if has_psf_bios() && !self.config.decoder_settings.psf_prefer_hle {
                         let dec = PsfDecoder::open_bytes(data, self.sample_rate, file_name, lookup_lib)?;
                         self.install_decoder(Box::new(dec), file_name.to_string())?;
                     } else {
@@ -131,6 +132,14 @@ impl FormatuneEngine {
             let dec = MidiDecoder::open_bytes(data, self.sample_rate, file_name)?;
             self.install_decoder(Box::new(dec), file_name.to_string())?;
             return Ok(self.snapshot());
+        }
+
+        // 2b. Standalone MP3 (.mp3)
+        if ext == "mp3" {
+            if let Ok(dec) = Mp3Decoder::open_bytes(data, self.sample_rate, file_name) {
+                self.install_decoder(Box::new(dec), file_name.to_string())?;
+                return Ok(self.snapshot());
+            }
         }
 
         // 3. Tracker modules (libxmp)
@@ -204,6 +213,7 @@ impl FormatuneEngine {
         decoder.set_tempo(self.effective_decoder_tempo());
         decoder.set_stereo_depth(self.config.stereo_depth);
         decoder.set_echo_enabled(self.config.echo_enabled);
+        decoder.apply_decoder_settings(&self.config.decoder_settings);
         decoder.set_mute_mask(self.mixer.effective_mute_mask());
 
         let count = decoder.track_count();
@@ -244,6 +254,7 @@ impl FormatuneEngine {
         dec.set_tempo(tempo);
         dec.set_stereo_depth(stereo_depth);
         dec.set_echo_enabled(self.config.echo_enabled);
+        dec.apply_decoder_settings(&self.config.decoder_settings);
         dec.set_mute_mask(mute_mask);
 
         self.current_metadata = dec.track_metadata(dec.current_track());
@@ -385,6 +396,13 @@ impl FormatuneEngine {
     pub fn set_fade_secs(&mut self, secs: u32) {
         self.config.fade_secs = secs.clamp(0, 30);
         self.reconfigure_loop_fade();
+    }
+
+    pub fn set_decoder_settings(&mut self, settings: DecoderSettings) {
+        self.config.decoder_settings = settings;
+        if let Some(dec) = self.decoder.as_mut() {
+            dec.apply_decoder_settings(&self.config.decoder_settings);
+        }
     }
 
     pub fn set_stereo_depth(&mut self, depth: f64) {

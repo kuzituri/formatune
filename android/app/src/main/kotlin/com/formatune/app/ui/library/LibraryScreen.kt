@@ -1,28 +1,33 @@
 package com.formatune.app.ui.library
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AudioFile
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CreateNewFolder
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.FolderSpecial
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.CardDefaults
@@ -48,16 +53,25 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.formatune.app.data.BrowserEntry
+import com.formatune.app.data.BrowserLocation
 import com.formatune.app.data.LibraryItem
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LibraryScreen(
-    items: List<LibraryItem>,
+    browserStack: List<BrowserLocation>,
+    entries: List<BrowserEntry>,
     activeItemId: String?,
     favoriteIds: Set<String>,
     isPlaying: Boolean,
     isScanning: Boolean,
+    showAllFiles: Boolean,
+    onOpenFolder: (BrowserEntry.Folder) -> Unit,
+    onRemoveRootFolder: (BrowserEntry.Folder) -> Unit,
+    onNavigateUp: () -> Unit,
+    onNavigateToRoot: () -> Unit,
+    onNavigateToStackIndex: (Int) -> Unit,
+    onToggleShowAllFiles: (Boolean) -> Unit,
     onSelectItem: (LibraryItem) -> Unit,
     onToggleFavorite: (String) -> Unit,
     onOpenFile: () -> Unit,
@@ -66,22 +80,37 @@ fun LibraryScreen(
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var favoritesOnly by rememberSaveable { mutableStateOf(false) }
 
-    val filteredItems = remember(items, searchQuery, favoritesOnly, favoriteIds) {
+    val filteredEntries = remember(entries, searchQuery, favoritesOnly, favoriteIds) {
         val q = searchQuery.trim().lowercase()
-        items.filter { item ->
-            val favOk = !favoritesOnly || item.id in favoriteIds
-            val queryOk = q.isEmpty() ||
-                item.title.lowercase().contains(q) ||
-                item.subtitle.lowercase().contains(q) ||
-                item.formatBadge.lowercase().contains(q)
-            favOk && queryOk
+        entries.filter { entry ->
+            when (entry) {
+                is BrowserEntry.Folder -> {
+                    !favoritesOnly && (q.isEmpty() || entry.name.lowercase().contains(q))
+                }
+                is BrowserEntry.Track -> {
+                    val item = entry.item
+                    val favOk = !favoritesOnly || item.id in favoriteIds
+                    val queryOk = q.isEmpty() ||
+                        item.title.lowercase().contains(q) ||
+                        item.fileName.lowercase().contains(q) ||
+                        item.formatBadge.lowercase().contains(q)
+                    favOk && queryOk
+                }
+            }
         }
+    }
+
+    val folderCount = remember(filteredEntries) {
+        filteredEntries.count { it is BrowserEntry.Folder }
+    }
+    val trackCount = remember(filteredEntries) {
+        filteredEntries.count { it is BrowserEntry.Track }
     }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         // Import Actions
         item {
@@ -91,16 +120,6 @@ fun LibraryScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     FilledTonalButton(
-                        onClick = onOpenFile,
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(14.dp),
-                    ) {
-                        Icon(Icons.Rounded.AudioFile, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.size(6.dp))
-                        Text("Open File")
-                    }
-
-                    OutlinedButton(
                         onClick = onAddFolder,
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(14.dp),
@@ -109,6 +128,16 @@ fun LibraryScreen(
                         Spacer(modifier = Modifier.size(6.dp))
                         Text("Add Folder")
                     }
+
+                    OutlinedButton(
+                        onClick = onOpenFile,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(14.dp),
+                    ) {
+                        Icon(Icons.Rounded.AudioFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.size(6.dp))
+                        Text("Open File")
+                    }
                 }
                 if (isScanning) {
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
@@ -116,46 +145,87 @@ fun LibraryScreen(
             }
         }
 
-        // Supported Formats
-        item {
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(
-                    modifier = Modifier.padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+        // Folder Breadcrumb Navigation Bar
+        if (browserStack.isNotEmpty()) {
+            item {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text(
-                        text = "Built-in Open-Source Decoders",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        listOf(
-                            "MOD", "XM", "S3M", "IT",
-                            "SPC", "NSF", "GBS", "VGM",
-                            "PSF", "PSF2", "GSF", "MID",
-                            "BRSTM", "ADX", "HCA", "WAV",
-                        )
-                            .forEach { fmt ->
-                                Surface(
-                                    color = MaterialTheme.colorScheme.secondaryContainer,
-                                    shape = RoundedCornerShape(6.dp),
+                        IconButton(onClick = onNavigateUp, modifier = Modifier.size(36.dp)) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = "Up one folder",
+                            )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .horizontalScroll(rememberScrollState()),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.clickable(onClick = onNavigateToRoot),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Home,
+                                        contentDescription = "Root",
+                                        modifier = Modifier.size(15.dp),
+                                    )
                                     Text(
-                                        text = fmt,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                        fontWeight = FontWeight.SemiBold,
-                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                        text = "Folders",
+                                        style = MaterialTheme.typography.labelMedium,
                                     )
                                 }
                             }
+                            browserStack.forEachIndexed { idx, loc ->
+                                Icon(
+                                    imageVector = Icons.Rounded.ChevronRight,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                val isCurrent = idx == browserStack.lastIndex
+                                Surface(
+                                    color = if (isCurrent) {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceContainerHigh
+                                    },
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier.clickable {
+                                        if (!isCurrent) onNavigateToStackIndex(idx)
+                                    },
+                                ) {
+                                    Text(
+                                        text = loc.label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (isCurrent) {
+                                            MaterialTheme.colorScheme.onPrimaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        },
+                                        maxLines = 1,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -167,7 +237,12 @@ fun LibraryScreen(
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
-                    placeholder = { Text("Search tracks or formats…") },
+                    placeholder = {
+                        Text(
+                            if (browserStack.isEmpty()) "Search folders or files…"
+                            else "Filter in ${browserStack.last().label}…"
+                        )
+                    },
                     leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                     trailingIcon = {
                         if (searchQuery.isNotEmpty()) {
@@ -177,150 +252,296 @@ fun LibraryScreen(
                         }
                     },
                     singleLine = true,
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth(),
                 )
-
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     FilterChip(
                         selected = !favoritesOnly,
                         onClick = { favoritesOnly = false },
-                        label = { Text("All (${items.size})") },
+                        label = {
+                            Text(
+                                if (folderCount > 0 && trackCount > 0) "$folderCount dirs • $trackCount tracks"
+                                else if (folderCount > 0) "$folderCount folders"
+                                else "$trackCount tracks"
+                            )
+                        },
                     )
                     FilterChip(
                         selected = favoritesOnly,
-                        onClick = { favoritesOnly = true },
+                        onClick = { favoritesOnly = !favoritesOnly },
                         leadingIcon = {
                             Icon(
-                                Icons.Rounded.Favorite,
+                                imageVector = if (favoritesOnly) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                                 contentDescription = null,
                                 modifier = Modifier.size(16.dp),
                             )
                         },
-                        label = { Text("Favorites (${favoriteIds.size})") },
+                        label = { Text("Favorites") },
                     )
+                    if (browserStack.isNotEmpty() && !browserStack.last().isBuiltinSamples) {
+                        FilterChip(
+                            selected = showAllFiles,
+                            onClick = { onToggleShowAllFiles(!showAllFiles) },
+                            label = { Text("All Files") },
+                        )
+                    }
                 }
             }
         }
 
-        if (filteredItems.isEmpty()) {
+        // Empty state
+        if (filteredEntries.isEmpty() && !isScanning) {
             item {
-                Text(
-                    text = if (favoritesOnly) {
-                        "No favorite tracks yet. Tap the heart icon on any track!"
-                    } else {
-                        "No matching tracks found."
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(vertical = 24.dp, horizontal = 8.dp),
-                )
-            }
-        }
-
-        items(filteredItems, key = { it.id }) { item ->
-            val isActive = item.id == activeItemId
-            val isFav = item.id in favoriteIds
-            ElevatedCard(
-                shape = RoundedCornerShape(18.dp),
-                colors = CardDefaults.elevatedCardColors(
-                    containerColor = if (isActive) {
-                        MaterialTheme.colorScheme.secondaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.surfaceContainerLow
-                    },
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onSelectItem(item) },
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Surface(
-                        color = if (isActive) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.secondaryContainer
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.size(width = 52.dp, height = 40.dp),
+                    Column(
+                        modifier = Modifier.padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center,
-                        ) {
-                            Text(
-                                text = item.formatBadge,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = if (isActive) {
-                                    MaterialTheme.colorScheme.onPrimary
-                                } else {
-                                    MaterialTheme.colorScheme.onSecondaryContainer
-                                },
-                            )
-                        }
-                    }
-
-                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = item.title,
+                            text = if (browserStack.isEmpty()) {
+                                "No folders added yet"
+                            } else {
+                                "No matching audio files in this folder"
+                            },
                             style = MaterialTheme.typography.titleSmall,
-                            fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                            fontWeight = FontWeight.Medium,
                         )
                         Text(
-                            text = item.subtitle,
+                            text = if (browserStack.isEmpty()) {
+                                "Tap 'Add Folder' to browse your music folders directly."
+                            } else {
+                                "Try toggling 'All Files' to show uncommon game audio extensions."
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
                         )
                     }
-
-                    IconButton(
-                        onClick = { onToggleFavorite(item.id) },
-                        modifier = Modifier.size(36.dp),
-                    ) {
-                        Icon(
-                            imageVector = if (isFav) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                            contentDescription = "Favorite",
-                            tint = if (isFav) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-
-                    Icon(
-                        imageVector = if (isActive && isPlaying) {
-                            Icons.Rounded.GraphicEq
-                        } else {
-                            Icons.Rounded.PlayArrow
-                        },
-                        contentDescription = null,
-                        tint = if (isActive) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        modifier = Modifier.padding(end = 6.dp),
-                    )
                 }
             }
         }
 
-        item { Spacer(modifier = Modifier.height(16.dp)) }
+        // Folder & Track Rows
+        items(filteredEntries, key = { entry ->
+            when (entry) {
+                is BrowserEntry.Folder -> entry.id
+                is BrowserEntry.Track -> entry.item.id
+            }
+        }) { entry ->
+            when (entry) {
+                is BrowserEntry.Folder -> {
+                    FolderRowCard(
+                        folder = entry,
+                        onClick = {
+                            searchQuery = ""
+                            onOpenFolder(entry)
+                        },
+                        onRemove = if (entry.isRootFolder) {
+                            { onRemoveRootFolder(entry) }
+                        } else {
+                            null
+                        },
+                    )
+                }
+
+                is BrowserEntry.Track -> {
+                    val item = entry.item
+                    TrackRowCard(
+                        item = item,
+                        isActive = item.id == activeItemId,
+                        isFavorite = item.id in favoriteIds,
+                        isPlaying = isPlaying && item.id == activeItemId,
+                        onClick = { onSelectItem(item) },
+                        onToggleFavorite = { onToggleFavorite(item.id) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FolderRowCard(
+    folder: BrowserEntry.Folder,
+    onClick: () -> Unit,
+    onRemove: (() -> Unit)?,
+) {
+    ElevatedCard(
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.elevatedCardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Surface(
+                color = if (folder.isBuiltinSamples) {
+                    MaterialTheme.colorScheme.tertiaryContainer
+                } else {
+                    MaterialTheme.colorScheme.primaryContainer
+                },
+                shape = RoundedCornerShape(10.dp),
+            ) {
+                Icon(
+                    imageVector = if (folder.isBuiltinSamples) Icons.Rounded.FolderSpecial else Icons.Rounded.Folder,
+                    contentDescription = null,
+                    tint = if (folder.isBuiltinSamples) {
+                        MaterialTheme.colorScheme.onTertiaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onPrimaryContainer
+                    },
+                    modifier = Modifier.padding(8.dp).size(22.dp),
+                )
+            }
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = folder.name,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = folder.subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            if (onRemove != null) {
+                IconButton(onClick = onRemove, modifier = Modifier.size(34.dp)) {
+                    Icon(
+                        imageVector = Icons.Rounded.DeleteOutline,
+                        contentDescription = "Remove folder",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+
+            Icon(
+                imageVector = Icons.Rounded.ChevronRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun TrackRowCard(
+    item: LibraryItem,
+    isActive: Boolean,
+    isFavorite: Boolean,
+    isPlaying: Boolean,
+    onClick: () -> Unit,
+    onToggleFavorite: () -> Unit,
+) {
+    ElevatedCard(
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.elevatedCardColors(
+            containerColor = if (isActive) {
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+            } else {
+                MaterialTheme.colorScheme.surfaceContainerLow
+            },
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Surface(
+                color = if (isActive) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.secondaryContainer
+                },
+                shape = RoundedCornerShape(10.dp),
+            ) {
+                Text(
+                    text = item.formatBadge.take(5),
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = if (isActive) {
+                        MaterialTheme.colorScheme.onPrimary
+                    } else {
+                        MaterialTheme.colorScheme.onSecondaryContainer
+                    },
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
+                )
+            }
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = item.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = item.subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            IconButton(
+                onClick = onToggleFavorite,
+                modifier = Modifier.size(34.dp),
+            ) {
+                Icon(
+                    imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                    contentDescription = "Favorite",
+                    tint = if (isFavorite) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+
+            Icon(
+                imageVector = if (isPlaying) Icons.Rounded.GraphicEq else Icons.Rounded.PlayArrow,
+                contentDescription = null,
+                tint = if (isActive) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                modifier = Modifier.size(22.dp),
+            )
+        }
     }
 }

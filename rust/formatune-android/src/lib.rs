@@ -1,7 +1,9 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use formatune_core::{set_psf_bios, set_soundfont, FormatuneEngine, LoopMode, RenderStatus};
+use formatune_core::{
+    set_psf_bios, set_soundfont, DecoderSettings, FormatuneEngine, LoopMode, RenderStatus,
+};
 use jni::objects::{JByteArray, JClass, JFloatArray, JObjectArray, JShortArray, JString};
 use jni::sys::{jboolean, jdouble, jint, jlong, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
@@ -441,6 +443,25 @@ pub extern "system" fn Java_com_formatune_app_audio_NativeEngine_nativeGetWavefo
         let _ = env.set_float_array_region(&out_buf, 0, &samples[..count]);
     }
     count as jint
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_formatune_app_audio_NativeEngine_nativeSetDecoderSettings(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    json_str: JString,
+) -> jboolean {
+    let raw: String = match env.get_string(&json_str) {
+        Ok(s) => s.into(),
+        Err(_) => return JNI_FALSE,
+    };
+    let parsed: DecoderSettings = match serde_json::from_str(&raw) {
+        Ok(s) => s,
+        Err(_) => return JNI_FALSE,
+    };
+    with_engine(handle, |eng| eng.set_decoder_settings(parsed));
+    JNI_TRUE
 }
 
 fn escape_json(s: &str) -> String {

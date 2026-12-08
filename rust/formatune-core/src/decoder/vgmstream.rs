@@ -5,7 +5,7 @@ use std::sync::Arc;
 use formatune_vgmstream_sys as sys;
 
 use crate::decoder::AudioDecoder;
-use crate::metadata::TrackMetadata;
+use crate::metadata::{DecoderSettings, TrackMetadata};
 
 struct MemSfData {
     bytes: Arc<Vec<u8>>,
@@ -107,6 +107,8 @@ pub struct VgmstreamDecoder {
     current_track: usize,
     mute_mask: u32,
     tempo: f64,
+    ignore_loop: bool,
+    force_loop: bool,
     format_badge: String,
     meta_name: String,
     codec_name: String,
@@ -167,6 +169,8 @@ impl VgmstreamDecoder {
             current_track: 0,
             mute_mask: 0,
             tempo: 1.0,
+            ignore_loop: false,
+            force_loop: false,
             format_badge,
             meta_name: String::new(),
             codec_name: String::new(),
@@ -186,8 +190,10 @@ impl VgmstreamDecoder {
 
     fn open_subsong_internal(&mut self, index: usize) -> Result<(), String> {
         let mut cfg = sys::libvgmstream_config_t {
-            allow_play_forever: true,
-            play_forever: true,
+            allow_play_forever: !self.ignore_loop,
+            play_forever: !self.ignore_loop,
+            ignore_loop: self.ignore_loop,
+            force_loop: self.force_loop,
             force_sfmt: sys::LIBVGMSTREAM_SFMT_PCM16,
             ..Default::default()
         };
@@ -380,6 +386,17 @@ impl AudioDecoder for VgmstreamDecoder {
     }
 
     fn set_stereo_depth(&mut self, _depth: f64) {}
+
+    fn apply_decoder_settings(&mut self, settings: &DecoderSettings) {
+        let changed = self.ignore_loop != settings.vgmstream_ignore_loop
+            || self.force_loop != settings.vgmstream_force_loop;
+        self.ignore_loop = settings.vgmstream_ignore_loop;
+        self.force_loop = settings.vgmstream_force_loop;
+        if changed {
+            let track = self.current_track;
+            let _ = self.open_subsong_internal(track);
+        }
+    }
 
     fn seek_ms(&mut self, ms: u64) -> Result<(), String> {
         let target_sample = ((ms as f64) * (self.src_sample_rate as f64) / 1000.0).round() as i64;

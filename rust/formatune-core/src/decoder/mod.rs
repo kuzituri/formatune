@@ -2,12 +2,13 @@ pub mod demo;
 pub mod gme;
 pub mod gsf;
 pub mod midi;
+pub mod mp3;
 pub mod psf;
 pub mod sexypsf;
 pub mod vgmstream;
 pub mod xmp;
 
-use crate::metadata::TrackMetadata;
+use crate::metadata::{DecoderSettings, TrackMetadata};
 
 /// Common decoder interface for all retro game music and tracker formats.
 /// Designed so additional backends (SID, libvgm, OpenMPT, etc.) can plug in cleanly.
@@ -22,6 +23,7 @@ pub trait AudioDecoder: Send {
     fn set_tempo(&mut self, tempo: f64);
     fn set_stereo_depth(&mut self, depth: f64);
     fn set_echo_enabled(&mut self, _enabled: bool) {}
+    fn apply_decoder_settings(&mut self, _settings: &DecoderSettings) {}
     fn seek_ms(&mut self, ms: u64) -> Result<(), String>;
     fn render_i16(&mut self, out: &mut [i16]) -> Result<(), String>;
 }

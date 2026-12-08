@@ -105,4 +105,16 @@ extern "C" {
         callback: Option<unsafe extern "C" fn(level: c_int, s: *const c_char)>,
     );
     pub fn libstreamfile_close(libsf: *mut libstreamfile_t);
+
+    // Direct dr_mp3 bridge for standalone MP3 playback
+    pub fn drmp3_bridge_open(
+        data: *const u8,
+        size: usize,
+        out_sample_rate: *mut u32,
+        out_channels: *mut u32,
+        out_total_frames: *mut u64,
+    ) -> *mut c_void;
+    pub fn drmp3_bridge_read_f32(handle: *mut c_void, out: *mut f32, frames: u64) -> u64;
+    pub fn drmp3_bridge_seek(handle: *mut c_void, frame_index: u64) -> c_int;
+    pub fn drmp3_bridge_close(handle: *mut c_void);
 }

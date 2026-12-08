@@ -1,5 +1,6 @@
 package com.formatune.app.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -12,7 +13,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.GraphicEq
@@ -27,6 +30,7 @@ import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -36,9 +40,11 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -75,11 +81,17 @@ fun FormatuneApp() {
     val snapshot by AudioPlayerController.snapshot.collectAsStateWithLifecycle()
     val waveform by AudioPlayerController.waveform.collectAsStateWithLifecycle()
     val spectrum by AudioPlayerController.spectrum.collectAsStateWithLifecycle()
-    val library by AudioPlayerController.library.collectAsStateWithLifecycle()
+    val browserStack by AudioPlayerController.browserStack.collectAsStateWithLifecycle()
+    val browserEntries by AudioPlayerController.browserEntries.collectAsStateWithLifecycle()
+    val showAllFiles by AudioPlayerController.showAllFiles.collectAsStateWithLifecycle()
     val isScanningLibrary by AudioPlayerController.isScanningLibrary.collectAsStateWithLifecycle()
     val favoriteIds by AudioPlayerController.favoriteIds.collectAsStateWithLifecycle()
     val activeLibraryId by AudioPlayerController.activeLibraryId.collectAsStateWithLifecycle()
     val statusMessage by AudioPlayerController.statusMessage.collectAsStateWithLifecycle()
+
+    BackHandler(enabled = selectedTab == FormatuneTab.LIBRARY && browserStack.isNotEmpty()) {
+        AudioPlayerController.navigateUp()
+    }
 
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -242,11 +254,19 @@ fun FormatuneApp() {
                 )
 
                 FormatuneTab.LIBRARY -> LibraryScreen(
-                    items = library,
+                    browserStack = browserStack,
+                    entries = browserEntries,
                     activeItemId = activeLibraryId,
                     favoriteIds = favoriteIds,
                     isPlaying = snapshot.isPlaying,
                     isScanning = isScanningLibrary,
+                    showAllFiles = showAllFiles,
+                    onOpenFolder = { AudioPlayerController.openFolder(it) },
+                    onRemoveRootFolder = { AudioPlayerController.removeRootFolder(it) },
+                    onNavigateUp = { AudioPlayerController.navigateUp() },
+                    onNavigateToRoot = { AudioPlayerController.navigateToRoot() },
+                    onNavigateToStackIndex = { AudioPlayerController.navigateToStackIndex(it) },
+                    onToggleShowAllFiles = { AudioPlayerController.setShowAllFiles(it) },
                     onSelectItem = { item ->
                         AudioPlayerController.loadLibraryItem(item, autoPlay = true)
                         selectedTab = FormatuneTab.PLAYER
@@ -260,21 +280,145 @@ fun FormatuneApp() {
     }
 
     if (showEngineSettings) {
+        val ds = snapshot.config.decoderSettings
         ModalBottomSheet(onDismissRequest = { showEngineSettings = false }) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp)
                     .padding(bottom = 32.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 Text(
-                    text = "Engine Settings",
+                    text = "Decoder & Engine Settings",
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.SemiBold,
                 )
 
-                // PSF BIOS override (hidden by default; built-in HLE BIOS handles PSF1 automatically)
+                // 1. GME (SPC / NSF / GBS / VGM)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "GME (SPC / NSF / GBS / VGM)",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    SettingsSwitchRow(
+                        title = "High-Accuracy Synthesis",
+                        subtitle = "Higher precision SPC700 / NES chip emulation",
+                        checked = ds.gmeAccuracy,
+                        onCheckedChange = {
+                            AudioPlayerController.updateDecoderSettings(ds.copy(gmeAccuracy = it))
+                        },
+                    )
+                    SettingsSwitchRow(
+                        title = "Hardware Echo / Reverb",
+                        subtitle = "SNES SPC700 echo & PS1/PS2 SPU reverb",
+                        checked = snapshot.config.echoEnabled,
+                        onCheckedChange = { AudioPlayerController.setEchoEnabled(it) },
+                    )
+                }
+
+                HorizontalDivider()
+
+                // 2. VGMStream (FSB / SVS / PSH / BRSTM / ADX / HCA)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "VGMStream (FSB / SVS / PSH / BRSTM / ADX)",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    SettingsSwitchRow(
+                        title = "Ignore Embedded Loop",
+                        subtitle = "Play stream once without looping",
+                        checked = ds.vgmstreamIgnoreLoop,
+                        onCheckedChange = {
+                            AudioPlayerController.updateDecoderSettings(
+                                ds.copy(
+                                    vgmstreamIgnoreLoop = it,
+                                    vgmstreamForceLoop = if (it) false else ds.vgmstreamForceLoop,
+                                )
+                            )
+                        },
+                    )
+                    SettingsSwitchRow(
+                        title = "Force Full-Track Loop",
+                        subtitle = "Loop streams even when no loop points are embedded",
+                        checked = ds.vgmstreamForceLoop,
+                        onCheckedChange = {
+                            AudioPlayerController.updateDecoderSettings(
+                                ds.copy(
+                                    vgmstreamForceLoop = it,
+                                    vgmstreamIgnoreLoop = if (it) false else ds.vgmstreamIgnoreLoop,
+                                )
+                            )
+                        },
+                    )
+                }
+
+                HorizontalDivider()
+
+                // 3. libxmp (Tracker: MOD / XM / S3M / IT)
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "libxmp (MOD / XM / S3M / IT)",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Text(
+                        text = "Resampling Interpolation",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(0 to "Nearest", 1 to "Linear", 2 to "Cubic Spline").forEach { (mode, label) ->
+                            FilterChip(
+                                selected = ds.xmpInterp == mode,
+                                onClick = {
+                                    AudioPlayerController.updateDecoderSettings(ds.copy(xmpInterp = mode))
+                                },
+                                label = { Text(label) },
+                            )
+                        }
+                    }
+                    SettingsSwitchRow(
+                        title = "Amiga / DSP Low-Pass Filter",
+                        subtitle = "Classic warm hardware filter on tracker samples",
+                        checked = ds.xmpDspLowpass,
+                        onCheckedChange = {
+                            AudioPlayerController.updateDecoderSettings(ds.copy(xmpDspLowpass = it))
+                        },
+                    )
+                    Column {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = "Tracker Stereo Separation",
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            Text(
+                                text = "${ds.xmpStereoMix}%",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        Slider(
+                            value = ds.xmpStereoMix.toFloat(),
+                            onValueChange = {
+                                AudioPlayerController.updateDecoderSettings(
+                                    ds.copy(xmpStereoMix = it.toInt().coerceIn(0, 100))
+                                )
+                            },
+                            valueRange = 0f..100f,
+                        )
+                    }
+                }
+
+                HorizontalDivider()
+
+                // 4. PlayStation PSF / PSF2
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -287,14 +431,22 @@ fun FormatuneApp() {
                             modifier = Modifier.size(20.dp),
                         )
                         Text(
-                            text = "PlayStation PSF BIOS",
+                            text = "PlayStation PSF / PSF2",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Medium,
                         )
                     }
+                    SettingsSwitchRow(
+                        title = "Prefer Built-in HLE BIOS (sexypsf)",
+                        subtitle = "Use built-in open-source HLE BIOS for PSF1 even when custom BIOS is loaded",
+                        checked = ds.psfPreferHle,
+                        onCheckedChange = {
+                            AudioPlayerController.updateDecoderSettings(ds.copy(psfPreferHle = it))
+                        },
+                    )
                     Text(
                         text = if (snapshot.psfBiosLoaded) {
-                            "Custom hebios.bin loaded (used for PSF1 & PSF2)."
+                            "Custom hebios.bin loaded (available for PSF1 & PSF2)."
                         } else {
                             "Built-in open-source HLE BIOS active for PSF1. Optional custom hebios.bin is only needed for PSF2."
                         },
@@ -311,7 +463,7 @@ fun FormatuneApp() {
 
                 HorizontalDivider()
 
-                // MIDI SoundFont
+                // 5. MIDI SoundFont
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -410,5 +562,36 @@ private fun MiniPlayerBar(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun SettingsSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onCheckedChange(!checked) }
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }

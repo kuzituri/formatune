@@ -64,6 +64,56 @@ pub enum LoopMode {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct DecoderSettings {
+    /// GME: enable high-accuracy synthesis (SPC700 / NES / etc.).
+    #[serde(default = "default_true")]
+    pub gme_accuracy: bool,
+    /// PSF1: force built-in open-source HLE BIOS (sexypsf) even if a custom hebios.bin is loaded.
+    #[serde(default)]
+    pub psf_prefer_hle: bool,
+    /// libxmp: interpolation mode (0 = Nearest, 1 = Linear, 2 = Cubic Spline).
+    #[serde(default = "default_xmp_interp")]
+    pub xmp_interp: u32,
+    /// libxmp: enable Amiga / DSP low-pass filter.
+    #[serde(default = "default_true")]
+    pub xmp_dsp_lowpass: bool,
+    /// libxmp: stereo separation percentage (0 = mono .. 100 = full hard pan).
+    #[serde(default = "default_xmp_mix")]
+    pub xmp_stereo_mix: u32,
+    /// vgmstream: ignore embedded loop points (play once).
+    #[serde(default)]
+    pub vgmstream_ignore_loop: bool,
+    /// vgmstream: force looping even when stream has no loop points.
+    #[serde(default)]
+    pub vgmstream_force_loop: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+fn default_xmp_interp() -> u32 {
+    2
+}
+fn default_xmp_mix() -> u32 {
+    70
+}
+
+impl Default for DecoderSettings {
+    fn default() -> Self {
+        Self {
+            gme_accuracy: true,
+            psf_prefer_hle: false,
+            xmp_interp: 2,
+            xmp_dsp_lowpass: true,
+            xmp_stereo_mix: 70,
+            vgmstream_ignore_loop: false,
+            vgmstream_force_loop: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PlaybackConfig {
     /// Tempo multiplier (0.25 ..= 2.0), independent of pitch unless linked.
     pub tempo: f64,
@@ -83,6 +133,9 @@ pub struct PlaybackConfig {
     pub stereo_depth: f64,
     /// Hardware echo / reverb toggle (SNES SPC echo, PS1/PS2 SPU reverb).
     pub echo_enabled: bool,
+    /// Per-decoder advanced settings.
+    #[serde(default)]
+    pub decoder_settings: DecoderSettings,
 }
 
 impl Default for PlaybackConfig {
@@ -97,6 +150,7 @@ impl Default for PlaybackConfig {
             fade_secs: 8,
             stereo_depth: 0.2,
             echo_enabled: true,
+            decoder_settings: DecoderSettings::default(),
         }
     }
 }

@@ -7,8 +7,12 @@ import android.media.AudioFormat
 import android.media.AudioTrack
 import android.os.Process
 import androidx.core.content.ContextCompat
+import com.formatune.app.data.BrowserEntry
+import com.formatune.app.data.BrowserLocation
 import com.formatune.app.data.LibraryItem
 import com.formatune.app.data.MusicLibrary
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -44,6 +48,15 @@ object AudioPlayerController {
     private val _library = MutableStateFlow<List<LibraryItem>>(MusicLibrary.BUNDLED_ITEMS)
     val library: StateFlow<List<LibraryItem>> = _library.asStateFlow()
 
+    private val _browserStack = MutableStateFlow<List<BrowserLocation>>(emptyList())
+    val browserStack: StateFlow<List<BrowserLocation>> = _browserStack.asStateFlow()
+
+    private val _browserEntries = MutableStateFlow<List<BrowserEntry>>(emptyList())
+    val browserEntries: StateFlow<List<BrowserEntry>> = _browserEntries.asStateFlow()
+
+    private val _showAllFiles = MutableStateFlow(false)
+    val showAllFiles: StateFlow<Boolean> = _showAllFiles.asStateFlow()
+
     private val _isScanningLibrary = MutableStateFlow(false)
     val isScanningLibrary: StateFlow<Boolean> = _isScanningLibrary.asStateFlow()
 
@@ -61,12 +74,13 @@ object AudioPlayerController {
         appContext = context.applicationContext
         engine = NativeEngine(SAMPLE_RATE)
 
-        // Load persisted PSF BIOS (hebios.bin) & SoundFont (.sf2) from internal storage if present
+        // Load persisted PSF BIOS (hebios.bin), SoundFont (.sf2), and per-decoder settings
         loadPersistedPsfBios()
         loadPersistedSoundFont()
+        loadPersistedDecoderSettings()
         _favoriteIds.value = MusicLibrary.getFavoriteIds(appContext)
 
-        refreshLibrary()
+        refreshCurrentFolder()
         startAudioThread()
         startUiTicker()
 
@@ -74,33 +88,94 @@ object AudioPlayerController {
         loadLibraryItem(MusicLibrary.BUILTIN_DEMO_ITEM, autoPlay = false)
     }
 
-    fun refreshLibrary() {
+    fun refreshCurrentFolder() {
         scope.launch(Dispatchers.IO) {
             _isScanningLibrary.value = true
             try {
-                val all = MusicLibrary.scanAllItems(appContext) { partial ->
-                    _library.value = partial
+                val stack = _browserStack.value
+                val entries = if (stack.isEmpty()) {
+                    MusicLibrary.listRootEntries(appContext)
+                } else {
+                    MusicLibrary.listDirectoryEntries(appContext, stack.last(), _showAllFiles.value)
                 }
-                _library.value = all
+                _browserEntries.value = entries
+                val tracks = entries.filterIsInstance<BrowserEntry.Track>().map { it.item }
+                if (tracks.isNotEmpty()) {
+                    _library.value = tracks
+                }
             } finally {
                 _isScanningLibrary.value = false
             }
         }
     }
 
+    fun openFolder(folder: BrowserEntry.Folder) {
+        val loc = BrowserLocation(
+            label = folder.name,
+            treeUri = folder.treeUri,
+            documentId = folder.documentId,
+            isBuiltinSamples = folder.isBuiltinSamples,
+        )
+        _browserStack.value = _browserStack.value + loc
+        refreshCurrentFolder()
+    }
+
+    fun navigateUp(): Boolean {
+        val stack = _browserStack.value
+        if (stack.isEmpty()) return false
+        _browserStack.value = stack.dropLast(1)
+        refreshCurrentFolder()
+        return true
+    }
+
+    fun navigateToRoot() {
+        if (_browserStack.value.isNotEmpty()) {
+            _browserStack.value = emptyList()
+            refreshCurrentFolder()
+        }
+    }
+
+    fun navigateToStackIndex(index: Int) {
+        val stack = _browserStack.value
+        if (index in stack.indices) {
+            _browserStack.value = stack.take(index + 1)
+            refreshCurrentFolder()
+        }
+    }
+
+    fun setShowAllFiles(show: Boolean) {
+        _showAllFiles.value = show
+        refreshCurrentFolder()
+    }
+
+    fun removeRootFolder(folder: BrowserEntry.Folder) {
+        val uri = folder.treeUri ?: return
+        scope.launch(Dispatchers.IO) {
+            MusicLibrary.removePersistedFolder(appContext, uri)
+            refreshCurrentFolder()
+            _statusMessage.value = "Removed folder: ${folder.name}"
+        }
+    }
+
     fun addFolderUri(uri: android.net.Uri) {
         scope.launch(Dispatchers.IO) {
             _isScanningLibrary.value = true
-            _statusMessage.value = "Scanning folder…"
             try {
-                MusicLibrary.addPersistedFolder(appContext, uri)
-                val all = MusicLibrary.scanAllItems(appContext) { partial ->
-                    _library.value = partial
+                val loc = MusicLibrary.addPersistedFolder(appContext, uri)
+                if (loc != null) {
+                    _browserStack.value = listOf(loc)
+                    val entries = MusicLibrary.listDirectoryEntries(appContext, loc, _showAllFiles.value)
+                    _browserEntries.value = entries
+                    val tracks = entries.filterIsInstance<BrowserEntry.Track>().map { it.item }
+                    if (tracks.isNotEmpty()) {
+                        _library.value = tracks
+                    }
+                    _statusMessage.value = "Added folder: ${loc.label}"
+                } else {
+                    refreshCurrentFolder()
                 }
-                _library.value = all
-                _statusMessage.value = "Folder added (${all.size} tracks)"
             } catch (e: Exception) {
-                _statusMessage.value = "Failed to scan folder: ${e.message}"
+                _statusMessage.value = "Failed to add folder: ${e.message}"
             } finally {
                 _isScanningLibrary.value = false
             }
@@ -110,12 +185,36 @@ object AudioPlayerController {
     fun openSingleFileUri(uri: android.net.Uri) {
         scope.launch(Dispatchers.IO) {
             val item = MusicLibrary.registerSingleFile(appContext, uri)
-            refreshLibrary()
+            if (_browserStack.value.isEmpty()) {
+                refreshCurrentFolder()
+            }
             if (item != null) {
                 loadLibraryItem(item, autoPlay = true)
             } else {
                 _statusMessage.value = "Could not open selected file"
             }
+        }
+    }
+
+    fun updateDecoderSettings(settings: DecoderSettings) {
+        engine.setDecoderSettings(settings)
+        _snapshot.value = engine.getSnapshot()
+        if (::appContext.isInitialized) {
+            runCatching {
+                val encoded = Json.encodeToString(settings)
+                appContext.getSharedPreferences("formatune_decoder_settings", Context.MODE_PRIVATE)
+                    .edit().putString("settings_json", encoded).apply()
+            }
+        }
+    }
+
+    private fun loadPersistedDecoderSettings() {
+        val raw = appContext.getSharedPreferences("formatune_decoder_settings", Context.MODE_PRIVATE)
+            .getString("settings_json", null) ?: return
+        runCatching {
+            val json = Json { ignoreUnknownKeys = true; coerceInputValues = true }
+            val settings = json.decodeFromString<DecoderSettings>(raw)
+            engine.setDecoderSettings(settings)
         }
     }
 

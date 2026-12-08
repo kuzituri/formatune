@@ -9,5 +9,6 @@ pub use decoder::psf::{has_psf_bios, set_psf_bios};
 pub use decoder::{is_supported_extension, SUPPORTED_EXTENSIONS};
 pub use engine::{FormatuneEngine, RenderStatus};
 pub use metadata::{
-    EngineSnapshot, LoopMode, PlaybackConfig, SubtrackSummary, TrackMetadata, VoiceInfo,
+    DecoderSettings, EngineSnapshot, LoopMode, PlaybackConfig, SubtrackSummary, TrackMetadata,
+    VoiceInfo,
 };

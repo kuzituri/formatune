@@ -40,6 +40,17 @@ enum class LoopMode {
 }
 
 @Serializable
+data class DecoderSettings(
+    val gmeAccuracy: Boolean = true,
+    val psfPreferHle: Boolean = false,
+    val xmpInterp: Int = 2,
+    val xmpDspLowpass: Boolean = true,
+    val xmpStereoMix: Int = 70,
+    val vgmstreamIgnoreLoop: Boolean = false,
+    val vgmstreamForceLoop: Boolean = false,
+)
+
+@Serializable
 data class PlaybackConfig(
     val tempo: Double = 1.0,
     val pitchSemitones: Double = 0.0,
@@ -50,6 +61,7 @@ data class PlaybackConfig(
     val fadeSecs: Int = 8,
     val stereoDepth: Double = 0.2,
     val echoEnabled: Boolean = true,
+    val decoderSettings: DecoderSettings = DecoderSettings(),
 )
 
 @Serializable

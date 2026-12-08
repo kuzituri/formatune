@@ -6,7 +6,7 @@ use flate2::read::GzDecoder;
 use formatune_gme_sys as sys;
 
 use crate::decoder::AudioDecoder;
-use crate::metadata::TrackMetadata;
+use crate::metadata::{DecoderSettings, TrackMetadata};
 
 pub struct GmeDecoder {
     emu: *mut sys::Music_Emu,
@@ -279,6 +279,12 @@ impl AudioDecoder for GmeDecoder {
     fn set_echo_enabled(&mut self, enabled: bool) {
         unsafe {
             sys::gme_disable_echo(self.emu, if enabled { 0 } else { 1 });
+        }
+    }
+
+    fn apply_decoder_settings(&mut self, settings: &DecoderSettings) {
+        unsafe {
+            sys::gme_enable_accuracy(self.emu, if settings.gme_accuracy { 1 } else { 0 });
         }
     }
 

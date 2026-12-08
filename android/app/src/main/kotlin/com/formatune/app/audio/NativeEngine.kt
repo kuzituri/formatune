@@ -1,5 +1,6 @@
 package com.formatune.app.audio
 
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
 class NativeEngine(sampleRate: Int = 44_100) {
@@ -64,6 +65,11 @@ class NativeEngine(sampleRate: Int = 44_100) {
 
     fun setStereoDepth(depth: Double) = nativeSetStereoDepth(handle, depth)
 
+    fun setDecoderSettings(settings: DecoderSettings): Boolean {
+        val encoded = json.encodeToString(settings)
+        return nativeSetDecoderSettings(handle, encoded)
+    }
+
     /**
      * Renders stereo interleaved PCM samples into [outBuf].
      * Returns 0 = Paused, 1 = Playing, 2 = TrackEnded.
@@ -118,6 +124,7 @@ class NativeEngine(sampleRate: Int = 44_100) {
             libBlobs: Array<ByteArray>,
         ): String
         @JvmStatic private external fun nativeSetPsfBios(data: ByteArray): Boolean
+        @JvmStatic private external fun nativeSetDecoderSettings(handle: Long, json: String): Boolean
         @JvmStatic private external fun nativeSetSoundFont(data: ByteArray, name: String): Boolean
         @JvmStatic private external fun nativeSetEchoEnabled(handle: Long, enabled: Boolean)
         @JvmStatic private external fun nativeSelectTrack(handle: Long, trackIndex: Int): String

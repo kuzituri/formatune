@@ -7,6 +7,8 @@ pub type xmp_context = *mut c_char;
 pub const XMP_PLAYER_MIX: c_int = 1;
 pub const XMP_PLAYER_INTERP: c_int = 2;
 pub const XMP_PLAYER_DSP: c_int = 3;
+pub const XMP_INTERP_NEAREST: c_int = 0;
+pub const XMP_INTERP_LINEAR: c_int = 1;
 pub const XMP_INTERP_SPLINE: c_int = 2;
 pub const XMP_DSP_LOWPASS: c_int = 1;
 

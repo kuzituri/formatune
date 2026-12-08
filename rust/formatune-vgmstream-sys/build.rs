@@ -17,11 +17,55 @@ fn collect_c_files(dir: &Path, out: &mut Vec<PathBuf>) {
 
 fn main() {
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
-    let vgm_root = manifest_dir.join("..").join("vendor").join("vgmstream");
+    let vendor_dir = manifest_dir.join("..").join("vendor");
+    let vgm_root = vendor_dir.join("vgmstream");
     let src_dir = vgm_root.join("src");
+    let ogg_root = vendor_dir.join("ogg");
+    let vorbis_root = vendor_dir.join("vorbis");
+    let dr_libs_root = vendor_dir.join("dr_libs");
 
     println!("cargo:rerun-if-changed={}", src_dir.display());
+    println!("cargo:rerun-if-changed=mpg123_drmp3_shim.c");
 
+    let target = env::var("TARGET").unwrap_or_default();
+    let is_msvc = target.contains("msvc");
+
+    // 1. Build libogg + libvorbis + dr_mp3 mpg123 shim
+    let mut codec_build = cc::Build::new();
+    codec_build
+        .include(vgm_root.join("ext_includes"))
+        .include(ogg_root.join("include"))
+        .include(vorbis_root.join("include"))
+        .include(vorbis_root.join("lib"))
+        .include(&dr_libs_root)
+        .warnings(false);
+
+    if is_msvc {
+        codec_build.define("_CRT_SECURE_NO_WARNINGS", None);
+    } else {
+        codec_build.flag("-std=c99");
+    }
+
+    // ogg
+    codec_build.file(ogg_root.join("src").join("bitwise.c"));
+    codec_build.file(ogg_root.join("src").join("framing.c"));
+
+    // vorbis (decoder + vorbisfile, excluding encoder/test utilities)
+    let mut vorbis_files = Vec::new();
+    collect_c_files(&vorbis_root.join("lib"), &mut vorbis_files);
+    for f in &vorbis_files {
+        let fname = f.file_name().and_then(|s| s.to_str()).unwrap_or("");
+        if matches!(fname, "barkmel.c" | "misc.c" | "psytune.c" | "tone.c" | "vorbisenc.c") {
+            continue;
+        }
+        codec_build.file(f);
+    }
+
+    // dr_mp3-backed mpg123 shim
+    codec_build.file(manifest_dir.join("mpg123_drmp3_shim.c"));
+    codec_build.compile("vgmstream_codecs");
+
+    // 2. Build vgmstream with VGM_USE_VORBIS & VGM_USE_MPEG enabled
     let mut c_files = Vec::new();
     collect_c_files(&src_dir, &mut c_files);
     collect_c_files(&src_dir.join("base"), &mut c_files);
@@ -31,18 +75,19 @@ fn main() {
     collect_c_files(&src_dir.join("meta"), &mut c_files);
     collect_c_files(&src_dir.join("util"), &mut c_files);
 
-    let target = env::var("TARGET").unwrap_or_default();
-    let is_msvc = target.contains("msvc");
-
     let mut build = cc::Build::new();
     build
         .include(vgm_root.join("ext_includes"))
+        .include(ogg_root.join("include"))
+        .include(vorbis_root.join("include"))
         .include(&src_dir)
         .include(src_dir.join("base"))
         .include(src_dir.join("coding"))
         .include(src_dir.join("layout"))
         .include(src_dir.join("meta"))
         .include(src_dir.join("util"))
+        .define("VGM_USE_VORBIS", None)
+        .define("VGM_USE_MPEG", None)
         .warnings(false);
 
     if is_msvc {

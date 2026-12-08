@@ -5,7 +5,7 @@ use std::ptr;
 use formatune_xmp_sys as sys;
 
 use crate::decoder::AudioDecoder;
-use crate::metadata::TrackMetadata;
+use crate::metadata::{DecoderSettings, TrackMetadata};
 
 /// Tracker module decoder powered by open-source `libxmp` (MOD, XM, S3M, IT, MED, STM, MTM, ULT, 669, FAR, etc.).
 pub struct XmpDecoder {
@@ -226,6 +226,25 @@ impl AudioDecoder for XmpDecoder {
     fn set_stereo_depth(&mut self, depth: f64) {
         let mix = (depth.clamp(0.0, 1.0) * 100.0).round() as c_int;
         unsafe {
+            sys::xmp_set_player(self.ctx, sys::XMP_PLAYER_MIX, mix);
+        }
+    }
+
+    fn apply_decoder_settings(&mut self, settings: &DecoderSettings) {
+        let interp = match settings.xmp_interp {
+            0 => sys::XMP_INTERP_NEAREST,
+            1 => sys::XMP_INTERP_LINEAR,
+            _ => sys::XMP_INTERP_SPLINE,
+        };
+        let dsp = if settings.xmp_dsp_lowpass {
+            sys::XMP_DSP_LOWPASS
+        } else {
+            0
+        };
+        let mix = settings.xmp_stereo_mix.min(100) as c_int;
+        unsafe {
+            sys::xmp_set_player(self.ctx, sys::XMP_PLAYER_INTERP, interp);
+            sys::xmp_set_player(self.ctx, sys::XMP_PLAYER_DSP, dsp);
             sys::xmp_set_player(self.ctx, sys::XMP_PLAYER_MIX, mix);
         }
     }

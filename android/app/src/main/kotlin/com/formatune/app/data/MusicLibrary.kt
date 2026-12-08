@@ -25,6 +25,27 @@ data class LibraryItem(
     }
 }
 
+data class BrowserLocation(
+    val label: String,
+    val treeUri: Uri? = null,
+    val documentId: String? = null,
+    val isBuiltinSamples: Boolean = false,
+)
+
+sealed interface BrowserEntry {
+    data class Folder(
+        val id: String,
+        val name: String,
+        val subtitle: String,
+        val treeUri: Uri? = null,
+        val documentId: String? = null,
+        val isRootFolder: Boolean = false,
+        val isBuiltinSamples: Boolean = false,
+    ) : BrowserEntry
+
+    data class Track(val item: LibraryItem) : BrowserEntry
+}
+
 object MusicLibrary {
     private const val PREFS_NAME = "formatune_library_prefs"
     private const val KEY_FOLDERS = "persisted_folder_uris"
@@ -34,18 +55,32 @@ object MusicLibrary {
     val SUPPORTED_EXTENSIONS = setOf(
         // GME (Console chiptunes & SNES SPC)
         "nsf", "nsfe", "spc", "gbs", "vgm", "vgz", "hes", "ay", "gym", "kss", "sap",
-        // Highly Experimental (PS1 / PS2)
+        // PlayStation PSF1 (sexypsf Built-in HLE BIOS) & PSF1/PSF2 (Highly Experimental)
         "psf", "minipsf", "psf2", "minipsf2",
-        // viogsf (GBA)
+        // GBA (viogsf)
         "gsf", "minigsf",
-        // libxmp (Tracker Modules)
+        // Tracker Modules (libxmp)
         "mod", "xm", "s3m", "it", "med", "stm", "mtm", "ult", "669", "far", "okt",
-        "ptm", "mdl", "imf", "amf", "dbm", "umx",
-        // RustySynth (MIDI)
+        "ptm", "mdl", "imf", "amf", "dbm", "umx", "sfx", "m15", "digi", "gdm", "j2b",
+        // MIDI (RustySynth)
         "mid", "midi", "smf", "rmi",
-        // VGMStream (Console stream audio)
-        "brstm", "bcstm", "bfstm", "adx", "hca", "dsp", "idsp", "vag", "xa", "wav",
-        "fsb", "wem", "str", "aix", "genh", "hps", "ast", "rsd", "rwsd", "lwav",
+        // Standard Audio (dr_mp3 / libvorbis / vgmstream)
+        "mp3", "ogg", "logg", "wav", "lwav",
+        // VGMStream (Console & PC game stream audio — FMOD, Wwise, CRI, Sony, Nintendo, Square Enix, etc.)
+        "fsb", "wem", "svs", "psh", "vsv", "scd", "awb", "acb", "adx", "hca", "aix",
+        "brstm", "bcstm", "bfstm", "bfwav", "bcwav", "brwav", "bwav", "dsp", "idsp",
+        "vag", "svag", "xa", "str", "msf", "ss2", "ads", "genh", "txth", "hps", "ast",
+        "rsd", "rwsd", "rws", "snd", "xwb", "xma", "at3", "aa3", "oma", "bnsf", "bns",
+        "ktss", "bgw", "sfd", "thp", "baf", "asf", "ckd", "csb", "eaac", "g1l", "ikm",
+        "isd", "mus", "nxa", "p3d", "sab", "sad", "sd9", "sgb", "sgd", "smh", "sng",
+        "sps", "stma", "swav", "vgs", "vs", "mib", "mih", "int", "raw", "pcm", "adp",
+    )
+
+    private val NON_AUDIO_EXTENSIONS = setOf(
+        "psflib", "psf2lib", "gsflib", "usflib", "2sflib", "ncsf", "sseq",
+        "txt", "md", "nfo", "diz", "log", "ini", "cfg", "xml", "json", "csv",
+        "jpg", "jpeg", "png", "gif", "bmp", "webp", "svg", "ico",
+        "pdf", "doc", "docx", "apk", "zip", "7z", "rar", "tar", "gz", "bin", "sf2",
     )
 
     val BUILTIN_DEMO_ITEM = LibraryItem(
@@ -102,145 +137,148 @@ object MusicLibrary {
     )
 
     /**
-     * Scans built-in items, single files, and persisted SAF folders off the main thread using
-     * fast batch `DocumentsContract` queries (one query per directory instead of per-file IPC).
+     * Lists root entries for the real folder browser:
+     * - User-added SAF folders
+     * - Built-in Samples virtual folder
+     * - Individually opened recent files
      */
-    fun scanAllItems(
-        context: Context,
-        onBatchUpdate: ((List<LibraryItem>) -> Unit)? = null,
-    ): List<LibraryItem> {
-        val result = BUNDLED_ITEMS.toMutableList()
-        val seenIds = result.map { it.id }.toMutableSet()
-        onBatchUpdate?.invoke(result.toList())
-
+    fun listRootEntries(context: Context): List<BrowserEntry> {
+        val entries = mutableListOf<BrowserEntry>()
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-        // Individual opened files
+        // 1. User-added SAF root folders (sorted alphabetically)
+        val folderUris = prefs.getStringSet(KEY_FOLDERS, emptySet()).orEmpty()
+        val folders = mutableListOf<BrowserEntry.Folder>()
+        for (folderStr in folderUris) {
+            val treeUri = runCatching { Uri.parse(folderStr) }.getOrNull() ?: continue
+            val rootDocId = runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrNull() ?: continue
+            val label = rootDocId.substringAfterLast('/').substringAfterLast(':').ifBlank { "Music Folder" }
+            val pathHint = rootDocId.substringAfter(':', label)
+            folders += BrowserEntry.Folder(
+                id = "folder:$folderStr",
+                name = label,
+                subtitle = pathHint,
+                treeUri = treeUri,
+                documentId = rootDocId,
+                isRootFolder = true,
+            )
+        }
+        folders.sortBy { it.name.lowercase() }
+        entries.addAll(folders)
+
+        // 2. Built-in Samples virtual folder
+        entries += BrowserEntry.Folder(
+            id = "builtin:samples",
+            name = "Built-in Samples",
+            subtitle = "${BUNDLED_ITEMS.size} bundled showcase tracks",
+            isBuiltinSamples = true,
+        )
+
+        // 3. Individually opened single files
         val fileUris = prefs.getStringSet(KEY_FILES, emptySet()).orEmpty()
+        val recentTracks = mutableListOf<BrowserEntry.Track>()
         for (uriStr in fileUris) {
             val uri = runCatching { Uri.parse(uriStr) }.getOrNull() ?: continue
             val name = resolveDisplayName(context, uri) ?: continue
             val ext = name.substringAfterLast('.', "").lowercase()
-            if (ext !in SUPPORTED_EXTENSIONS) continue
-            val id = "uri:$uriStr"
-            if (seenIds.add(id)) {
-                result += LibraryItem(
-                    id = id,
+            recentTracks += BrowserEntry.Track(
+                LibraryItem(
+                    id = "uri:$uriStr",
                     title = name.substringBeforeLast('.'),
-                    subtitle = "Local File • ${ext.uppercase()}",
+                    subtitle = "Opened File • ${ext.uppercase().ifBlank { "AUDIO" }}",
                     fileName = name,
-                    formatBadge = ext.uppercase(),
+                    formatBadge = ext.uppercase().ifBlank { "AUDIO" },
                     source = LibraryItem.Source.ContentUri(uri),
                 )
-            }
-        }
-        onBatchUpdate?.invoke(result.toList())
-
-        // Persisted folders via fast DocumentsContract BFS traversal
-        val folderUris = prefs.getStringSet(KEY_FOLDERS, emptySet()).orEmpty()
-        for (folderStr in folderUris) {
-            val treeUri = runCatching { Uri.parse(folderStr) }.getOrNull() ?: continue
-            val rootDocId = runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrNull() ?: continue
-            val rootLabel = rootDocId.substringAfterLast('/').substringAfterLast(':').ifBlank { "Music" }
-            scanTreeFast(
-                context = context,
-                treeUri = treeUri,
-                rootDocId = rootDocId,
-                rootLabel = rootLabel,
-                out = result,
-                seenIds = seenIds,
-                onBatchUpdate = onBatchUpdate,
             )
         }
+        recentTracks.sortBy { it.item.title.lowercase() }
+        entries.addAll(recentTracks)
 
-        return result
+        return entries
     }
 
-    private fun scanTreeFast(
+    /**
+     * Lists immediate children (subfolders + audio files) of a single SAF directory.
+     * Executes in one fast ContentResolver query (no recursive traversal).
+     */
+    fun listDirectoryEntries(
         context: Context,
-        treeUri: Uri,
-        rootDocId: String,
-        rootLabel: String,
-        out: MutableList<LibraryItem>,
-        seenIds: MutableSet<String>,
-        onBatchUpdate: ((List<LibraryItem>) -> Unit)?,
-    ) {
-        val resolver = context.contentResolver
+        location: BrowserLocation,
+        showAllFiles: Boolean = false,
+    ): List<BrowserEntry> {
+        if (location.isBuiltinSamples) {
+            return BUNDLED_ITEMS.map { BrowserEntry.Track(it) }
+        }
+        val treeUri = location.treeUri ?: return emptyList()
+        val parentDocId = location.documentId ?: return emptyList()
+
+        val folders = mutableListOf<BrowserEntry.Folder>()
+        val tracks = mutableListOf<BrowserEntry.Track>()
+
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
         val projection = arrayOf(
             DocumentsContract.Document.COLUMN_DOCUMENT_ID,
             DocumentsContract.Document.COLUMN_DISPLAY_NAME,
             DocumentsContract.Document.COLUMN_MIME_TYPE,
         )
 
-        // BFS queue: (docId, folderLabel, depth)
-        val queue = ArrayDeque<Triple<String, String, Int>>()
-        queue.add(Triple(rootDocId, rootLabel, 0))
-        var scannedDirs = 0
-        var lastEmitCount = out.size
+        runCatching {
+            context.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+                val idIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                val mimeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
 
-        while (queue.isNotEmpty() && scannedDirs < 300) {
-            val (parentId, label, depth) = queue.removeFirst()
-            scannedDirs++
+                while (cursor.moveToNext()) {
+                    if (idIdx < 0 || nameIdx < 0) continue
+                    val docId = cursor.getString(idIdx) ?: continue
+                    val name = cursor.getString(nameIdx) ?: continue
+                    if (name.startsWith(".")) continue
+                    val mime = if (mimeIdx >= 0) cursor.getString(mimeIdx) else null
 
-            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentId)
-            val batch = mutableListOf<LibraryItem>()
-
-            runCatching {
-                resolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
-                    val idIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
-                    val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
-                    val mimeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
-
-                    while (cursor.moveToNext()) {
-                        if (idIdx < 0 || nameIdx < 0) continue
-                        val docId = cursor.getString(idIdx) ?: continue
-                        val name = cursor.getString(nameIdx) ?: continue
-                        val mime = if (mimeIdx >= 0) cursor.getString(mimeIdx) else null
-
-                        if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
-                            if (depth < 4 && !name.startsWith(".")) {
-                                queue.add(Triple(docId, name, depth + 1))
-                            }
+                    if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                        folders += BrowserEntry.Folder(
+                            id = "dir:$docId",
+                            name = name,
+                            subtitle = "Folder",
+                            treeUri = treeUri,
+                            documentId = docId,
+                        )
+                    } else {
+                        val ext = name.substringAfterLast('.', "").lowercase()
+                        val allowed = if (showAllFiles) {
+                            ext !in NON_AUDIO_EXTENSIONS
                         } else {
-                            val ext = name.substringAfterLast('.', "").lowercase()
-                            if (ext !in SUPPORTED_EXTENSIONS) continue
-                            val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
-                            val itemId = "uri:$docUri"
-                            if (seenIds.add(itemId)) {
-                                batch += LibraryItem(
-                                    id = itemId,
-                                    title = name.substringBeforeLast('.'),
-                                    subtitle = "$label • ${ext.uppercase()}",
-                                    fileName = name,
-                                    formatBadge = ext.uppercase(),
-                                    source = LibraryItem.Source.ContentUri(
-                                        uri = docUri,
-                                        treeUri = treeUri,
-                                        parentDocumentId = parentId,
-                                    ),
-                                )
-                            }
+                            ext in SUPPORTED_EXTENSIONS
                         }
+                        if (!allowed) continue
+
+                        val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                        tracks += BrowserEntry.Track(
+                            LibraryItem(
+                                id = "uri:$docUri",
+                                title = name.substringBeforeLast('.'),
+                                subtitle = "${location.label} • ${ext.uppercase().ifBlank { "FILE" }}",
+                                fileName = name,
+                                formatBadge = ext.uppercase().ifBlank { "FILE" },
+                                source = LibraryItem.Source.ContentUri(
+                                    uri = docUri,
+                                    treeUri = treeUri,
+                                    parentDocumentId = parentDocId,
+                                ),
+                            )
+                        )
                     }
                 }
             }
-
-            if (batch.isNotEmpty()) {
-                batch.sortBy { it.title.lowercase() }
-                out.addAll(batch)
-                if (out.size - lastEmitCount >= 40) {
-                    lastEmitCount = out.size
-                    onBatchUpdate?.invoke(out.toList())
-                }
-            }
         }
 
-        if (out.size != lastEmitCount) {
-            onBatchUpdate?.invoke(out.toList())
-        }
+        folders.sortBy { it.name.lowercase() }
+        tracks.sortBy { it.item.title.lowercase() }
+        return folders + tracks
     }
 
-    fun addPersistedFolder(context: Context, treeUri: Uri) {
+    fun addPersistedFolder(context: Context, treeUri: Uri): BrowserLocation? {
         runCatching {
             context.contentResolver.takePersistableUriPermission(
                 treeUri,
@@ -250,6 +288,17 @@ object MusicLibrary {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val updated = prefs.getStringSet(KEY_FOLDERS, emptySet()).orEmpty().toMutableSet()
         updated.add(treeUri.toString())
+        prefs.edit().putStringSet(KEY_FOLDERS, updated).apply()
+
+        val rootDocId = runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrNull() ?: return null
+        val label = rootDocId.substringAfterLast('/').substringAfterLast(':').ifBlank { "Music Folder" }
+        return BrowserLocation(label = label, treeUri = treeUri, documentId = rootDocId)
+    }
+
+    fun removePersistedFolder(context: Context, treeUri: Uri) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val updated = prefs.getStringSet(KEY_FOLDERS, emptySet()).orEmpty().toMutableSet()
+        updated.remove(treeUri.toString())
         prefs.edit().putStringSet(KEY_FOLDERS, updated).apply()
     }
 
@@ -270,7 +319,7 @@ object MusicLibrary {
         return LibraryItem(
             id = "uri:$uri",
             title = name.substringBeforeLast('.'),
-            subtitle = "Local File • ${ext.uppercase()}",
+            subtitle = "Opened File • ${ext.uppercase()}",
             fileName = name,
             formatBadge = ext.uppercase(),
             source = LibraryItem.Source.ContentUri(uri),
