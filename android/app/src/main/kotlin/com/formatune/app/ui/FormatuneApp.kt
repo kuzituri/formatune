@@ -68,6 +68,7 @@ import com.formatune.app.audio.EngineSnapshot
 import com.formatune.app.ui.controls.ControlsScreen
 import com.formatune.app.ui.library.LibraryScreen
 import com.formatune.app.ui.player.PlayerScreen
+import com.formatune.app.ui.player.computeSeekTimeline
 
 enum class FormatuneTab(val labelRes: Int) {
     PLAYER(R.string.tab_player),
@@ -524,11 +525,8 @@ private fun MiniPlayerBar(
     onTogglePlay: () -> Unit,
     onNext: () -> Unit,
 ) {
-    val progress = if (snapshot.effectiveDurationMs > 0) {
-        (snapshot.positionMs.toFloat() / snapshot.effectiveDurationMs.toFloat()).coerceIn(0f, 1f)
-    } else {
-        0f
-    }
+    val (posMs, durMs) = computeSeekTimeline(snapshot)
+    val progress = (posMs.toFloat() / durMs.toFloat()).coerceIn(0f, 1f)
 
     Surface(
         tonalElevation = 4.dp,

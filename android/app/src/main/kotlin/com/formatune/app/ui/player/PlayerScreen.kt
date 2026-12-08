@@ -107,19 +107,19 @@ fun PlayerScreen(
     var isDraggingSeek by remember { mutableStateOf(false) }
     var dragSeekFraction by remember { mutableFloatStateOf(0f) }
 
-    val durationMs = snapshot.effectiveDurationMs.coerceAtLeast(1_000L)
+    val isInfinite = snapshot.config.loopMode == LoopMode.INFINITE
+    val (loopedPosMs, durationMs) = computeSeekTimeline(snapshot)
     val currentFraction = if (isDraggingSeek) {
         dragSeekFraction
     } else {
-        (snapshot.positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+        (loopedPosMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
     }
     val displayPosMs = if (isDraggingSeek) {
         (dragSeekFraction * durationMs).toLong()
     } else {
-        snapshot.positionMs
+        loopedPosMs
     }
 
-    val isInfinite = snapshot.config.loopMode == LoopMode.INFINITE
     val activeVoices = snapshot.voices.count { it.active }
     val totalVoices = snapshot.voices.size
 
@@ -696,6 +696,39 @@ private fun SpectrumCanvas(
             )
         }
     }
+}
+
+/**
+ * Returns (positionMs, durationMs) for the seek bar & mini-player progress bar.
+ * In Infinite Loop mode, wraps position smoothly around the loop section
+ * (intro + loopLength when loop metadata exists, otherwise 0..duration).
+ */
+fun computeSeekTimeline(snapshot: EngineSnapshot): Pair<Long, Long> {
+    val isInfinite = snapshot.config.loopMode == LoopMode.INFINITE
+    val introMs = snapshot.metadata.introLengthMs ?: 0L
+    val loopLenMs = snapshot.metadata.loopLengthMs?.takeIf { it > 0L }
+
+    val durationMs = if (isInfinite && loopLenMs != null) {
+        (introMs + loopLenMs).coerceAtLeast(1_000L)
+    } else {
+        snapshot.effectiveDurationMs.coerceAtLeast(1_000L)
+    }
+
+    val posMs = if (isInfinite) {
+        if (loopLenMs != null) {
+            if (snapshot.positionMs < introMs) {
+                snapshot.positionMs
+            } else {
+                introMs + ((snapshot.positionMs - introMs) % loopLenMs)
+            }
+        } else {
+            snapshot.positionMs % durationMs
+        }
+    } else {
+        snapshot.positionMs.coerceIn(0L, durationMs)
+    }
+
+    return posMs to durationMs
 }
 
 fun formatTimeMs(ms: Long): String {
