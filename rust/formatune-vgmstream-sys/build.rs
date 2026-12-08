@@ -26,6 +26,7 @@ fn main() {
 
     println!("cargo:rerun-if-changed={}", src_dir.display());
     println!("cargo:rerun-if-changed=mpg123_drmp3_shim.c");
+    println!("cargo:rerun-if-changed=svs_fixed.c");
 
     let target = env::var("TARGET").unwrap_or_default();
     let is_msvc = target.contains("msvc");
@@ -97,8 +98,13 @@ fn main() {
     }
 
     for f in &c_files {
+        // Replace upstream svs.c with svs_fixed.c (restores SVS loop_start / loop_flag)
+        if f.file_name().and_then(|s| s.to_str()) == Some("svs.c") {
+            continue;
+        }
         build.file(f);
     }
+    build.file(manifest_dir.join("svs_fixed.c"));
 
     build.compile("vgmstream");
 }
