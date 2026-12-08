@@ -4,7 +4,7 @@ use std::ptr;
 use formatune_gsf_sys as sys;
 
 use crate::decoder::AudioDecoder;
-use crate::metadata::TrackMetadata;
+use crate::metadata::{DecoderSettings, TrackMetadata};
 use crate::psf_common::{resolve_psf_chain, PsfContainer};
 
 /// Game Boy Advance GSF / MINIGSF decoder (PSF version 0x22) powered by open-source `viogsf`.
@@ -264,6 +264,19 @@ impl AudioDecoder for GsfDecoder {
     }
 
     fn set_stereo_depth(&mut self, _depth: f64) {}
+
+    fn apply_decoder_settings(&mut self, settings: &DecoderSettings) {
+        if !self.handle.is_null() {
+            unsafe {
+                sys::gsf_set_options(
+                    self.handle,
+                    if settings.gsf_interpolation { 1 } else { 0 },
+                    if settings.gsf_declicking { 1 } else { 0 },
+                    settings.gsf_filtering.clamp(0.0, 1.0),
+                );
+            }
+        }
+    }
 
     fn seek_ms(&mut self, ms: u64) -> Result<(), String> {
         self.reset_emulator()?;

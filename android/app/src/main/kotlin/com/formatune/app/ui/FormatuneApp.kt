@@ -425,6 +425,58 @@ fun FormatuneApp() {
 
                 HorizontalDivider()
 
+                // 3b. Game Boy Advance GSF (viogsf)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = stringResource(R.string.settings_gsf_header),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    SettingsSwitchRow(
+                        title = stringResource(R.string.settings_gsf_interpolation),
+                        subtitle = stringResource(R.string.settings_gsf_interpolation_desc),
+                        checked = ds.gsfInterpolation,
+                        onCheckedChange = {
+                            AudioPlayerController.updateDecoderSettings(ds.copy(gsfInterpolation = it))
+                        },
+                    )
+                    SettingsSwitchRow(
+                        title = stringResource(R.string.settings_gsf_declicking),
+                        subtitle = stringResource(R.string.settings_gsf_declicking_desc),
+                        checked = ds.gsfDeclicking,
+                        onCheckedChange = {
+                            AudioPlayerController.updateDecoderSettings(ds.copy(gsfDeclicking = it))
+                        },
+                    )
+                    Column {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = stringResource(R.string.settings_gsf_filtering),
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            Text(
+                                text = "${(ds.gsfFiltering * 100f).toInt()}%",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        Slider(
+                            value = ds.gsfFiltering.coerceIn(0f, 1f),
+                            onValueChange = {
+                                AudioPlayerController.updateDecoderSettings(
+                                    ds.copy(gsfFiltering = it.coerceIn(0f, 1f))
+                                )
+                            },
+                            valueRange = 0f..1f,
+                        )
+                    }
+                }
+
+                HorizontalDivider()
+
                 // 4. PlayStation PSF / PSF2
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(

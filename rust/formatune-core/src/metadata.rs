@@ -86,6 +86,15 @@ pub struct DecoderSettings {
     /// vgmstream: force looping even when stream has no loop points.
     #[serde(default)]
     pub vgmstream_force_loop: bool,
+    /// viogsf (GBA): DirectSound FIFO interpolation filter.
+    #[serde(default = "default_true")]
+    pub gsf_interpolation: bool,
+    /// viogsf (GBA): GB APU declicking (pop-noise reduction).
+    #[serde(default = "default_true")]
+    pub gsf_declicking: bool,
+    /// viogsf (GBA): low-pass filter strength (0.0 ..= 1.0, default 0.5).
+    #[serde(default = "default_gsf_filtering")]
+    pub gsf_filtering: f32,
 }
 
 fn default_true() -> bool {
@@ -96,6 +105,9 @@ fn default_xmp_interp() -> u32 {
 }
 fn default_xmp_mix() -> u32 {
     70
+}
+fn default_gsf_filtering() -> f32 {
+    0.5
 }
 
 impl Default for DecoderSettings {
@@ -108,6 +120,9 @@ impl Default for DecoderSettings {
             xmp_stereo_mix: 70,
             vgmstream_ignore_loop: false,
             vgmstream_force_loop: false,
+            gsf_interpolation: true,
+            gsf_declicking: true,
+            gsf_filtering: 0.5,
         }
     }
 }

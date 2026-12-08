@@ -100,6 +100,12 @@
     <string name="settings_xmp_dsp">Amiga / DSP Low-Pass Filter</string>
     <string name="settings_xmp_dsp_desc">Classic warm hardware filter on tracker samples</string>
     <string name="settings_xmp_stereo">Tracker Stereo Separation</string>
+    <string name="settings_gsf_header">Game Boy Advance GSF (viogsf)</string>
+    <string name="settings_gsf_interpolation">DirectSound Interpolation</string>
+    <string name="settings_gsf_interpolation_desc">Smooths GBA FIFO A/B PCM resampling (turn off for sharper hardware sound)</string>
+    <string name="settings_gsf_declicking">Declicking (Pop Reduction)</string>
+    <string name="settings_gsf_declicking_desc">Reduces click/pop artifacts on GB APU channels</string>
+    <string name="settings_gsf_filtering">Low-Pass Filter Strength</string>
     <string name="settings_psf_header">PlayStation PSF / PSF2</string>
     <string name="settings_psf_prefer_hle">Prefer Built-in HLE BIOS (sexypsf)</string>
     <string name="settings_psf_prefer_hle_desc">Use built-in open-source HLE BIOS for PSF1 even when custom BIOS is loaded</string>

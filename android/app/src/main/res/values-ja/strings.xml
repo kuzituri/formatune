@@ -100,6 +100,12 @@
     <string name="settings_xmp_dsp">Amiga / DSP ローパスフィルタ</string>
     <string name="settings_xmp_dsp_desc">トラッカー音源にクラシックなハードウェアフィルタを適用します</string>
     <string name="settings_xmp_stereo">トラッカー ステレオ分離</string>
+    <string name="settings_gsf_header">Game Boy Advance GSF (viogsf)</string>
+    <string name="settings_gsf_interpolation">DirectSound 補間フィルタ</string>
+    <string name="settings_gsf_interpolation_desc">GBA FIFO A/B 音源を滑らかに補間します（オフで実機寄りの鋭い音質）</string>
+    <string name="settings_gsf_declicking">クリックノイズ低減</string>
+    <string name="settings_gsf_declicking_desc">GB APU チャンネル切替時のポップノイズを抑えます</string>
+    <string name="settings_gsf_filtering">ローパスフィルタ強度</string>
     <string name="settings_psf_header">PlayStation PSF / PSF2</string>
     <string name="settings_psf_prefer_hle">内蔵 HLE BIOS (sexypsf) を優先</string>
     <string name="settings_psf_prefer_hle_desc">カスタム BIOS 読込済みでも PSF1 は内蔵オープンソース HLE BIOS を使用します</string>

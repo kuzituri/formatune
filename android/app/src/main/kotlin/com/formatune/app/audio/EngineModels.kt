@@ -48,6 +48,9 @@ data class DecoderSettings(
     val xmpStereoMix: Int = 70,
     val vgmstreamIgnoreLoop: Boolean = false,
     val vgmstreamForceLoop: Boolean = false,
+    val gsfInterpolation: Boolean = true,
+    val gsfDeclicking: Boolean = true,
+    val gsfFiltering: Float = 0.5f,
 )
 
 @Serializable

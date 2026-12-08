@@ -79,6 +79,16 @@ void gsf_set_mute_mask(void *handle, uint32_t mute_mask) {
     soundSetEnable(&ctx->gba, enable);
 }
 
+void gsf_set_options(void *handle, int interpolation, int declicking, float filtering) {
+    if (!handle) return;
+    GsfContext *ctx = reinterpret_cast<GsfContext *>(handle);
+    ctx->gba.soundInterpolation = (interpolation != 0);
+    ctx->gba.soundDeclicking = (declicking != 0);
+    if (filtering < 0.0f) filtering = 0.0f;
+    if (filtering > 1.0f) filtering = 1.0f;
+    ctx->gba.soundFiltering = filtering;
+}
+
 int32_t gsf_render(void *handle, int16_t *out_buf, uint32_t sample_count) {
     if (!handle || !out_buf) return -1;
     GsfContext *ctx = reinterpret_cast<GsfContext *>(handle);
