@@ -1,0 +1,528 @@
+package com.formatune.app.ui.player
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.AllInclusive
+import androidx.compose.material.icons.rounded.ChevronLeft
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.FilledTonalIconToggleButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.formatune.app.audio.EngineSnapshot
+import com.formatune.app.audio.LoopMode
+import java.util.Locale
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun PlayerScreen(
+    snapshot: EngineSnapshot,
+    waveform: FloatArray,
+    onTogglePlay: () -> Unit,
+    onNext: () -> Unit,
+    onPrevious: () -> Unit,
+    onSeek: (Long) -> Unit,
+    onSelectSubtrack: (Int) -> Unit,
+    onToggleInfiniteLoop: () -> Unit,
+    onOpenControls: () -> Unit,
+) {
+    var showSubtracksSheet by remember { mutableStateOf(false) }
+    var isDraggingSeek by remember { mutableStateOf(false) }
+    var dragSeekFraction by remember { mutableFloatStateOf(0f) }
+
+    val durationMs = snapshot.effectiveDurationMs.coerceAtLeast(1_000L)
+    val currentFraction = if (isDraggingSeek) {
+        dragSeekFraction
+    } else {
+        (snapshot.positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+    }
+    val displayPosMs = if (isDraggingSeek) {
+        (dragSeekFraction * durationMs).toLong()
+    } else {
+        snapshot.positionMs
+    }
+
+    val isInfinite = snapshot.config.loopMode == LoopMode.INFINITE
+    val activeVoices = snapshot.voices.count { it.active }
+    val totalVoices = snapshot.voices.size
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
+    ) {
+        // Sound Chip & Real-Time Oscilloscope Card
+        ElevatedCard(
+            shape = RoundedCornerShape(28.dp),
+            colors = CardDefaults.elevatedCardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            ),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        shape = RoundedCornerShape(10.dp),
+                    ) {
+                        Text(
+                            text = snapshot.metadata.system.ifBlank { snapshot.metadata.format },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        )
+                    }
+
+                    if (snapshot.isFading) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.tertiaryContainer,
+                            shape = RoundedCornerShape(10.dp),
+                        ) {
+                            Text(
+                                text = "Fading…",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
+                        }
+                    } else if (isInfinite) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            shape = RoundedCornerShape(10.dp),
+                        ) {
+                            Text(
+                                text = "∞ Loop",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+                }
+
+                // Oscilloscope Waveform View
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(124.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainerLowest),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    OscilloscopeCanvas(
+                        samples = waveform,
+                        isPlaying = snapshot.isPlaying,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 8.dp, vertical = 12.dp),
+                    )
+                }
+
+                // Track & Game Info
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = snapshot.metadata.song,
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    val subline = listOfNotNull(
+                        snapshot.metadata.game.takeIf { it.isNotBlank() && it != snapshot.metadata.song },
+                        snapshot.metadata.author.takeIf { it.isNotBlank() },
+                    ).joinToString(" • ")
+                    if (subline.isNotBlank()) {
+                        Text(
+                            text = subline,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+
+                // Multi-track selector pill (for NSF / GBS / Demo archives)
+                if (snapshot.metadata.trackCount > 1) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 6.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            IconButton(
+                                onClick = {
+                                    val prev = (snapshot.metadata.trackIndex - 1)
+                                        .coerceAtLeast(0)
+                                    onSelectSubtrack(prev)
+                                },
+                                enabled = snapshot.metadata.trackIndex > 0,
+                            ) {
+                                Icon(Icons.Rounded.ChevronLeft, contentDescription = "Previous subtrack")
+                            }
+
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { showSubtracksSheet = true }
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Rounded.QueueMusic,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                    tint = MaterialTheme.colorScheme.primary,
+                                )
+                                Text(
+                                    text = "Subtrack ${snapshot.metadata.trackIndex + 1} / ${snapshot.metadata.trackCount}",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+
+                            IconButton(
+                                onClick = {
+                                    val next = (snapshot.metadata.trackIndex + 1)
+                                        .coerceAtMost(snapshot.metadata.trackCount - 1)
+                                    onSelectSubtrack(next)
+                                },
+                                enabled = snapshot.metadata.trackIndex + 1 < snapshot.metadata.trackCount,
+                            ) {
+                                Icon(Icons.Rounded.ChevronRight, contentDescription = "Next subtrack")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Seek Slider & Timestamps
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Slider(
+                value = currentFraction,
+                onValueChange = { value ->
+                    isDraggingSeek = true
+                    dragSeekFraction = value
+                },
+                onValueChangeFinished = {
+                    isDraggingSeek = false
+                    onSeek((dragSeekFraction * durationMs).toLong())
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = formatTimeMs(displayPosMs),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = if (isInfinite) {
+                        "∞  (Loop ${formatTimeMs(durationMs)})"
+                    } else {
+                        formatTimeMs(durationMs)
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+
+        // Transport Controls
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            FilledTonalIconToggleButton(
+                checked = isInfinite,
+                onCheckedChange = { onToggleInfiniteLoop() },
+                modifier = Modifier.size(48.dp),
+            ) {
+                Icon(
+                    imageVector = if (isInfinite) Icons.Rounded.AllInclusive else Icons.Rounded.Repeat,
+                    contentDescription = "Toggle Infinite Loop",
+                )
+            }
+
+            FilledTonalIconButton(
+                onClick = onPrevious,
+                modifier = Modifier.size(54.dp),
+            ) {
+                Icon(
+                    Icons.Rounded.SkipPrevious,
+                    contentDescription = "Previous",
+                    modifier = Modifier.size(28.dp),
+                )
+            }
+
+            FilledIconButton(
+                onClick = onTogglePlay,
+                modifier = Modifier.size(72.dp),
+                shape = CircleShape,
+                colors = IconButtonDefaults.filledIconButtonColors(
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                ),
+            ) {
+                Icon(
+                    imageVector = if (snapshot.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                    contentDescription = if (snapshot.isPlaying) "Pause" else "Play",
+                    modifier = Modifier.size(36.dp),
+                )
+            }
+
+            FilledTonalIconButton(
+                onClick = onNext,
+                modifier = Modifier.size(54.dp),
+            ) {
+                Icon(
+                    Icons.Rounded.SkipNext,
+                    contentDescription = "Next",
+                    modifier = Modifier.size(28.dp),
+                )
+            }
+
+            FilledTonalIconButton(
+                onClick = onOpenControls,
+                modifier = Modifier.size(48.dp),
+            ) {
+                Icon(
+                    Icons.Rounded.Tune,
+                    contentDescription = "Open Mixer & DSP",
+                )
+            }
+        }
+
+        // Live DSP Status Chips (quick jump to Mixer & DSP)
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            AssistChip(
+                onClick = onOpenControls,
+                label = { Text("$activeVoices / $totalVoices ch") },
+                leadingIcon = {
+                    Icon(Icons.Rounded.GraphicEq, contentDescription = null, modifier = Modifier.size(18.dp))
+                },
+            )
+            AssistChip(
+                onClick = onOpenControls,
+                label = {
+                    Text(
+                        String.format(
+                            Locale.US,
+                            "%.2fx • %+.1f st",
+                            snapshot.config.tempo,
+                            snapshot.config.pitchSemitones,
+                        ),
+                    )
+                },
+                leadingIcon = {
+                    Icon(Icons.Rounded.Speed, contentDescription = null, modifier = Modifier.size(18.dp))
+                },
+            )
+            AssistChip(
+                onClick = onOpenControls,
+                label = {
+                    Text(
+                        if (isInfinite) {
+                            "Infinite Loop"
+                        } else {
+                            "${snapshot.config.loopCount}x • ${snapshot.config.fadeSecs}s fade"
+                        },
+                    )
+                },
+                leadingIcon = {
+                    Icon(Icons.Rounded.AllInclusive, contentDescription = null, modifier = Modifier.size(18.dp))
+                },
+            )
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+    }
+
+    if (showSubtracksSheet) {
+        ModalBottomSheet(onDismissRequest = { showSubtracksSheet = false }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+            ) {
+                Text(
+                    text = "Subtracks (${snapshot.subtracks.size})",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+                )
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(320.dp),
+                ) {
+                    items(snapshot.subtracks) { sub ->
+                        val isCurrent = sub.index == snapshot.metadata.trackIndex
+                        ListItem(
+                            headlineContent = {
+                                Text(
+                                    text = "${sub.index + 1}. ${sub.title}",
+                                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
+                                    color = if (isCurrent) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    },
+                                )
+                            },
+                            trailingContent = {
+                                Text(
+                                    text = formatTimeMs(sub.durationMs),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            },
+                            modifier = Modifier.clickable {
+                                onSelectSubtrack(sub.index)
+                                showSubtracksSheet = false
+                            },
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(16.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun OscilloscopeCanvas(
+    samples: FloatArray,
+    isPlaying: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val lineColor = MaterialTheme.colorScheme.primary
+    val guideColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+
+    Canvas(modifier = modifier) {
+        val midY = size.height / 2f
+        drawLine(
+            color = guideColor,
+            start = Offset(0f, midY),
+            end = Offset(size.width, midY),
+            strokeWidth = 1.5f,
+        )
+
+        if (samples.size < 2) return@Canvas
+        val path = Path()
+        val stepX = size.width / (samples.size - 1).toFloat()
+        val amp = if (isPlaying) size.height * 0.44f else size.height * 0.08f
+
+        for (i in samples.indices) {
+            val x = i * stepX
+            val sample = if (isPlaying) samples[i].coerceIn(-1f, 1f) else 0f
+            val y = midY - sample * amp
+            if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+        }
+
+        drawPath(
+            path = path,
+            color = lineColor,
+            style = Stroke(
+                width = 4.5f,
+                cap = StrokeCap.Round,
+                join = StrokeJoin.Round,
+            ),
+        )
+    }
+}
+
+fun formatTimeMs(ms: Long): String {
+    val totalSecs = (ms / 1000L).coerceAtLeast(0L)
+    val mins = totalSecs / 60L
+    val secs = totalSecs % 60L
+    return String.format(Locale.US, "%d:%02d", mins, secs)
+}

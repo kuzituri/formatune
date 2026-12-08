@@ -1,0 +1,404 @@
+package com.formatune.app.audio
+
+import android.content.Context
+import android.content.Intent
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
+import android.os.Process
+import androidx.core.content.ContextCompat
+import com.formatune.app.data.LibraryItem
+import com.formatune.app.data.MusicLibrary
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
+
+object AudioPlayerController {
+    private const val SAMPLE_RATE = 44_100
+    private const val CHUNK_FRAMES = 1024 // ~23ms stereo buffer per render
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val initialized = AtomicBoolean(false)
+    private val running = AtomicBoolean(false)
+
+    private lateinit var appContext: Context
+    private lateinit var engine: NativeEngine
+    private var audioTrack: AudioTrack? = null
+    private var audioThread: Thread? = null
+
+    private val _snapshot = MutableStateFlow(EngineSnapshot())
+    val snapshot: StateFlow<EngineSnapshot> = _snapshot.asStateFlow()
+
+    private val _waveform = MutableStateFlow(FloatArray(64))
+    val waveform: StateFlow<FloatArray> = _waveform.asStateFlow()
+
+    private val _library = MutableStateFlow<List<LibraryItem>>(emptyList())
+    val library: StateFlow<List<LibraryItem>> = _library.asStateFlow()
+
+    private val _activeLibraryId = MutableStateFlow<String?>(null)
+    val activeLibraryId: StateFlow<String?> = _activeLibraryId.asStateFlow()
+
+    private val _statusMessage = MutableStateFlow<String?>(null)
+    val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
+
+    fun ensureInitialized(context: Context) {
+        if (!initialized.compareAndSet(false, true)) return
+        appContext = context.applicationContext
+        engine = NativeEngine(SAMPLE_RATE)
+
+        // Load persisted PSF BIOS (hebios.bin) from internal storage if present
+        loadPersistedPsfBios()
+
+        refreshLibrary()
+        startAudioThread()
+        startUiTicker()
+
+        // Load the built-in showcase demo paused initially so Now Playing is immediately rich & ready
+        loadLibraryItem(MusicLibrary.BUILTIN_DEMO_ITEM, autoPlay = false)
+    }
+
+    fun refreshLibrary() {
+        _library.value = MusicLibrary.loadAllItems(appContext)
+    }
+
+    fun addFolderUri(uri: android.net.Uri) {
+        MusicLibrary.addPersistedFolder(appContext, uri)
+        refreshLibrary()
+        _statusMessage.value = "Folder added to library"
+    }
+
+    fun openSingleFileUri(uri: android.net.Uri) {
+        val item = MusicLibrary.registerSingleFile(appContext, uri)
+        refreshLibrary()
+        if (item != null) {
+            loadLibraryItem(item, autoPlay = true)
+        } else {
+            _statusMessage.value = "Could not open selected file"
+        }
+    }
+
+    fun importPsfBios(uri: android.net.Uri) {
+        scope.launch(Dispatchers.IO) {
+            val result = runCatching {
+                val bytes = appContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    ?: throw IllegalStateException("Cannot read BIOS file")
+                val ok = engine.setPsfBios(bytes)
+                if (!ok) throw IllegalStateException("Invalid PSF BIOS file")
+                val dest = java.io.File(appContext.filesDir, "hebios.bin")
+                dest.writeBytes(bytes)
+            }
+            result.fold(
+                onSuccess = {
+                    _snapshot.value = engine.getSnapshot()
+                    _statusMessage.value = "PSF BIOS loaded (hebios.bin)"
+                },
+                onFailure = { err ->
+                    _statusMessage.value = err.message ?: "Failed to load PSF BIOS"
+                },
+            )
+        }
+    }
+
+    private fun loadPersistedPsfBios() {
+        val file = java.io.File(appContext.filesDir, "hebios.bin")
+        if (file.exists() && file.length() >= 1024) {
+            runCatching { engine.setPsfBios(file.readBytes()) }
+        }
+    }
+
+    fun setEchoEnabled(enabled: Boolean) {
+        engine.setEchoEnabled(enabled)
+        _snapshot.value = engine.getSnapshot()
+    }
+
+    fun loadLibraryItem(item: LibraryItem, autoPlay: Boolean = true) {
+        scope.launch(Dispatchers.IO) {
+            val result = when (item.source) {
+                is LibraryItem.Source.BuiltinDemo -> engine.loadDemo()
+                is LibraryItem.Source.AssetSample -> {
+                    runCatching {
+                        appContext.assets.open(item.source.assetPath).use { it.readBytes() }
+                    }.fold(
+                        onSuccess = { bytes -> engine.loadBytes(bytes, item.fileName) },
+                        onFailure = { err -> Result.failure(err) },
+                    )
+                }
+                is LibraryItem.Source.ContentUri -> {
+                    runCatching {
+                        val bytes = appContext.contentResolver.openInputStream(item.source.uri)?.use { it.readBytes() }
+                            ?: throw IllegalStateException("Cannot read file stream")
+                        val ext = item.fileName.substringAfterLast('.', "").lowercase()
+                        if (ext == "minipsf" || ext == "minipsf2" || ext == "psf" || ext == "psf2") {
+                            val libs = MusicLibrary.loadSiblingPsfLibs(appContext, item.source.parentFolderUri)
+                            engine.loadBytesWithLibs(bytes, item.fileName, libs).getOrThrow()
+                        } else {
+                            engine.loadBytes(bytes, item.fileName).getOrThrow()
+                        }
+                    }
+                }
+            }
+
+            result.fold(
+                onSuccess = {
+                    _activeLibraryId.value = item.id
+                    engine.setPlaying(autoPlay)
+                    val snap = engine.getSnapshot()
+                    _snapshot.value = snap
+                    _statusMessage.value = null
+                    updateForegroundService(snap)
+                },
+                onFailure = { err ->
+                    _statusMessage.value = err.message ?: "Failed to decode file"
+                },
+            )
+        }
+    }
+
+    fun togglePlayPause() {
+        val current = engine.getSnapshot()
+        if (!current.loaded) {
+            loadLibraryItem(MusicLibrary.BUILTIN_DEMO_ITEM, autoPlay = true)
+            return
+        }
+        val next = !current.isPlaying
+        engine.setPlaying(next)
+        val snap = engine.getSnapshot()
+        _snapshot.value = snap
+        updateForegroundService(snap)
+    }
+
+    fun selectSubtrack(index: Int) {
+        engine.selectTrack(index).onSuccess { snap ->
+            _snapshot.value = snap
+            updateForegroundService(snap)
+        }
+    }
+
+    fun nextTrack() {
+        val snap = engine.getSnapshot()
+        if (snap.loaded && snap.metadata.trackIndex + 1 < snap.metadata.trackCount) {
+            selectSubtrack(snap.metadata.trackIndex + 1)
+            return
+        }
+        val items = _library.value
+        if (items.isNotEmpty()) {
+            val curIdx = items.indexOfFirst { it.id == _activeLibraryId.value }
+            val nextIdx = if (curIdx >= 0) (curIdx + 1) % items.size else 0
+            loadLibraryItem(items[nextIdx], autoPlay = true)
+        }
+    }
+
+    fun previousTrack() {
+        val snap = engine.getSnapshot()
+        if (snap.loaded && snap.positionMs > 3_000) {
+            seekMs(0)
+            return
+        }
+        if (snap.loaded && snap.metadata.trackIndex > 0) {
+            selectSubtrack(snap.metadata.trackIndex - 1)
+            return
+        }
+        val items = _library.value
+        if (items.isNotEmpty()) {
+            val curIdx = items.indexOfFirst { it.id == _activeLibraryId.value }
+            val prevIdx = if (curIdx > 0) curIdx - 1 else items.lastIndex
+            loadLibraryItem(items[prevIdx], autoPlay = true)
+        }
+    }
+
+    fun seekMs(ms: Long) {
+        engine.seekMs(ms.coerceAtLeast(0L))
+        _snapshot.value = engine.getSnapshot()
+    }
+
+    fun toggleVoiceMute(index: Int) {
+        engine.toggleVoiceMute(index)
+        _snapshot.value = engine.getSnapshot()
+    }
+
+    fun toggleVoiceSolo(index: Int) {
+        engine.toggleVoiceSolo(index)
+        _snapshot.value = engine.getSnapshot()
+    }
+
+    fun resetMixer() {
+        engine.resetMixer()
+        _snapshot.value = engine.getSnapshot()
+    }
+
+    fun setTempo(tempo: Double) {
+        engine.setTempo(tempo)
+        _snapshot.value = engine.getSnapshot()
+    }
+
+    fun setPitchSemitones(semitones: Double) {
+        engine.setPitchSemitones(semitones)
+        _snapshot.value = engine.getSnapshot()
+    }
+
+    fun setLinkTempoPitch(linked: Boolean) {
+        engine.setLinkTempoPitch(linked)
+        _snapshot.value = engine.getSnapshot()
+    }
+
+    fun resetTempoPitch() {
+        engine.resetTempoPitch()
+        _snapshot.value = engine.getSnapshot()
+    }
+
+    fun setLoopMode(infinite: Boolean) {
+        engine.setLoopMode(infinite)
+        _snapshot.value = engine.getSnapshot()
+    }
+
+    fun setLoopCount(count: Int) {
+        engine.setLoopCount(count)
+        _snapshot.value = engine.getSnapshot()
+    }
+
+    fun setDefaultLengthSecs(secs: Int) {
+        engine.setDefaultLengthSecs(secs)
+        _snapshot.value = engine.getSnapshot()
+    }
+
+    fun setFadeSecs(secs: Int) {
+        engine.setFadeSecs(secs)
+        _snapshot.value = engine.getSnapshot()
+    }
+
+    fun setStereoDepth(depth: Double) {
+        engine.setStereoDepth(depth)
+        _snapshot.value = engine.getSnapshot()
+    }
+
+    fun clearStatusMessage() {
+        _statusMessage.value = null
+    }
+
+    private fun startAudioThread() {
+        if (!running.compareAndSet(false, true)) return
+
+        val minBuf = AudioTrack.getMinBufferSize(
+            SAMPLE_RATE,
+            AudioFormat.CHANNEL_OUT_STEREO,
+            AudioFormat.ENCODING_PCM_16BIT,
+        ).coerceAtLeast(CHUNK_FRAMES * 4)
+
+        val track = AudioTrack.Builder()
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                    .build(),
+            )
+            .setAudioFormat(
+                AudioFormat.Builder()
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setSampleRate(SAMPLE_RATE)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
+                    .build(),
+            )
+            .setBufferSizeInBytes(minBuf * 2)
+            .setTransferMode(AudioTrack.MODE_STREAM)
+            .build()
+
+        audioTrack = track
+        track.play()
+
+        audioThread = Thread({
+            Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
+            val pcm = ShortArray(CHUNK_FRAMES * 2)
+
+            while (running.get()) {
+                val status = engine.renderPcm(pcm)
+                when (status) {
+                    NativeEngine.STATUS_PLAYING -> {
+                        track.write(pcm, 0, pcm.size, AudioTrack.WRITE_BLOCKING)
+                    }
+                    NativeEngine.STATUS_TRACK_ENDED -> {
+                        track.write(pcm, 0, pcm.size, AudioTrack.WRITE_BLOCKING)
+                        onTrackEnded()
+                    }
+                    else -> {
+                        try {
+                            Thread.sleep(25)
+                        } catch (_: InterruptedException) {
+                            break
+                        }
+                    }
+                }
+            }
+        }, "FormatuneAudioThread").apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    private fun onTrackEnded() {
+        val snap = engine.getSnapshot()
+        if (snap.metadata.trackIndex + 1 < snap.metadata.trackCount) {
+            engine.selectTrack(snap.metadata.trackIndex + 1)
+            val updated = engine.getSnapshot()
+            _snapshot.value = updated
+            updateForegroundService(updated)
+        } else {
+            val items = _library.value
+            if (items.size > 1) {
+                val curIdx = items.indexOfFirst { it.id == _activeLibraryId.value }
+                val nextIdx = if (curIdx >= 0) (curIdx + 1) % items.size else 0
+                loadLibraryItem(items[nextIdx], autoPlay = true)
+            } else {
+                engine.selectTrack(0)
+                val updated = engine.getSnapshot()
+                _snapshot.value = updated
+            }
+        }
+    }
+
+    private fun startUiTicker() {
+        scope.launch {
+            val waveBuf = FloatArray(64)
+            while (true) {
+                delay(65)
+                val snap = engine.getSnapshot()
+                _snapshot.value = snap
+                if (snap.isPlaying) {
+                    engine.getWaveform(waveBuf)
+                    _waveform.value = waveBuf.copyOf()
+                }
+            }
+        }
+    }
+
+    private fun updateForegroundService(snap: EngineSnapshot) {
+        if (!::appContext.isInitialized) return
+        val intent = Intent(appContext, FormatunePlaybackService::class.java).apply {
+            action = if (snap.isPlaying) {
+                FormatunePlaybackService.ACTION_START_OR_UPDATE
+            } else {
+                FormatunePlaybackService.ACTION_STOP
+            }
+            putExtra(FormatunePlaybackService.EXTRA_TITLE, snap.metadata.song)
+            putExtra(
+                FormatunePlaybackService.EXTRA_SUBTITLE,
+                listOfNotNull(
+                    snap.metadata.format.takeIf { it.isNotBlank() },
+                    snap.metadata.game.takeIf { it.isNotBlank() },
+                ).joinToString(" • "),
+            )
+        }
+        runCatching {
+            if (snap.isPlaying) {
+                ContextCompat.startForegroundService(appContext, intent)
+            } else {
+                appContext.startService(intent)
+            }
+        }
+    }
+}

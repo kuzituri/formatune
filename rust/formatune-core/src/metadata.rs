@@ -1,0 +1,127 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackMetadata {
+    pub track_index: usize,
+    pub track_count: usize,
+    pub format: String,
+    pub system: String,
+    pub game: String,
+    pub song: String,
+    pub author: String,
+    pub copyright: String,
+    pub comment: String,
+    /// Explicit total length in milliseconds, if known.
+    pub length_ms: Option<u64>,
+    /// Intro section length in milliseconds, if known.
+    pub intro_length_ms: Option<u64>,
+    /// Looping section length in milliseconds, if known.
+    pub loop_length_ms: Option<u64>,
+    /// Recommended play length in milliseconds.
+    pub play_length_ms: u64,
+    /// Suggested fade length in milliseconds, if known.
+    pub fade_length_ms: Option<u64>,
+}
+
+impl Default for TrackMetadata {
+    fn default() -> Self {
+        Self {
+            track_index: 0,
+            track_count: 1,
+            format: "UNKNOWN".to_string(),
+            system: String::new(),
+            game: String::new(),
+            song: "Untitled".to_string(),
+            author: String::new(),
+            copyright: String::new(),
+            comment: String::new(),
+            length_ms: None,
+            intro_length_ms: None,
+            loop_length_ms: None,
+            play_length_ms: 150_000,
+            fade_length_ms: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceInfo {
+    pub index: usize,
+    pub name: String,
+    pub muted: bool,
+    pub solo: bool,
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LoopMode {
+    Finite,
+    Infinite,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaybackConfig {
+    /// Tempo multiplier (0.25 ..= 2.0), independent of pitch unless linked.
+    pub tempo: f64,
+    /// Pitch shift in semitones (-12.0 ..= 12.0).
+    pub pitch_semitones: f64,
+    /// When true, changing pitch or tempo acts like tape speed (UI hint & engine sync).
+    pub link_tempo_pitch: bool,
+    /// Loop behavior: finite (with fade) or infinite loop.
+    pub loop_mode: LoopMode,
+    /// Number of loops when loop_length is available (1 ..= 10).
+    pub loop_count: u32,
+    /// Fallback track duration in seconds when file has no length metadata (10 ..= 600).
+    pub default_length_secs: u32,
+    /// Fade-out duration in seconds (0 ..= 30).
+    pub fade_secs: u32,
+    /// Stereo separation depth (0.0 ..= 1.0, supported by GME classic emus).
+    pub stereo_depth: f64,
+    /// Hardware echo / reverb toggle (SNES SPC echo, PS1/PS2 SPU reverb).
+    pub echo_enabled: bool,
+}
+
+impl Default for PlaybackConfig {
+    fn default() -> Self {
+        Self {
+            tempo: 1.0,
+            pitch_semitones: 0.0,
+            link_tempo_pitch: false,
+            loop_mode: LoopMode::Finite,
+            loop_count: 2,
+            default_length_secs: 150,
+            fade_secs: 8,
+            stereo_depth: 0.2,
+            echo_enabled: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubtrackSummary {
+    pub index: usize,
+    pub title: String,
+    pub duration_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EngineSnapshot {
+    pub loaded: bool,
+    pub is_playing: bool,
+    pub file_name: String,
+    pub position_ms: u64,
+    pub effective_duration_ms: u64,
+    pub fade_start_ms: Option<u64>,
+    pub is_fading: bool,
+    pub metadata: TrackMetadata,
+    pub voices: Vec<VoiceInfo>,
+    pub config: PlaybackConfig,
+    pub subtracks: Vec<SubtrackSummary>,
+    pub psf_bios_loaded: bool,
+}

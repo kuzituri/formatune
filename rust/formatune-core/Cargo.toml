@@ -1,0 +1,11 @@
+[package]
+name = "formatune-core"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+formatune-gme-sys = { path = "../formatune-gme-sys" }
+formatune-vgmstream-sys = { path = "../formatune-vgmstream-sys" }
+formatune-he-sys = { path = "../formatune-he-sys" }
+flate2 = "1.0"
+serde = { version = "1.0", features = ["derive"] }

@@ -1,0 +1,13 @@
+[package]
+name = "formatune-android"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "formatune"
+crate-type = ["cdylib"]
+
+[dependencies]
+formatune-core = { path = "../formatune-core" }
+jni = "0.21"
+serde_json = "1.0"

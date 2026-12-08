@@ -1,0 +1,408 @@
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+use formatune_core::{set_psf_bios, FormatuneEngine, LoopMode, RenderStatus};
+use jni::objects::{JByteArray, JClass, JFloatArray, JObjectArray, JShortArray, JString};
+use jni::sys::{jboolean, jdouble, jint, jlong, jstring, JNI_FALSE, JNI_TRUE};
+use jni::JNIEnv;
+
+struct EngineHandle {
+    engine: Mutex<FormatuneEngine>,
+}
+
+fn with_engine<R>(handle: jlong, f: impl FnOnce(&mut FormatuneEngine) -> R) -> Option<R> {
+    if handle == 0 {
+        return None;
+    }
+    let ptr = handle as *const EngineHandle;
+    let wrapper = unsafe { &*ptr };
+    let mut guard = wrapper.engine.lock().ok()?;
+    Some(f(&mut guard))
+}
+
+fn to_jstring(env: &JNIEnv, s: &str) -> jstring {
+    env.new_string(s)
+        .map(|js| js.into_raw())
+        .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_formatune_app_audio_NativeEngine_nativeCreate(
+    _env: JNIEnv,
+    _class: JClass,
+    sample_rate: jint,
+) -> jlong {
+    let sr = sample_rate.clamp(22_050, 96_000) as u32;
+    let handle = Box::new(EngineHandle {
+        engine: Mutex::new(FormatuneEngine::new(sr)),
+    });
+    Box::into_raw(handle) as jlong
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_formatune_app_audio_NativeEngine_nativeDestroy(
+    _env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+) {
+    if handle != 0 {
+        unsafe {
+            let _ = Box::from_raw(handle as *mut EngineHandle);
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_formatune_app_audio_NativeEngine_nativeLoadDemo(
+    env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+) -> jstring {
+    let res = with_engine(handle, |eng| eng.load_demo());
+    match res {
+        Some(Ok(snap)) => to_jstring(&env, &serde_json::to_string(&snap).unwrap_or_default()),
+        Some(Err(e)) => to_jstring(&env, &format!("{{\"error\":\"{}\"}}", escape_json(&e))),
+        None => to_jstring(&env, "{\"error\":\"Invalid engine handle\"}"),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_formatune_app_audio_NativeEngine_nativeLoadBytes(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    data: JByteArray,
+    file_name: JString,
+) -> jstring {
+    let bytes = match env.convert_byte_array(&data) {
+        Ok(b) => b,
+        Err(e) => {
+            return to_jstring(
+                &env,
+                &format!("{{\"error\":\"Byte array read failed: {}\"}}", escape_json(&e.to_string())),
+            )
+        }
+    };
+    let name: String = env
+        .get_string(&file_name)
+        .map(|s| s.into())
+        .unwrap_or_else(|_| "unknown".to_string());
+
+    let res = with_engine(handle, |eng| eng.load_bytes(&bytes, &name));
+    match res {
+        Some(Ok(snap)) => to_jstring(&env, &serde_json::to_string(&snap).unwrap_or_default()),
+        Some(Err(e)) => to_jstring(&env, &format!("{{\"error\":\"{}\"}}", escape_json(&e))),
+        None => to_jstring(&env, "{\"error\":\"Invalid engine handle\"}"),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_formatune_app_audio_NativeEngine_nativeSelectTrack(
+    env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    track_index: jint,
+) -> jstring {
+    let idx = track_index.max(0) as usize;
+    let res = with_engine(handle, |eng| eng.select_track(idx));
+    match res {
+        Some(Ok(snap)) => to_jstring(&env, &serde_json::to_string(&snap).unwrap_or_default()),
+        Some(Err(e)) => to_jstring(&env, &format!("{{\"error\":\"{}\"}}", escape_json(&e))),
+        None => to_jstring(&env, "{\"error\":\"Invalid engine handle\"}"),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_formatune_app_audio_NativeEngine_nativeSetPlaying(
+    _env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    playing: jboolean,
+) {
+    let _ = with_engine(handle, |eng| eng.set_playing(playing != JNI_FALSE));
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_formatune_app_audio_NativeEngine_nativeSeekMs(
+    _env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    ms: jlong,
+) -> jboolean {
+    let res = with_engine(handle, |eng| eng.seek_ms(ms.max(0) as u64).is_ok());
+    if res == Some(true) {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_formatune_app_audio_NativeEngine_nativeToggleVoiceMute(
+    _env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    voice_index: jint,
+) {
+    if voice_index >= 0 {
+        let _ = with_engine(handle, |eng| eng.toggle_voice_mute(voice_index as usize));
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_formatune_app_audio_NativeEngine_nativeToggleVoiceSolo(
+    _env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    voice_index: jint,
+) {
+    if voice_index >= 0 {
+        let _ = with_engine(handle, |eng| eng.toggle_voice_solo(voice_index as usize));
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_formatune_app_audio_NativeEngine_nativeResetMixer(
+    _env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+) {
+    let _ = with_engine(handle, |eng| eng.reset_mixer());
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_formatune_app_audio_NativeEngine_nativeSetTempo(
+    _env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    tempo: jdouble,
+) {
+    let _ = with_engine(handle, |eng| eng.set_tempo(tempo));
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_formatune_app_audio_NativeEngine_nativeSetPitchSemitones(
+    _env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    semitones: jdouble,
+) {
+    let _ = with_engine(handle, |eng| eng.set_pitch_semitones(semitones));
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_formatune_app_audio_NativeEngine_nativeSetLinkTempoPitch(
+    _env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    linked: jboolean,
+) {
+    let _ = with_engine(handle, |eng| eng.set_link_tempo_pitch(linked != JNI_FALSE));
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_formatune_app_audio_NativeEngine_nativeResetTempoPitch(
+    _env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+) {
+    let _ = with_engine(handle, |eng| eng.reset_tempo_pitch());
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_formatune_app_audio_NativeEngine_nativeSetLoopMode(
+    _env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    infinite: jboolean,
+) {
+    let mode = if infinite != JNI_FALSE {
+        LoopMode::Infinite
+    } else {
+        LoopMode::Finite
+    };
+    let _ = with_engine(handle, |eng| eng.set_loop_mode(mode));
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_formatune_app_audio_NativeEngine_nativeSetLoopCount(
+    _env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    count: jint,
+) {
+    let _ = with_engine(handle, |eng| eng.set_loop_count(count.max(1) as u32));
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_formatune_app_audio_NativeEngine_nativeSetDefaultLengthSecs(
+    _env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    secs: jint,
+) {
+    let _ = with_engine(handle, |eng| eng.set_default_length_secs(secs.max(10) as u32));
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_formatune_app_audio_NativeEngine_nativeSetFadeSecs(
+    _env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    secs: jint,
+) {
+    let _ = with_engine(handle, |eng| eng.set_fade_secs(secs.max(0) as u32));
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_formatune_app_audio_NativeEngine_nativeLoadBytesWithLibs(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    data: JByteArray,
+    file_name: JString,
+    lib_names: JObjectArray,
+    lib_blobs: JObjectArray,
+) -> jstring {
+    let bytes = match env.convert_byte_array(&data) {
+        Ok(b) => b,
+        Err(e) => {
+            return to_jstring(
+                &env,
+                &format!(
+                    "{{\"error\":\"Byte array read failed: {}\"}}",
+                    escape_json(&e.to_string())
+                ),
+            )
+        }
+    };
+    let name: String = env
+        .get_string(&file_name)
+        .map(|s| s.into())
+        .unwrap_or_else(|_| "unknown".to_string());
+
+    let mut libs = HashMap::new();
+    let count = env.get_array_length(&lib_names).unwrap_or(0).max(0);
+    for i in 0..count {
+        let Ok(name_obj) = env.get_object_array_element(&lib_names, i) else {
+            continue;
+        };
+        let Ok(blob_obj) = env.get_object_array_element(&lib_blobs, i) else {
+            continue;
+        };
+        let jstr = JString::from(name_obj);
+        let jbytes = JByteArray::from(blob_obj);
+        let key_opt: Option<String> = env.get_string(&jstr).ok().map(String::from);
+        let val_opt: Option<Vec<u8>> = env.convert_byte_array(&jbytes).ok();
+        if let (Some(k), Some(v)) = (key_opt, val_opt) {
+            libs.insert(k, v);
+        }
+    }
+
+    let res = with_engine(handle, |eng| eng.load_bytes_with_libs(&bytes, &name, &libs));
+    match res {
+        Some(Ok(snap)) => to_jstring(&env, &serde_json::to_string(&snap).unwrap_or_default()),
+        Some(Err(e)) => to_jstring(&env, &format!("{{\"error\":\"{}\"}}", escape_json(&e))),
+        None => to_jstring(&env, "{\"error\":\"Invalid engine handle\"}"),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_formatune_app_audio_NativeEngine_nativeSetPsfBios(
+    env: JNIEnv,
+    _class: JClass,
+    data: JByteArray,
+) -> jboolean {
+    let Ok(bytes) = env.convert_byte_array(&data) else {
+        return JNI_FALSE;
+    };
+    if set_psf_bios(&bytes).is_ok() {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_formatune_app_audio_NativeEngine_nativeSetEchoEnabled(
+    _env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    enabled: jboolean,
+) {
+    let _ = with_engine(handle, |eng| eng.set_echo_enabled(enabled != JNI_FALSE));
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_formatune_app_audio_NativeEngine_nativeSetStereoDepth(
+    _env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    depth: jdouble,
+) {
+    let _ = with_engine(handle, |eng| eng.set_stereo_depth(depth));
+}
+
+/// Renders stereo interleaved PCM into `out_buf`.
+/// Returns: 0 = Paused, 1 = Playing, 2 = TrackEnded.
+#[no_mangle]
+pub extern "system" fn Java_com_formatune_app_audio_NativeEngine_nativeRenderPcm(
+    env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    out_buf: JShortArray,
+) -> jint {
+    let len = match env.get_array_length(&out_buf) {
+        Ok(l) if l > 0 => l as usize,
+        _ => return 0,
+    };
+
+    let mut local = vec![0i16; len];
+    let status = with_engine(handle, |eng| eng.render_pcm(&mut local)).unwrap_or(RenderStatus::Paused);
+
+    if env.set_short_array_region(&out_buf, 0, &local).is_err() {
+        return 0;
+    }
+
+    match status {
+        RenderStatus::Paused => 0,
+        RenderStatus::Playing => 1,
+        RenderStatus::TrackEnded => 2,
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_formatune_app_audio_NativeEngine_nativeGetSnapshotJson(
+    env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+) -> jstring {
+    let json = with_engine(handle, |eng| {
+        serde_json::to_string(&eng.snapshot()).unwrap_or_else(|_| "{}".to_string())
+    })
+    .unwrap_or_else(|| "{}".to_string());
+    to_jstring(&env, &json)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_formatune_app_audio_NativeEngine_nativeGetWaveform(
+    env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    out_buf: JFloatArray,
+) -> jint {
+    let len = match env.get_array_length(&out_buf) {
+        Ok(l) if l > 0 => l as usize,
+        _ => return 0,
+    };
+    let samples = with_engine(handle, |eng| eng.waveform_preview().to_vec()).unwrap_or_default();
+    let count = len.min(samples.len());
+    if count > 0 {
+        let _ = env.set_float_array_region(&out_buf, 0, &samples[..count]);
+    }
+    count as jint
+}
+
+fn escape_json(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('"', "\\\"")
+}

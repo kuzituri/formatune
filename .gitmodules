@@ -1,0 +1,12 @@
+[submodule "rust/vendor/game-music-emu"]
+	path = rust/vendor/game-music-emu
+	url = https://github.com/libgme/game-music-emu.git
+[submodule "rust/vendor/vgmstream"]
+	path = rust/vendor/vgmstream
+	url = https://github.com/vgmstream/vgmstream.git
+[submodule "rust/vendor/highly_experimental"]
+	path = rust/vendor/highly_experimental
+	url = https://gitlab.com/kode54/highly_experimental.git
+[submodule "rust/vendor/psflib"]
+	path = rust/vendor/psflib
+	url = https://gitlab.com/kode54/psflib.git
