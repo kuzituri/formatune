@@ -55,6 +55,7 @@ impl SexyPsfDecoder {
 
         let refresh_hz = main_container
             .tag("_refresh")
+            .or_else(|| chain.iter().rev().find_map(|c| c.tag("_refresh")))
             .and_then(|v| v.trim().parse::<u32>().ok())
             .filter(|&hz| hz == 50 || hz == 60)
             .unwrap_or(60);
@@ -309,6 +310,24 @@ mod tests {
     use flate2::Compression;
     use std::io::Write;
 
+    fn pack_psf1(exe: &[u8], tags: &str) -> Vec<u8> {
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(exe).unwrap();
+        let compressed = encoder.finish().unwrap();
+
+        let mut psf = Vec::new();
+        psf.extend_from_slice(b"PSF\x01");
+        psf.extend_from_slice(&0u32.to_le_bytes()); // reserved_len
+        psf.extend_from_slice(&(compressed.len() as u32).to_le_bytes()); // compressed_len
+        psf.extend_from_slice(&0u32.to_le_bytes()); // crc
+        psf.extend_from_slice(&compressed);
+        if !tags.is_empty() {
+            psf.extend_from_slice(b"[TAG]");
+            psf.extend_from_slice(tags.as_bytes());
+        }
+        psf
+    }
+
     #[test]
     fn sexypsf_opens_and_renders_minimal_psf1_without_external_bios() {
         // Build a minimal valid PS-X EXE: 0x800 header + 8-byte MIPS idle loop (beq $0,$0,-1; nop)
@@ -322,17 +341,7 @@ mod tests {
         exe[0x800..0x804].copy_from_slice(&0x1000_FFFFu32.to_le_bytes());
         exe[0x804..0x808].copy_from_slice(&0x0000_0000u32.to_le_bytes());
 
-        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
-        encoder.write_all(&exe).unwrap();
-        let compressed = encoder.finish().unwrap();
-
-        let mut psf = Vec::new();
-        psf.extend_from_slice(b"PSF\x01");
-        psf.extend_from_slice(&0u32.to_le_bytes()); // reserved_len
-        psf.extend_from_slice(&(compressed.len() as u32).to_le_bytes()); // compressed_len
-        psf.extend_from_slice(&0u32.to_le_bytes()); // crc
-        psf.extend_from_slice(&compressed);
-        psf.extend_from_slice(b"[TAG]title=HLE Test\ngame=Formatune\n");
+        let psf = pack_psf1(&exe, "title=HLE Test\ngame=Formatune\n");
 
         let mut dec = SexyPsfDecoder::open_bytes(&psf, 44_100, "test.psf", |_| None)
             .expect("SexyPsfDecoder should open PSF1 without any external BIOS");
@@ -343,5 +352,42 @@ mod tests {
         let mut out = vec![0i16; 512 * 2];
         dec.render_i16(&mut out)
             .expect("SexyPsfDecoder should render frames cleanly");
+    }
+
+    #[test]
+    fn sexypsf_minipsf_preserves_base_lib_entry_registers() {
+        // Base psflib: valid pc0/S_addr and idle loop
+        let mut lib_exe = vec![0u8; 0x800 + 8];
+        lib_exe[0..8].copy_from_slice(b"PS-X EXE");
+        lib_exe[0x10..0x14].copy_from_slice(&0x8001_0000u32.to_le_bytes()); // pc0
+        lib_exe[0x18..0x1C].copy_from_slice(&0x8001_0000u32.to_le_bytes()); // t_addr
+        lib_exe[0x1C..0x20].copy_from_slice(&8u32.to_le_bytes()); // t_size
+        lib_exe[0x30..0x34].copy_from_slice(&0x801F_FF00u32.to_le_bytes()); // S_addr
+        lib_exe[0x800..0x804].copy_from_slice(&0x1000_FFFFu32.to_le_bytes());
+        lib_exe[0x804..0x808].copy_from_slice(&0x0000_0000u32.to_le_bytes());
+        let psflib = pack_psf1(&lib_exe, "_refresh=50\n");
+
+        // Minipsf: pc0=0, gp0=0, S_addr=0, patches data at 0x8002_0000
+        let mut mini_exe = vec![0u8; 0x800 + 4];
+        mini_exe[0..8].copy_from_slice(b"PS-X EXE");
+        mini_exe[0x18..0x1C].copy_from_slice(&0x8002_0000u32.to_le_bytes()); // t_addr
+        mini_exe[0x1C..0x20].copy_from_slice(&4u32.to_le_bytes()); // t_size
+        mini_exe[0x800..0x804].copy_from_slice(&0x1234_5678u32.to_le_bytes());
+        let minipsf = pack_psf1(&mini_exe, "_lib=base.psflib\ntitle=Mini Track\n");
+
+        let mut dec = SexyPsfDecoder::open_bytes(&minipsf, 44_100, "track.minipsf", |name| {
+            if name.eq_ignore_ascii_case("base.psflib") {
+                Some(psflib.clone())
+            } else {
+                None
+            }
+        })
+        .expect("SexyPsfDecoder should open minipsf with base _lib");
+        assert_eq!(dec.refresh_hz, 50);
+        assert_eq!(dec.track_metadata(0).song, "Mini Track");
+
+        let mut out = vec![0i16; 512 * 2];
+        dec.render_i16(&mut out)
+            .expect("SexyPsfDecoder should render minipsf cleanly");
     }
 }

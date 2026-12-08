@@ -4,7 +4,13 @@ use std::ffi::{c_char, c_void};
 use std::os::raw::c_int;
 
 extern "C" {
-    pub fn ftm_open(data: *const u8, size: u32, sample_rate: u32) -> *mut c_void;
+    pub fn ftm_open(
+        data: *const u8,
+        size: u32,
+        sample_rate: u32,
+        err_out: *mut c_char,
+        err_cap: usize,
+    ) -> *mut c_void;
     pub fn ftm_close(handle: *mut c_void);
     pub fn ftm_track_count(handle: *mut c_void) -> c_int;
     pub fn ftm_select_track(handle: *mut c_void, track_index: c_int) -> c_int;

@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <algorithm>
+#include <exception>
 #include <vector>
 
 #include "core/io.hpp"
@@ -122,10 +123,23 @@ static void copy_cstr(char *dst, size_t dst_size, const char *src) {
 
 extern "C" {
 
-void *ftm_open(const uint8_t *data, uint32_t size, uint32_t sample_rate) {
-    if (!data || size < 18) return nullptr;
+void *ftm_open(
+    const uint8_t *data,
+    uint32_t size,
+    uint32_t sample_rate,
+    char *err_out,
+    size_t err_cap
+) {
+    if (err_out && err_cap > 0) err_out[0] = '\0';
+    if (!data || size < 18) {
+        copy_cstr(err_out, err_cap, "Data too small");
+        return nullptr;
+    }
     FtmContext *ctx = new (std::nothrow) FtmContext((int)sample_rate);
-    if (!ctx) return nullptr;
+    if (!ctx) {
+        copy_cstr(err_out, err_cap, "Out of memory");
+        return nullptr;
+    }
 
     try {
         MemIO io(data, size);
@@ -137,7 +151,12 @@ void *ftm_open(const uint8_t *data, uint32_t size, uint32_t sample_rate) {
         ctx->sg.startTracker();
         ctx->current_track = 0;
         return ctx;
+    } catch (const std::exception &e) {
+        copy_cstr(err_out, err_cap, e.what());
+        delete ctx;
+        return nullptr;
     } catch (...) {
+        copy_cstr(err_out, err_cap, "Unknown C++ exception");
         delete ctx;
         return nullptr;
     }

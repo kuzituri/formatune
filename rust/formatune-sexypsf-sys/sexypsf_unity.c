@@ -129,7 +129,7 @@ int spsf_open_chain(
     SPUopen();
     pcm_reset();
 
-    /* Load every EXE in order; main PSF (last) sets initial PC/GP/SP */
+    /* Load every EXE in order; base _lib (first valid EXE) sets initial PC/GP/SP per PSF1 spec */
     uint32_t pc = 0, gp = 0, sp = 0;
     int loaded_any = 0;
 
@@ -152,10 +152,17 @@ int spsf_open_chain(
             LoadPSXMem(t_addr, (s32)t_size, (char *)(exe + 0x800));
         }
 
-        pc = exe_pc;
-        gp = exe_gp;
-        sp = s_addr + s_size;
-        loaded_any = 1;
+        uint32_t exe_sp = s_addr + s_size;
+        if (!loaded_any) {
+            pc = exe_pc;
+            gp = exe_gp;
+            sp = exe_sp;
+            loaded_any = 1;
+        } else {
+            if (pc == 0 && exe_pc != 0) pc = exe_pc;
+            if (gp == 0 && exe_gp != 0) gp = exe_gp;
+            if (sp == 0 && exe_sp != 0) sp = exe_sp;
+        }
     }
 
     if (!loaded_any) {
@@ -196,6 +203,9 @@ uint32_t spsf_render(int16_t *out, uint32_t stereo_frames) {
             break;
         }
         SPUendflush();
+        if (!PSXM(psxRegs.pc)) {
+            break;
+        }
         psxCpu->ExecuteBlock();
         blocks++;
     }

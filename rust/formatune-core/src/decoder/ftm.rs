@@ -71,9 +71,22 @@ impl FtmDecoder {
         let data: &[u8] = &owned;
 
         let sr = sample_rate.clamp(22_050, 96_000);
-        let handle = unsafe { sys::ftm_open(data.as_ptr(), data.len() as u32, sr) };
+        let mut err_buf = [0 as c_char; 256];
+        let handle = unsafe {
+            sys::ftm_open(
+                data.as_ptr(),
+                data.len() as u32,
+                sr,
+                err_buf.as_mut_ptr(),
+                err_buf.len(),
+            )
+        };
         if handle.is_null() {
-            return Err(format!("famitracker-cx failed to open '{}'", file_name));
+            let reason = buf_to_string(&err_buf);
+            if reason.is_empty() {
+                return Err(format!("famitracker-cx failed to open '{}'", file_name));
+            }
+            return Err(format!("famitracker-cx failed to open '{}': {}", file_name, reason));
         }
 
         let track_count = unsafe { sys::ftm_track_count(handle).max(1) as usize };
@@ -299,5 +312,106 @@ impl AudioDecoder for FtmDecoder {
             self.resample_phase -= consume as f64;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn push_block(dst: &mut Vec<u8>, id: &str, ver: u32, payload: &[u8]) {
+        let mut id_buf = [0u8; 16];
+        let bytes = id.as_bytes();
+        let copy_len = bytes.len().min(16);
+        id_buf[..copy_len].copy_from_slice(&bytes[..copy_len]);
+        dst.extend_from_slice(&id_buf);
+        dst.extend_from_slice(&ver.to_le_bytes());
+        dst.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        dst.extend_from_slice(payload);
+    }
+
+    #[test]
+    fn ftm_loads_and_renders_v0440_inst_v6() {
+        let mut ftm = Vec::new();
+        ftm.extend_from_slice(b"FamiTracker Module");
+        ftm.extend_from_slice(&0x0440u32.to_le_bytes()); // FT 0.4.6 / 0CC
+
+        // INFO (v1): 3 x 32-byte strings
+        let mut info = vec![0u8; 96];
+        info[..8].copy_from_slice(b"Test FTM");
+        info[32..42].copy_from_slice(b"TestAuthor");
+        info[64..68].copy_from_slice(b"2026");
+        push_block(&mut ftm, "INFO", 1, &info);
+
+        // PARAMS (v6)
+        let mut params = Vec::new();
+        params.push(0u8); // exp chip = none
+        params.extend_from_slice(&5i32.to_le_bytes()); // 5 channels
+        params.extend_from_slice(&0i32.to_le_bytes()); // NTSC
+        params.extend_from_slice(&0i32.to_le_bytes()); // engine speed
+        params.extend_from_slice(&1i32.to_le_bytes()); // vibrato style
+        params.extend_from_slice(&4i32.to_le_bytes()); // highlight 1
+        params.extend_from_slice(&16i32.to_le_bytes()); // highlight 2
+        params.extend_from_slice(&32i32.to_le_bytes()); // speed split point
+        push_block(&mut ftm, "PARAMS", 6, &params);
+
+        // HEADER (v3)
+        let mut header = Vec::new();
+        header.push(0u8); // m_iTracks = 0 (1 track)
+        header.extend_from_slice(b"Main\0");
+        for ch in 0..5u8 {
+            header.push(ch);
+            header.push(0u8); // 1 effect column (stored as count - 1)
+        }
+        push_block(&mut ftm, "HEADER", 3, &header);
+
+        // INSTRUMENTS (v6): 1 2A03 instrument with 3-byte DPCM table slots
+        let mut insts = Vec::new();
+        insts.extend_from_slice(&1i32.to_le_bytes()); // count = 1
+        insts.extend_from_slice(&0i32.to_le_bytes()); // index = 0
+        insts.push(1u8); // INST_2A03
+        insts.extend_from_slice(&5i32.to_le_bytes()); // SeqCnt = 5
+        insts.extend_from_slice(&[0u8; 10]); // 5 x (enable, index)
+        insts.extend_from_slice(&[0u8; 8 * 12 * 3]); // 96 x (sample, pitch, initial delta)
+        insts.extend_from_slice(&4u32.to_le_bytes()); // name len
+        insts.extend_from_slice(b"Lead");
+        push_block(&mut ftm, "INSTRUMENTS", 6, &insts);
+
+        // SEQUENCES (v6)
+        push_block(&mut ftm, "SEQUENCES", 6, &0i32.to_le_bytes());
+
+        // FRAMES (v3)
+        let mut frames = Vec::new();
+        frames.extend_from_slice(&1i32.to_le_bytes()); // frameCount = 1
+        frames.extend_from_slice(&6i32.to_le_bytes()); // speed = 6
+        frames.extend_from_slice(&150i32.to_le_bytes()); // tempo = 150
+        frames.extend_from_slice(&64i32.to_le_bytes()); // patternLength = 64
+        frames.extend_from_slice(&[0u8; 5]); // 5 channel pattern indices
+        push_block(&mut ftm, "FRAMES", 3, &frames);
+
+        // PATTERNS (v5)
+        push_block(&mut ftm, "PATTERNS", 5, &[]);
+
+        // DPCM SAMPLES (v1)
+        push_block(&mut ftm, "DPCM SAMPLES", 1, &0i32.to_le_bytes());
+
+        // Unknown extension block (e.g. GROOVES from 0CC/Dn) to verify skipping
+        push_block(&mut ftm, "GROOVES", 1, &[1, 2, 3, 4]);
+
+        // END marker
+        let mut end_id = [0u8; 16];
+        end_id[..3].copy_from_slice(b"END");
+        ftm.extend_from_slice(&end_id);
+
+        let mut dec = FtmDecoder::open_bytes(&ftm, 44_100, "test_v0440.ftm")
+            .expect("FtmDecoder should load FT 0.4.6 / 0CC v6 instrument FTM cleanly");
+        let meta = dec.track_metadata(0);
+        assert_eq!(meta.song, "Test FTM");
+        assert_eq!(meta.game, "Test FTM");
+        assert_eq!(meta.author, "TestAuthor");
+
+        let mut out = vec![0i16; 512 * 2];
+        dec.render_i16(&mut out)
+            .expect("FtmDecoder should render stereo frames cleanly");
     }
 }
