@@ -3,6 +3,7 @@ members = [
     "formatune-gme-sys",
     "formatune-vgmstream-sys",
     "formatune-he-sys",
+    "formatune-sexypsf-sys",
     "formatune-xmp-sys",
     "formatune-gsf-sys",
     "formatune-core",

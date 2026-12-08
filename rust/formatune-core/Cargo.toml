@@ -7,6 +7,7 @@ edition = "2021"
 formatune-gme-sys = { path = "../formatune-gme-sys" }
 formatune-vgmstream-sys = { path = "../formatune-vgmstream-sys" }
 formatune-he-sys = { path = "../formatune-he-sys" }
+formatune-sexypsf-sys = { path = "../formatune-sexypsf-sys" }
 formatune-xmp-sys = { path = "../formatune-xmp-sys" }
 formatune-gsf-sys = { path = "../formatune-gsf-sys" }
 rustysynth = "1.3"

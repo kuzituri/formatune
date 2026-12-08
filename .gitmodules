@@ -16,3 +16,6 @@
 [submodule "rust/vendor/viogsf"]
 	path = rust/vendor/viogsf
 	url = https://github.com/kode54/viogsf.git
+[submodule "rust/vendor/sexypsf"]
+	path = rust/vendor/sexypsf
+	url = https://github.com/CoreDumpling/sexypsf.git

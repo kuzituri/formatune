@@ -18,14 +18,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AudioFile
-import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.Memory
-import androidx.compose.material.icons.rounded.Piano
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.CardDefaults
@@ -61,14 +58,10 @@ fun LibraryScreen(
     favoriteIds: Set<String>,
     isPlaying: Boolean,
     isScanning: Boolean,
-    psfBiosLoaded: Boolean,
-    soundfontLoaded: Boolean,
     onSelectItem: (LibraryItem) -> Unit,
     onToggleFavorite: (String) -> Unit,
     onOpenFile: () -> Unit,
     onAddFolder: () -> Unit,
-    onSelectPsfBios: () -> Unit,
-    onSelectSoundFont: () -> Unit,
 ) {
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var favoritesOnly by rememberSaveable { mutableStateOf(false) }
@@ -123,7 +116,7 @@ fun LibraryScreen(
             }
         }
 
-        // Open-Source Decoders & BIOS / SoundFont Setup
+        // Supported Formats
         item {
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -135,52 +128,10 @@ fun LibraryScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        text = "Open-Source Decoders (6 Engines)",
+                        text = "Built-in Open-Source Decoders",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        FilledTonalButton(
-                            onClick = onSelectPsfBios,
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Icon(
-                                imageVector = if (psfBiosLoaded) Icons.Rounded.CheckCircle else Icons.Rounded.Memory,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Spacer(modifier = Modifier.size(5.dp))
-                            Text(
-                                text = if (psfBiosLoaded) "PSF BIOS Ready" else "Set PSF BIOS",
-                                style = MaterialTheme.typography.labelSmall,
-                                maxLines = 1,
-                            )
-                        }
-
-                        FilledTonalButton(
-                            onClick = onSelectSoundFont,
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Icon(
-                                imageVector = if (soundfontLoaded) Icons.Rounded.CheckCircle else Icons.Rounded.Piano,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Spacer(modifier = Modifier.size(5.dp))
-                            Text(
-                                text = if (soundfontLoaded) "SF2 Ready" else "Set SF2 (MIDI)",
-                                style = MaterialTheme.typography.labelSmall,
-                                maxLines = 1,
-                            )
-                        }
-                    }
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),

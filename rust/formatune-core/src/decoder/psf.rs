@@ -102,7 +102,7 @@ impl PsfDecoder {
 
         if !has_psf_bios() {
             return Err(
-                "PSF/PSF2 playback requires hebios.bin — tap 'PSF BIOS' in Library to select it"
+                "PSF2 playback requires a custom BIOS (hebios.bin) — open Engine Settings (gear icon) to load it"
                     .to_string(),
             );
         }

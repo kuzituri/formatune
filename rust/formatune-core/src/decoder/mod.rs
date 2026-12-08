@@ -3,6 +3,7 @@ pub mod gme;
 pub mod gsf;
 pub mod midi;
 pub mod psf;
+pub mod sexypsf;
 pub mod vgmstream;
 pub mod xmp;
 

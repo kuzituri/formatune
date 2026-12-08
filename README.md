@@ -8,10 +8,10 @@ Built with a **Rust audio core** (`formatune-core` + C/C++ open-source decoders 
 
 ## Features
 
-- **6 Open-Source Audio Engines** (details in [docs/DECODERS.md](docs/DECODERS.md)):
+- **7 Open-Source Audio Engines** (details in [docs/DECODERS.md](docs/DECODERS.md)):
   - **Game_Music_Emu (`libgme`)**: `SPC` (SNES 8ch S-DSP + hardware echo toggle), `NSF`, `NSFE`, `GBS`, `VGM`, `VGZ`, `HES`, `AY`, `GYM`, `KSS`, `SAP`
   - **vgmstream**: `BRSTM`, `BCSTM`, `BFSTM`, `ADX`, `HCA`, `DSP`, `IDSP`, `VAG`, `XA`, `WAV`, `FSB`, `WEM`, `STR`, `AIX`, `GENH`, `HPS`, `AST`, `RSD`, `RWSD` (in-memory `libstreamfile_t`, automatic loop points & multi-channel mute)
-  - **Highly Experimental + Pure-Rust PSF/PSF2FS Parser**: `PSF`, `MINIPSF`, `PSF2`, `MINIPSF2` (24ch SPU mute/solo, reverb toggle, pitch-preserving tempo, automatic `.psflib`/`.psf2lib` resolution in SAF folders)
+  - **sexypsf (Built-in HLE PS1 BIOS)** + **Highly Experimental**: `PSF`, `MINIPSF` play out-of-the-box using the built-in open-source HLE PS1 BIOS (`sexypsf`); optional custom `hebios.bin` enables Highly Experimental for `PSF2`/`MINIPSF2` & 24ch SPU mute/solo (automatic `.psflib`/`.psf2lib` resolution in SAF folders)
   - **libxmp**: `MOD`, `XM`, `S3M`, `IT`, `MED`, `STM`, `MTM`, `ULT`, `669`, `FAR`, `OKT`, `PTM`, `MDL`, `IMF`, `AMF`, `DBM`, `UMX` (50+ tracker formats, up to 32ch mute/solo, subsongs)
   - **viogsf**: `GSF`, `MINIGSF` + `.gsflib` (Game Boy Advance 6ch mute/solo, no external BIOS required)
   - **RustySynth**: `MID`, `MIDI`, `SMF`, `RMI` + SoundFont2 (`.sf2`)
@@ -30,7 +30,7 @@ formatune/
 ├── rust/
 │   ├── formatune-core/           # Platform-independent Rust audio engine & DSP
 │   ├── formatune-android/        # Android JNI cdylib (libformatune.so)
-│   ├── formatune-*-sys/          # Static C/C++ FFI crates (gme, vgmstream, he, xmp, gsf)
+│   ├── formatune-*-sys/          # Static C/C++ FFI crates (gme, vgmstream, he, sexypsf, xmp, gsf)
 │   └── vendor/                   # Git submodules for upstream open-source decoders
 └── android/                      # Kotlin + Jetpack Compose (Material 3) Android app
 ```
@@ -65,7 +65,7 @@ cd ../android
 ./gradlew assembleDebug
 ```
 
-> **Note**: For `PSF`/`PSF2` playback, load your own `hebios.bin` (or PS2 BIOS) via **Library → Set PSF BIOS**. For `MIDI` playback, load a `.sf2` SoundFont via **Library → Set SF2 (MIDI)**. No copyrighted BIOS or SoundFont files are included in this repository.
+> **Note**: PlayStation 1 `PSF`/`MINIPSF` playback works out-of-the-box with the built-in open-source HLE BIOS (`sexypsf`). Optional custom `hebios.bin` (for `PSF2`) and `.sf2` SoundFonts (for `MIDI`) can be configured under **Engine Settings (gear icon)**. No copyrighted BIOS or SoundFont files are included in this repository.
 
 ---
 

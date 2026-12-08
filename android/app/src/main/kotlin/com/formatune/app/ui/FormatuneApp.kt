@@ -14,18 +14,25 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.Piano
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
@@ -64,6 +71,7 @@ enum class FormatuneTab(val label: String) {
 @Composable
 fun FormatuneApp() {
     var selectedTab by rememberSaveable { mutableStateOf(FormatuneTab.PLAYER) }
+    var showEngineSettings by rememberSaveable { mutableStateOf(false) }
     val snapshot by AudioPlayerController.snapshot.collectAsStateWithLifecycle()
     val waveform by AudioPlayerController.waveform.collectAsStateWithLifecycle()
     val spectrum by AudioPlayerController.spectrum.collectAsStateWithLifecycle()
@@ -142,6 +150,14 @@ fun FormatuneApp() {
                                 )
                             }
                         }
+                    }
+                },
+                actions = {
+                    IconButton(onClick = { showEngineSettings = true }) {
+                        Icon(
+                            imageVector = Icons.Rounded.Settings,
+                            contentDescription = "Engine Settings",
+                        )
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -231,8 +247,6 @@ fun FormatuneApp() {
                     favoriteIds = favoriteIds,
                     isPlaying = snapshot.isPlaying,
                     isScanning = isScanningLibrary,
-                    psfBiosLoaded = snapshot.psfBiosLoaded,
-                    soundfontLoaded = snapshot.soundfontLoaded,
                     onSelectItem = { item ->
                         AudioPlayerController.loadLibraryItem(item, autoPlay = true)
                         selectedTab = FormatuneTab.PLAYER
@@ -240,9 +254,97 @@ fun FormatuneApp() {
                     onToggleFavorite = { AudioPlayerController.toggleFavorite(it) },
                     onOpenFile = { openFileLauncher.launch(arrayOf("*/*")) },
                     onAddFolder = { openFolderLauncher.launch(null) },
-                    onSelectPsfBios = { openBiosLauncher.launch(arrayOf("*/*")) },
-                    onSelectSoundFont = { openSoundFontLauncher.launch(arrayOf("*/*")) },
                 )
+            }
+        }
+    }
+
+    if (showEngineSettings) {
+        ModalBottomSheet(onDismissRequest = { showEngineSettings = false }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 32.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                Text(
+                    text = "Engine Settings",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold,
+                )
+
+                // PSF BIOS override (hidden by default; built-in HLE BIOS handles PSF1 automatically)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (snapshot.psfBiosLoaded) Icons.Rounded.CheckCircle else Icons.Rounded.Memory,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Text(
+                            text = "PlayStation PSF BIOS",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                    Text(
+                        text = if (snapshot.psfBiosLoaded) {
+                            "Custom hebios.bin loaded (used for PSF1 & PSF2)."
+                        } else {
+                            "Built-in open-source HLE BIOS active for PSF1. Optional custom hebios.bin is only needed for PSF2."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    FilledTonalButton(
+                        onClick = { openBiosLauncher.launch(arrayOf("*/*")) },
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Text(if (snapshot.psfBiosLoaded) "Replace Custom BIOS" else "Load Custom BIOS (Optional)")
+                    }
+                }
+
+                HorizontalDivider()
+
+                // MIDI SoundFont
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (snapshot.soundfontLoaded) Icons.Rounded.CheckCircle else Icons.Rounded.Piano,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Text(
+                            text = "MIDI SoundFont (.sf2)",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                    Text(
+                        text = if (snapshot.soundfontLoaded) {
+                            "Loaded: ${snapshot.soundfontName}"
+                        } else {
+                            "No SoundFont loaded. Select a .sf2 file to play General MIDI tracks."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    FilledTonalButton(
+                        onClick = { openSoundFontLauncher.launch(arrayOf("*/*")) },
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Text(if (snapshot.soundfontLoaded) "Change SoundFont (.sf2)" else "Select SoundFont (.sf2)")
+                    }
+                }
             }
         }
     }

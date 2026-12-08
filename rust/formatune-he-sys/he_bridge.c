@@ -44,7 +44,7 @@ int32_t he_set_bios(const uint8_t *data, uint32_t size) {
             g_bios_size = (uint32_t)out_size;
             mkhebios_delete(he_bios);
             bios_set_image(g_bios_buf, g_bios_size);
-            return 0;
+            return psx_init();
         }
     }
 
@@ -53,7 +53,7 @@ int32_t he_set_bios(const uint8_t *data, uint32_t size) {
     memcpy(g_bios_buf, data, size);
     g_bios_size = size;
     bios_set_image(g_bios_buf, g_bios_size);
-    return 0;
+    return psx_init();
 }
 
 int32_t he_has_bios(void) {

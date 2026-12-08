@@ -5,6 +5,7 @@ use crate::decoder::gme::GmeDecoder;
 use crate::decoder::gsf::GsfDecoder;
 use crate::decoder::midi::{has_soundfont, soundfont_name, MidiDecoder};
 use crate::decoder::psf::{has_psf_bios, PsfDecoder};
+use crate::decoder::sexypsf::SexyPsfDecoder;
 use crate::decoder::vgmstream::VgmstreamDecoder;
 use crate::decoder::xmp::XmpDecoder;
 use crate::decoder::AudioDecoder;
@@ -93,7 +94,17 @@ impl FormatuneEngine {
         // 1. PSF family magic detection
         if data.len() >= 4 && &data[0..3] == b"PSF" {
             match data[3] {
-                0x01 | 0x02 => {
+                0x01 => {
+                    if has_psf_bios() {
+                        let dec = PsfDecoder::open_bytes(data, self.sample_rate, file_name, lookup_lib)?;
+                        self.install_decoder(Box::new(dec), file_name.to_string())?;
+                    } else {
+                        let dec = SexyPsfDecoder::open_bytes(data, self.sample_rate, file_name, lookup_lib)?;
+                        self.install_decoder(Box::new(dec), file_name.to_string())?;
+                    }
+                    return Ok(self.snapshot());
+                }
+                0x02 => {
                     let dec = PsfDecoder::open_bytes(data, self.sample_rate, file_name, lookup_lib)?;
                     self.install_decoder(Box::new(dec), file_name.to_string())?;
                     return Ok(self.snapshot());
