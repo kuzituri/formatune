@@ -176,6 +176,18 @@ fn main() {
         .replace(
             "\t\tint Indices[MAX_SEQUENCES];\n\t\tint Types[MAX_SEQUENCES];",
             "\t\tint Indices[MAX_SEQUENCES * SEQ_COUNT];\n\t\tint Types[MAX_SEQUENCES * SEQ_COUNT];",
+        )
+        .replace(
+            "CSequence *FtmDocument::GetSequence(int Chip, int Index, int Type)\n{\n\tftkr_Assert(Index >= 0 && Index < MAX_SEQUENCES && Type >= 0 && Type < SEQ_COUNT);\n\n\tswitch (Chip)\n\t{\n\t\tcase SNDCHIP_NONE:\n\t\t\treturn GetSequence2A03(Index, Type);\n\t\tcase SNDCHIP_VRC6:\n\t\t\treturn GetSequenceVRC6(Index, Type);",
+            "CSequence *FtmDocument::GetSequence(int Chip, int Index, int Type)\n{\n\tif (Index < 0 || Index >= MAX_SEQUENCES || Type < 0 || Type >= SEQ_COUNT)\n\t\treturn NULL;\n\n\tswitch (Chip)\n\t{\n\t\tcase SNDCHIP_NONE:\n\t\tcase SNDCHIP_MMC5:\n\t\t\treturn GetSequence2A03(Index, Type);\n\t\tcase SNDCHIP_VRC6:\n\t\t\treturn GetSequenceVRC6(Index, Type);",
+        )
+        .replace(
+            "CSequence * FtmDocument::GetSequence2A03(int Index, int Type)\n{\n\tftkr_Assert(Index >= 0 && Index < MAX_SEQUENCES && Type >= 0 && Type < SEQ_COUNT);",
+            "CSequence * FtmDocument::GetSequence2A03(int Index, int Type)\n{\n\tif (Index < 0 || Index >= MAX_SEQUENCES || Type < 0 || Type >= SEQ_COUNT)\n\t\treturn NULL;",
+        )
+        .replace(
+            "CSequence *FtmDocument::GetSequenceVRC6(int Index, int Type)\n{\n\tftkr_Assert(Index >= 0 && Index < MAX_SEQUENCES && Type >= 0 && Type < SEQ_COUNT);",
+            "CSequence *FtmDocument::GetSequenceVRC6(int Index, int Type)\n{\n\tif (Index < 0 || Index >= MAX_SEQUENCES || Type < 0 || Type >= SEQ_COUNT)\n\t\treturn NULL;",
         );
     assert!(
         patched_doc.contains("false && ver > FILE_VER")
@@ -193,7 +205,10 @@ fn main() {
             && patched_doc.contains("return c < MAX_EFFECT_COLUMNS ? c : (MAX_EFFECT_COLUMNS - 1);")
             && patched_doc.contains("if (Index < 0 || Index >= MAX_INSTRUMENTS)")
             && patched_doc.contains("ftm_Assert(count <= (MAX_SEQUENCES * SEQ_COUNT));")
-            && patched_doc.contains("int Indices[MAX_SEQUENCES * SEQ_COUNT];"),
+            && patched_doc.contains("int Indices[MAX_SEQUENCES * SEQ_COUNT];")
+            && patched_doc.contains("case SNDCHIP_MMC5:")
+            && patched_doc.contains("CSequence * FtmDocument::GetSequence2A03(int Index, int Type)\n{\n\tif (Index < 0 || Index >= MAX_SEQUENCES || Type < 0 || Type >= SEQ_COUNT)\n\t\treturn NULL;")
+            && patched_doc.contains("CSequence *FtmDocument::GetSequenceVRC6(int Index, int Type)\n{\n\tif (Index < 0 || Index >= MAX_SEQUENCES || Type < 0 || Type >= SEQ_COUNT)\n\t\treturn NULL;"),
         "FtmDocument.cpp patches for FT 0.4.6 / 0CC / Dn variants did not apply"
     );
     let patched_doc_path = out_dir.join("FtmDocument_variants.cpp");
@@ -267,8 +282,29 @@ fn main() {
     let patched_tc_path = out_dir.join("TrackerController_variants.cpp");
     std::fs::write(&patched_tc_path, patched_tc).expect("write patched TrackerController.cpp");
 
+    let ch_src = std::fs::read_to_string(core_dir.join("ChannelHandler.cpp"))
+        .expect("read ChannelHandler.cpp")
+        .replace("\r\n", "\n");
+    let patched_ch = ch_src
+        .replace(
+            "\tif (m_iSeqEnabled[Index] == 1 && pSequence->GetItemCount() > 0)\n\t{\n\t\tint Value = pSequence->GetItem(m_iSeqPointer[Index]);",
+            "\tif (pSequence == NULL || Index < 0 || Index >= SEQ_COUNT)\n\t\treturn;\n\tif (m_iSeqEnabled[Index] == 1 && pSequence->GetItemCount() > 0)\n\t{\n\t\tif (m_iSeqPointer[Index] < 0 || m_iSeqPointer[Index] >= pSequence->GetItemCount())\n\t\t{\n\t\t\tm_iSeqEnabled[Index] = 0;\n\t\t\treturn;\n\t\t}\n\t\tint Value = pSequence->GetItem(m_iSeqPointer[Index]);",
+        )
+        .replace(
+            "\tint releasePoint = pSeq->GetReleasePoint();",
+            "\tif (pSeq == NULL || Index < 0 || Index >= SEQ_COUNT)\n\t\treturn;\n\tint releasePoint = pSeq->GetReleasePoint();",
+        );
+    assert!(
+        patched_ch.contains("if (pSequence == NULL || Index < 0 || Index >= SEQ_COUNT)")
+            && patched_ch.contains("if (m_iSeqPointer[Index] < 0 || m_iSeqPointer[Index] >= pSequence->GetItemCount())")
+            && patched_ch.contains("if (pSeq == NULL || Index < 0 || Index >= SEQ_COUNT)"),
+        "ChannelHandler.cpp patches for 0CC NULL safety did not apply"
+    );
+    let patched_ch_path = out_dir.join("ChannelHandler_variants.cpp");
+    std::fs::write(&patched_ch_path, patched_ch).expect("write patched ChannelHandler.cpp");
+
     for f in &cpp_files {
-        if *f == "FtmDocument.cpp" || *f == "Instrument2A03.cpp" || *f == "SoundGen.cpp" || *f == "TrackerController.cpp" {
+        if *f == "FtmDocument.cpp" || *f == "Instrument2A03.cpp" || *f == "SoundGen.cpp" || *f == "TrackerController.cpp" || *f == "ChannelHandler.cpp" {
             continue;
         }
         cpp_build.file(core_dir.join(f));
@@ -278,6 +314,7 @@ fn main() {
     cpp_build.file(&patched_inst_path);
     cpp_build.file(&patched_sg_path);
     cpp_build.file(&patched_tc_path);
+    cpp_build.file(&patched_ch_path);
     cpp_build.file(manifest_dir.join("ftm_bridge.cpp"));
     cpp_build.compile("ftm_core");
 }

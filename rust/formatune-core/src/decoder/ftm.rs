@@ -561,4 +561,71 @@ mod tests {
         dec.render_i16(&mut out)
             .expect("FtmDecoder should render .0cc stereo frames across rows without crash");
     }
+
+    #[test]
+    fn ftm_fds_release_without_instrument_does_not_crash() {
+        let mut fds = Vec::new();
+        fds.extend_from_slice(b"FamiTracker Module");
+        fds.extend_from_slice(&0x0440u32.to_le_bytes());
+
+        let mut info = vec![0u8; 96];
+        info[..8].copy_from_slice(b"Test FDS");
+        push_block(&mut fds, "INFO", 1, &info);
+
+        // PARAMS (v6): chip = FDS (0x04), channels = 6 (5x 2A03 + 1x FDS)
+        let channels: usize = 6;
+        let mut params = Vec::new();
+        params.push(0x04);
+        params.extend_from_slice(&(channels as i32).to_le_bytes());
+        params.extend_from_slice(&0i32.to_le_bytes());
+        params.extend_from_slice(&0i32.to_le_bytes());
+        params.extend_from_slice(&1i32.to_le_bytes());
+        params.extend_from_slice(&4i32.to_le_bytes());
+        params.extend_from_slice(&16i32.to_le_bytes());
+        params.extend_from_slice(&32i32.to_le_bytes());
+        push_block(&mut fds, "PARAMS", 6, &params);
+
+        // HEADER (v3)
+        let mut header = Vec::new();
+        header.push(0u8);
+        header.extend_from_slice(b"FdsMain\0");
+        for ch in 0..channels {
+            header.push(ch as u8);
+            header.push(0u8);
+        }
+        push_block(&mut fds, "HEADER", 3, &header);
+
+        push_block(&mut fds, "INSTRUMENTS", 6, &0i32.to_le_bytes());
+        push_block(&mut fds, "SEQUENCES", 6, &0i32.to_le_bytes());
+
+        let mut frames = Vec::new();
+        frames.extend_from_slice(&1i32.to_le_bytes());
+        frames.extend_from_slice(&6i32.to_le_bytes());
+        frames.extend_from_slice(&150i32.to_le_bytes());
+        frames.extend_from_slice(&64i32.to_le_bytes());
+        frames.extend(std::iter::repeat_n(0u8, channels));
+        push_block(&mut fds, "FRAMES", 3, &frames);
+
+        // PATTERNS (v5): row 0 on FDS channel 5 emits RELEASE (14) with no instrument
+        let mut patterns = Vec::new();
+        patterns.extend_from_slice(&0i32.to_le_bytes()); // track
+        patterns.extend_from_slice(&5i32.to_le_bytes()); // channel 5 (FDS)
+        patterns.extend_from_slice(&0i32.to_le_bytes()); // pattern 0
+        patterns.extend_from_slice(&1i32.to_le_bytes()); // items = 1
+        patterns.extend_from_slice(&0i32.to_le_bytes()); // row = 0
+        patterns.extend_from_slice(&[14u8, 0u8, 64u8, 16u8, 0u8, 0u8]); // RELEASE note
+        push_block(&mut fds, "PATTERNS", 5, &patterns);
+
+        push_block(&mut fds, "DPCM SAMPLES", 1, &0i32.to_le_bytes());
+
+        let mut end_id = [0u8; 16];
+        end_id[..3].copy_from_slice(b"END");
+        fds.extend_from_slice(&end_id);
+
+        let mut dec = FtmDecoder::open_bytes(&fds, 44_100, "test_fds_release.0cc")
+            .expect("FtmDecoder should load FDS .0cc");
+        let mut out = vec![0i16; 4096 * 2];
+        dec.render_i16(&mut out)
+            .expect("FtmDecoder should render FDS RELEASE without instrument safely");
+    }
 }
