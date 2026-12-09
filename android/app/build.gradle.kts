@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.compose.compiler)
@@ -7,19 +9,80 @@ plugins {
 android {
   namespace = "com.formatune.app"
   compileSdk = 36
+
+  val overrideVersionCode = (findProperty("versionCode") as? String)?.toIntOrNull()
+  val overrideVersionName = (findProperty("versionName") as? String)?.takeIf { it.isNotBlank() }
+
   defaultConfig {
     applicationId = "com.formatune.app"
     minSdk = 26
     targetSdk = 36
-    versionCode = 2
-    versionName = "0.1.0-beta.1"
+    versionCode = overrideVersionCode ?: 2
+    versionName = overrideVersionName ?: "0.1.0-beta.1"
+  }
+
+  val keystorePropsFile = rootProject.file("keystore.properties")
+  val keystoreProps = Properties().apply {
+    if (keystorePropsFile.isFile) {
+      keystorePropsFile.inputStream().use { load(it) }
+    }
+  }
+  val envKeystorePath = System.getenv("ANDROID_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
+  val propStoreFile = keystoreProps.getProperty("storeFile")?.takeIf { it.isNotBlank() }
+  val releaseStoreFile = when {
+    envKeystorePath != null -> file(envKeystorePath)
+    propStoreFile != null -> rootProject.file(propStoreFile)
+    else -> null
+  }
+  val releaseStorePassword =
+    System.getenv("ANDROID_KEYSTORE_PASSWORD")?.takeIf { it.isNotBlank() }
+      ?: keystoreProps.getProperty("storePassword")?.takeIf { it.isNotBlank() }
+  val releaseKeyAlias =
+    System.getenv("ANDROID_KEY_ALIAS")?.takeIf { it.isNotBlank() }
+      ?: keystoreProps.getProperty("keyAlias")?.takeIf { it.isNotBlank() }
+  val releaseKeyPassword =
+    System.getenv("ANDROID_KEY_PASSWORD")?.takeIf { it.isNotBlank() }
+      ?: keystoreProps.getProperty("keyPassword")?.takeIf { it.isNotBlank() }
+  val hasReleaseSigning =
+    releaseStoreFile != null &&
+      releaseStoreFile.isFile &&
+      releaseStorePassword != null &&
+      releaseKeyAlias != null &&
+      releaseKeyPassword != null
+
+  signingConfigs {
+    if (hasReleaseSigning) {
+      create("release") {
+        storeFile = releaseStoreFile
+        storePassword = releaseStorePassword
+        keyAlias = releaseKeyAlias
+        keyPassword = releaseKeyPassword
+      }
+    }
   }
 
   buildTypes {
     release {
       isMinifyEnabled = false
-      signingConfig = signingConfigs.getByName("debug")
+      signingConfig =
+        if (hasReleaseSigning) {
+          signingConfigs.getByName("release")
+        } else {
+          signingConfigs.getByName("debug")
+        }
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+    }
+  }
+
+  val enableAbiSplits = (findProperty("enableAbiSplits") as? String)?.toBoolean() == true
+  if (enableAbiSplits) {
+    splits {
+      abi {
+        isEnable = true
+        reset()
+        include("arm64-v8a", "x86_64")
+        isUniversalApk = true
+      }
     }
   }
   compileOptions {
