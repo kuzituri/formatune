@@ -24,7 +24,14 @@ impl LoopFadeController {
     }
 
     pub fn reconfigure(&mut self, metadata: &TrackMetadata, config: &PlaybackConfig) {
-        self.fade_duration_ms = (config.fade_secs as u64) * 1000;
+        let one_shot_no_fade = metadata.length_ms.is_some()
+            && metadata.loop_length_ms.is_none()
+            && metadata.fade_length_ms == Some(0);
+        self.fade_duration_ms = if one_shot_no_fade {
+            0
+        } else {
+            (config.fade_secs as u64) * 1000
+        };
 
         match config.loop_mode {
             LoopMode::Infinite => {
@@ -78,9 +85,19 @@ impl LoopFadeController {
 
     pub fn effective_duration_ms(&self, metadata: &TrackMetadata, config: &PlaybackConfig) -> u64 {
         let base = Self::compute_fade_start_ms(metadata, config);
+        let one_shot_no_fade = metadata.length_ms.is_some()
+            && metadata.loop_length_ms.is_none()
+            && metadata.fade_length_ms == Some(0);
         match config.loop_mode {
             LoopMode::Infinite => base,
-            LoopMode::Finite => base.saturating_add((config.fade_secs as u64) * 1000),
+            LoopMode::Finite => {
+                let fade = if one_shot_no_fade {
+                    0
+                } else {
+                    (config.fade_secs as u64) * 1000
+                };
+                base.saturating_add(fade)
+            }
         }
     }
 

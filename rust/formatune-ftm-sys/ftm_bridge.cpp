@@ -65,8 +65,9 @@ struct DocGrooveData {
     bool active;
     int current_groove;
     int groove_pos;
+    bool natural_wrap;
 
-    DocGrooveData() : active(false), current_groove(0), groove_pos(-1) {
+    DocGrooveData() : active(false), current_groove(0), groove_pos(-1), natural_wrap(false) {
         memset(track_uses_groove, 0, sizeof(track_uses_groove));
     }
 };
@@ -189,8 +190,9 @@ struct FtmContext {
     SoundGen sg;
     std::vector<int16_t> mono_scratch;
     int current_track;
+    uint32_t last_mute_mask;
 
-    explicit FtmContext(int sr) : sink(sr), current_track(0) {}
+    explicit FtmContext(int sr) : sink(sr), current_track(0), last_mute_mask(0) {}
 };
 
 static void copy_cstr(char *dst, size_t dst_size, const char *src) {
@@ -219,6 +221,7 @@ bool ftm_groove_init_track(const void *doc, unsigned int track, unsigned int fra
     g.active = false;
     g.current_groove = 0;
     g.groove_pos = -1;
+    g.natural_wrap = false;
     if (track < MAX_TRACKS && g.track_uses_groove[track] && frame_speed < (unsigned int)FTM_MAX_GROOVES) {
         const auto &vec = g.grooves[frame_speed];
         if (!vec.empty()) {
@@ -270,6 +273,24 @@ bool ftm_groove_next_speed(const void *doc, unsigned int *out_speed) {
     }
     g.groove_pos = (g.groove_pos + 1) % (int)vec.size();
     if (out_speed) *out_speed = (unsigned int)vec[(size_t)g.groove_pos];
+    return true;
+}
+
+void ftm_mark_natural_wrap(const void *doc) {
+    if (!doc) return;
+    std::lock_guard<std::mutex> lock(g_groove_mutex);
+    auto it = g_groove_registry.find(doc);
+    if (it != g_groove_registry.end()) {
+        it->second.natural_wrap = true;
+    }
+}
+
+bool ftm_take_natural_wrap(const void *doc) {
+    if (!doc) return false;
+    std::lock_guard<std::mutex> lock(g_groove_mutex);
+    auto it = g_groove_registry.find(doc);
+    if (it == g_groove_registry.end() || !it->second.natural_wrap) return false;
+    it->second.natural_wrap = false;
     return true;
 }
 
@@ -431,6 +452,7 @@ void ftm_channel_name(void *handle, int ch_index, char *out, size_t cap) {
 void ftm_set_mute_mask(void *handle, uint32_t mask) {
     if (!handle) return;
     FtmContext *ctx = reinterpret_cast<FtmContext *>(handle);
+    ctx->last_mute_mask = mask;
     int n = ftm_channel_count(handle);
     TrackerController *tc = ctx->sg.trackerController();
     if (!tc) return;
@@ -638,6 +660,17 @@ void ftm_render_stereo(void *handle, int16_t *out_stereo, uint32_t stereo_frames
 
     uint32_t done = 0;
     while (done < stereo_frames) {
+        if (ctx->sg.trackerController() && ctx->sg.trackerController()->isHalted()) {
+            try {
+                ctx->sg.stopTracker();
+                ctx->doc.SelectTrack((unsigned int)ctx->current_track);
+                ctx->sg.setDocument(&ctx->doc);
+                ctx->sg.trackerController()->startAt(0, 0);
+                ftm_set_mute_mask(ctx, ctx->last_mute_mask);
+                ctx->sg.startTracker();
+            } catch (...) {
+            }
+        }
         uint32_t chunk = stereo_frames - done;
         if (chunk > MAX_PULL_CHUNK) chunk = MAX_PULL_CHUNK;
         memset(ctx->mono_scratch.data(), 0, chunk * sizeof(int16_t));

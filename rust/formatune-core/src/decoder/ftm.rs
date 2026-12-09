@@ -278,7 +278,7 @@ impl AudioDecoder for FtmDecoder {
                 let default_play = timing.intro_ms.saturating_add(timing.loop_ms.saturating_mul(2));
                 (None, Some(timing.intro_ms), Some(timing.loop_ms), default_play, Some(8_000))
             } else if timing.total_ms > 0 {
-                (Some(timing.total_ms), None, None, timing.total_ms, Some(1_000))
+                (Some(timing.total_ms), None, None, timing.total_ms, Some(0))
             } else {
                 (None, None, None, 150_000, Some(8_000))
             };
@@ -952,5 +952,143 @@ mod tests {
         let mut out = vec![0i16; 4096 * 2];
         dec.render_i16(&mut out)
             .expect("should render safely across DPCM/VRC7 edge cases and C00 halt");
+    }
+
+    fn build_minimal_2a03_ext_song(exp_chip: u8, channels: usize, pat_len: i32, patterns_payload: &[u8]) -> Vec<u8> {
+        let mut occ = Vec::new();
+        occ.extend_from_slice(b"FamiTracker Module");
+        occ.extend_from_slice(&0x0440u32.to_le_bytes());
+
+        let mut info = vec![0u8; 96];
+        info[..8].copy_from_slice(b"LoopFix!");
+        push_block(&mut occ, "INFO", 1, &info);
+
+        let mut params = Vec::new();
+        params.push(exp_chip);
+        params.extend_from_slice(&(channels as i32).to_le_bytes());
+        params.extend_from_slice(&0i32.to_le_bytes());
+        params.extend_from_slice(&0i32.to_le_bytes());
+        params.extend_from_slice(&1i32.to_le_bytes());
+        params.extend_from_slice(&4i32.to_le_bytes());
+        params.extend_from_slice(&16i32.to_le_bytes());
+        params.extend_from_slice(&32i32.to_le_bytes());
+        push_block(&mut occ, "PARAMS", 6, &params);
+
+        let mut header = Vec::new();
+        header.push(0u8);
+        header.extend_from_slice(b"Main\0");
+        for ch in 0..channels {
+            header.push(ch as u8);
+            header.push(0u8);
+        }
+        push_block(&mut occ, "HEADER", 3, &header);
+
+        let mut insts = Vec::new();
+        insts.extend_from_slice(&1i32.to_le_bytes());
+        insts.extend_from_slice(&0i32.to_le_bytes());
+        insts.push(1u8);
+        insts.extend_from_slice(&5i32.to_le_bytes());
+        insts.extend_from_slice(&[0u8; 10]);
+        insts.extend_from_slice(&[0u8; 8 * 12 * 3]);
+        insts.extend_from_slice(&5u32.to_le_bytes());
+        insts.extend_from_slice(b"Pulse");
+        push_block(&mut occ, "INSTRUMENTS", 6, &insts);
+
+        push_block(&mut occ, "SEQUENCES", 6, &0i32.to_le_bytes());
+
+        let mut frames = Vec::new();
+        frames.extend_from_slice(&1i32.to_le_bytes());
+        frames.extend_from_slice(&6i32.to_le_bytes());
+        frames.extend_from_slice(&150i32.to_le_bytes()); // 100ms/row
+        frames.extend_from_slice(&pat_len.to_le_bytes());
+        frames.extend(std::iter::repeat_n(0u8, channels));
+        push_block(&mut occ, "FRAMES", 3, &frames);
+
+        push_block(&mut occ, "PATTERNS", 5, patterns_payload);
+        push_block(&mut occ, "DPCM SAMPLES", 1, &0i32.to_le_bytes());
+
+        let mut end_id = [0u8; 16];
+        end_id[..3].copy_from_slice(b"END");
+        occ.extend_from_slice(&end_id);
+        occ
+    }
+
+    #[test]
+    fn ftm_concurrent_open_close_with_expansion_chips_does_not_uaf() {
+        let mut pats = Vec::new();
+        pats.extend_from_slice(&0i32.to_le_bytes());
+        pats.extend_from_slice(&0i32.to_le_bytes());
+        pats.extend_from_slice(&0i32.to_le_bytes());
+        pats.extend_from_slice(&1i32.to_le_bytes());
+        pats.extend_from_slice(&0i32.to_le_bytes());
+        pats.extend_from_slice(&[1u8, 4u8, 0u8, 15u8, 0u8, 0u8]);
+        // VRC6 (0x01) + FDS (0x04) -> 9 channels (5 + 3 + 1)
+        let bytes = build_minimal_2a03_ext_song(0x01 | 0x04, 9, 16, &pats);
+
+        let mut dec1 = FtmDecoder::open_bytes(&bytes, 44_100, "uaf1.0cc").expect("open dec1");
+        let mut out1 = vec![0i16; 2048 * 2];
+        dec1.render_i16(&mut out1).expect("render dec1 before dec2");
+
+        {
+            let mut dec2 = FtmDecoder::open_bytes(&bytes, 44_100, "uaf2.0cc").expect("open dec2");
+            let mut out2 = vec![0i16; 2048 * 2];
+            dec2.render_i16(&mut out2).expect("render dec2");
+        } // dec2 drops here; dec1's CAPU must still not reference dec2's freed CExternal pointers
+
+        out1.fill(0);
+        dec1.render_i16(&mut out1).expect("render dec1 after dec2 drop");
+        let peak = out1.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0);
+        assert!(peak > 0, "expected dec1 audio after dec2 drop without UAF");
+    }
+
+    #[test]
+    fn ftm_cxx_halt_restarts_cleanly_instead_of_going_silent() {
+        // 4 rows = 400ms before C00 halt on row 3
+        let mut pats = Vec::new();
+        pats.extend_from_slice(&0i32.to_le_bytes());
+        pats.extend_from_slice(&0i32.to_le_bytes());
+        pats.extend_from_slice(&0i32.to_le_bytes());
+        pats.extend_from_slice(&2i32.to_le_bytes());
+        pats.extend_from_slice(&0i32.to_le_bytes()); // row 0: C-4
+        pats.extend_from_slice(&[1u8, 4u8, 0u8, 15u8, 0u8, 0u8]);
+        pats.extend_from_slice(&3i32.to_le_bytes()); // row 3: C00 halt (EF_HALT = 4)
+        pats.extend_from_slice(&[0u8, 0u8, 64u8, 16u8, 4u8, 0u8]);
+        let bytes = build_minimal_2a03_ext_song(0, 5, 8, &pats);
+
+        let mut dec = FtmDecoder::open_bytes(&bytes, 44_100, "cxx_restart.0cc").expect("open cxx_restart");
+        assert_eq!(dec.track_metadata(0).fade_length_ms, Some(0));
+
+        // Render 1.5s (~66,150 frames): first half covers 0..750ms (past 400ms halt), second half covers restart
+        let mut first = vec![0i16; 33_075 * 2];
+        let mut second = vec![0i16; 33_075 * 2];
+        dec.render_i16(&mut first).expect("render first half");
+        dec.render_i16(&mut second).expect("render second half past halt");
+        let peak_second = second.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0);
+        assert!(peak_second > 0, "expected restarted audio after C00 halt instead of silence");
+    }
+
+    #[test]
+    fn ftm_no_loop_point_wrap_resets_volume_slide_and_keeps_audio() {
+        // 4 rows = 400ms, no Bxx/Cxx; row 0 plays C-4 with Vol=0x10 (no vol col),
+        // row 1..3 runs A0F (EF_VOLUME_SLIDE = 22) sliding channel volume to 0.
+        let mut pats = Vec::new();
+        pats.extend_from_slice(&0i32.to_le_bytes());
+        pats.extend_from_slice(&0i32.to_le_bytes());
+        pats.extend_from_slice(&0i32.to_le_bytes());
+        pats.extend_from_slice(&2i32.to_le_bytes());
+        pats.extend_from_slice(&0i32.to_le_bytes()); // row 0: C-4 inst 0, Vol=0x10 (absent!)
+        pats.extend_from_slice(&[1u8, 4u8, 0u8, 0x10u8, 0u8, 0u8]);
+        pats.extend_from_slice(&1i32.to_le_bytes()); // row 1: A0F volume slide down to 0
+        pats.extend_from_slice(&[0u8, 0u8, 64u8, 0x10u8, 22u8, 0x0Fu8]);
+        let bytes = build_minimal_2a03_ext_song(0, 5, 4, &pats);
+
+        let mut dec = FtmDecoder::open_bytes(&bytes, 44_100, "wrap_reset.0cc").expect("open wrap_reset");
+        // Skip first loop (400ms = 17,640 frames), then render Frame 0 Row 0 of loop 2
+        let mut loop1 = vec![0i16; 17_640 * 2];
+        let mut loop2 = vec![0i16; 4_410 * 2]; // first 100ms of loop 2 (Frame 0 Row 0)
+        dec.render_i16(&mut loop1).expect("render loop 1");
+        dec.render_i16(&mut loop2).expect("render loop 2 start");
+        let peak2 = loop2.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0);
+        assert!(peak2 > 0, "expected audible note on loop 2 after volume slide to 0 in loop 1");
     }
 }

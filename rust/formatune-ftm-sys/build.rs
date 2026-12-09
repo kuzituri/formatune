@@ -248,6 +248,10 @@ fn main() {
     patch_file(&core_dir.join("SoundGen.cpp"), |s| {
         let out = s
             .replace(
+                "void SoundGen::requestFrame()\n{\n\trunFrame();",
+                "void SoundGen::requestFrame()\n{\n\trunFrame();\n\n\tif (ftm_take_natural_wrap(m_pDocument)) {\n\t\tsetupChannels();\n\t}",
+            )
+            .replace(
                 "\t// Create all kinds of channels\n\tcreateChannels();",
                 "\tm_iChannels = 0;\n\tm_channels = 0;\n\tmemset(m_pActiveTrackerChannels, 0, sizeof(m_pActiveTrackerChannels));\n\t// Create all kinds of channels\n\tcreateChannels();",
             )
@@ -281,10 +285,54 @@ fn main() {
             );
         assert!(
             out.contains("memset(m_pActiveTrackerChannels, 0, sizeof(m_pActiveTrackerChannels));")
+                && out.contains("if (ftm_take_natural_wrap(m_pDocument))")
                 && out.contains("m_pTrackerChannels[i] = new CTrackerChannel;")
                 && out.contains("if (c < 64) idx[c++] = off;")
                 && out.contains("int docCh = i;"),
             "SoundGen.cpp patches did not apply"
+        );
+        out
+    });
+
+    // 6b. Patch APU/APU.cpp to remove global `static std::vector<CExternal*> ExChips` (use-after-free across CAPU instances)
+    // and `static uint32 Time, i;`
+    patch_file(&apu_dir.join("APU.cpp"), |s| {
+        let out = s
+            .replace(
+                "static std::vector<CExternal*> ExChips;\n",
+                "",
+            )
+            .replace(
+                "\tstatic uint32 Time, i;\n",
+                "\tuint32 Time, i;\n",
+            )
+            .replace(
+                "\t\tfor (std::vector<CExternal*>::iterator iter = ExChips.begin(); iter != ExChips.end(); ++iter)\n\t\t{\n\t\t\t(*iter)->Process(Time);\n\t\t}",
+                "\t\tif (m_iExternalSoundChip & SNDCHIP_VRC6) m_pVRC6->Process(Time);\n\t\tif (m_iExternalSoundChip & SNDCHIP_VRC7) m_pVRC7->Process(Time);\n\t\tif (m_iExternalSoundChip & SNDCHIP_FDS) m_pFDS->Process(Time);\n\t\tif (m_iExternalSoundChip & SNDCHIP_MMC5) m_pMMC5->Process(Time);\n\t\tif (m_iExternalSoundChip & SNDCHIP_N106) m_pN106->Process(Time);",
+            )
+            .replace(
+                "\tfor (std::vector<CExternal*>::iterator iter = ExChips.begin(); iter != ExChips.end(); ++iter)\n\t{\n\t\t(*iter)->EndFrame();\n\t}",
+                "\tif (m_iExternalSoundChip & SNDCHIP_VRC6) m_pVRC6->EndFrame();\n\tif (m_iExternalSoundChip & SNDCHIP_VRC7) m_pVRC7->EndFrame();\n\tif (m_iExternalSoundChip & SNDCHIP_FDS) m_pFDS->EndFrame();\n\tif (m_iExternalSoundChip & SNDCHIP_MMC5) m_pMMC5->EndFrame();\n\tif (m_iExternalSoundChip & SNDCHIP_N106) m_pN106->EndFrame();",
+            )
+            .replace(
+                "\tfor (std::vector<CExternal*>::iterator iter = ExChips.begin(); iter != ExChips.end(); ++iter)\n\t{\n\t\t(*iter)->Reset();\n\t}",
+                "\tif (m_iExternalSoundChip & SNDCHIP_VRC6) m_pVRC6->Reset();\n\tif (m_iExternalSoundChip & SNDCHIP_VRC7) m_pVRC7->Reset();\n\tif (m_iExternalSoundChip & SNDCHIP_FDS) m_pFDS->Reset();\n\tif (m_iExternalSoundChip & SNDCHIP_MMC5) m_pMMC5->Reset();\n\tif (m_iExternalSoundChip & SNDCHIP_N106) m_pN106->Reset();",
+            )
+            .replace(
+                "\tExChips.clear();\n\n\tif (Chip & SNDCHIP_VRC6)\n\t\tExChips.push_back(m_pVRC6);\n\tif (Chip & SNDCHIP_VRC7)\n\t\tExChips.push_back(m_pVRC7);\n\tif (Chip & SNDCHIP_FDS)\n\t\tExChips.push_back(m_pFDS);\n\tif (Chip & SNDCHIP_MMC5)\n\t\tExChips.push_back(m_pMMC5);\n\tif (Chip & SNDCHIP_N106)\n\t\tExChips.push_back(m_pN106);\n//\tif (Chip & SNDCHIP_S5B)\n//\t\tExChips.push_back(m_pS5B);",
+                "\t/* Per-instance m_iExternalSoundChip avoids cross-instance UAF */",
+            )
+            .replace(
+                "\tfor (std::vector<CExternal*>::iterator iter = ExChips.begin(); iter != ExChips.end(); ++iter)\n\t{\n\t\t(*iter)->Write(Address, Value);\n\t}",
+                "\tif (m_iExternalSoundChip & SNDCHIP_VRC6) m_pVRC6->Write(Address, Value);\n\tif (m_iExternalSoundChip & SNDCHIP_VRC7) m_pVRC7->Write(Address, Value);\n\tif (m_iExternalSoundChip & SNDCHIP_FDS) m_pFDS->Write(Address, Value);\n\tif (m_iExternalSoundChip & SNDCHIP_MMC5) m_pMMC5->Write(Address, Value);\n\tif (m_iExternalSoundChip & SNDCHIP_N106) m_pN106->Write(Address, Value);",
+            )
+            .replace(
+                "\tfor (std::vector<CExternal*>::iterator iter = ExChips.begin(); iter != ExChips.end(); ++iter)\n\t{\n\t\tif (!Mapped)\n\t\t\tValue = (*iter)->Read(Address, Mapped);\n\t}",
+                "\tif (!Mapped && (m_iExternalSoundChip & SNDCHIP_VRC6)) Value = m_pVRC6->Read(Address, Mapped);\n\tif (!Mapped && (m_iExternalSoundChip & SNDCHIP_VRC7)) Value = m_pVRC7->Read(Address, Mapped);\n\tif (!Mapped && (m_iExternalSoundChip & SNDCHIP_FDS)) Value = m_pFDS->Read(Address, Mapped);\n\tif (!Mapped && (m_iExternalSoundChip & SNDCHIP_MMC5)) Value = m_pMMC5->Read(Address, Mapped);\n\tif (!Mapped && (m_iExternalSoundChip & SNDCHIP_N106)) Value = m_pN106->Read(Address, Mapped);",
+            );
+        assert!(
+            !out.contains("ExChips") && !out.contains("static uint32 Time, i;"),
+            "APU.cpp patches did not apply"
         );
         out
     });
@@ -370,6 +418,17 @@ void TrackerController::playRow()
 
 	m_frame = (m_jumpFrame < num_frames) ? m_jumpFrame : 0;
 	m_row = (m_jumpRow < pattern_length) ? m_jumpRow : 0;
+
+	if (m_elapsedFrames == 999999u && m_frame == 0 && m_row == 0) {
+		/* Natural wrap from end of last frame: restore initial tempo/speed/groove & mark channel reset */
+		m_elapsedFrames = 0;
+		unsigned int initSpeed = m_document->GetSongSpeed();
+		ftm_groove_init_track(m_document, track, initSpeed, &initSpeed);
+		m_tempo = m_document->GetSongTempo();
+		m_speed = (initSpeed == 0) ? 6 : initSpeed;
+		m_tempoDecrement = compute_tempo_decrement(m_document, m_tempo, m_speed);
+		ftm_mark_natural_wrap(m_document);
+	}
 
 	{
 		unsigned int stepSpeed = 0;
@@ -466,6 +525,8 @@ void TrackerController::playRow()
 			if (m_jumpFrame >= num_frames)
 			{
 				m_jumpFrame = 0;
+				/* Sentinel triggers clean tempo/groove/channel reset at start of Frame 0 Row 0 */
+				m_elapsedFrames = 999999u;
 			}
 		}
 	}
@@ -567,6 +628,10 @@ void TrackerController::setMuted(int channel_offset, bool mute)
     patch_file(&core_dir.join("ChannelHandler.cpp"), |s| {
         let out = s
             .replace(
+                "\tm_iVolume += (m_iVolSlide & 0xF0) >> 4;\n\tif (m_iVolume < 0)\n\t\tm_iVolume = MAX_VOL;",
+                "\tm_iVolume += (m_iVolSlide & 0xF0) >> 4;\n\tif (m_iVolume > MAX_VOL)\n\t\tm_iVolume = MAX_VOL;",
+            )
+            .replace(
                 "\tm_iPortaTo = TriggerNote(m_iNote);",
                 "\tif (m_iNote < 0) m_iNote = 0;\n\tif (m_iNote >= NOTE_COUNT) m_iNote = NOTE_COUNT - 1;\n\tm_iPortaTo = TriggerNote(m_iNote);",
             )
@@ -594,6 +659,7 @@ void TrackerController::setMuted(int channel_offset, bool mute)
             );
         assert!(
             out.contains("if (m_iPitch != 0 && m_iNote > 0 && m_iNote < NOTE_COUNT")
+                && out.contains("if (m_iVolume > MAX_VOL)")
                 && out.contains("if (m_pVibratoTable == NULL)")
                 && out.contains("if (pSequence == NULL || Index < 0 || Index >= SEQ_COUNT)")
                 && out.contains("if (pSeq == NULL || Index < 0 || Index >= SEQ_COUNT)"),

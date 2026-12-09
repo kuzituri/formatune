@@ -36,6 +36,8 @@ bool ftm_groove_init_track(const void *doc, unsigned int track, unsigned int fra
 bool ftm_groove_select(const void *doc, unsigned int groove_idx, unsigned int *out_speed);
 void ftm_groove_disable(const void *doc);
 bool ftm_groove_next_speed(const void *doc, unsigned int *out_speed);
+void ftm_mark_natural_wrap(const void *doc);
+bool ftm_take_natural_wrap(const void *doc);
 }
 #endif
 
