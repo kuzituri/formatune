@@ -18,7 +18,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 
-DEFAULT_MODEL = "gemini-2.5-flash"
+DEFAULT_MODEL = "gemini-3.5-flash-lite"
 API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
 FORMAT_SPEC_RE = re.compile(r"%(?:\d+\$)?[+\-# 0,(]*\d*(?:\.\d+)?[sdfoxXc]|%%")
 

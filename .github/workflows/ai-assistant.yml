@@ -44,7 +44,7 @@ jobs:
       - name: Run Gemini helper (${{ inputs.mode }})
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'gemini-2.5-flash' }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'gemini-3.5-flash-lite' }}
         run: |
           set -euo pipefail
           case "${{ inputs.mode }}" in
@@ -57,7 +57,7 @@ jobs:
                 --output ai-output.md \
                 --fallback-on-error
               if [ ! -f ai-output.md ]; then
-                printf '## Release Notes Preview (%s)\n\n`GEMINI_API_KEY` 未設定のためプレビューをスキップしました。\n' "${{ inputs.tag_label }}" > ai-output.md
+                printf '## Release Notes Preview (%s)\n\nGemini API 呼び出しをスキップまたは失敗しました（ログを確認してください）。\n' "${{ inputs.tag_label }}" > ai-output.md
               fi
               ;;
             review-commit)
@@ -71,6 +71,7 @@ jobs:
               exit 1
               ;;
           esac
+          echo "Generated $(wc -c < ai-output.md) bytes"
           cat ai-output.md >> "$GITHUB_STEP_SUMMARY"
 
   comment:
@@ -90,7 +91,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'gemini-2.5-flash' }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'gemini-3.5-flash-lite' }}
           COMMENT_BODY: ${{ github.event.comment.body }}
           ISSUE_NUMBER: ${{ github.event.issue.number }}
           IS_PR: ${{ github.event.issue.pull_request != null }}
