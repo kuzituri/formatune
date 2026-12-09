@@ -1,0 +1,118 @@
+name: AI Assistant (Gemini)
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Task to run'
+        required: true
+        default: 'check-i18n'
+        type: choice
+        options:
+          - check-i18n
+          - release-notes-preview
+          - review-commit
+      target_ref:
+        description: 'Commit/ref for review-commit mode (e.g. HEAD or sha)'
+        required: false
+        default: 'HEAD'
+        type: string
+      tag_label:
+        description: 'Tag name for release-notes-preview mode (e.g. v0.1.0-beta.2)'
+        required: false
+        default: 'v0.1.0-beta.2'
+        type: string
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+
+jobs:
+  manual:
+    name: Manual Gemini Task
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Run Gemini helper (${{ inputs.mode }})
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'gemini-2.5-flash' }}
+        run: |
+          set -euo pipefail
+          case "${{ inputs.mode }}" in
+            check-i18n)
+              python3 .github/scripts/gemini_helper.py check-i18n --output ai-output.md
+              ;;
+            release-notes-preview)
+              python3 .github/scripts/gemini_helper.py release-notes \
+                --tag "${{ inputs.tag_label }}" \
+                --output ai-output.md \
+                --fallback-on-error
+              if [ ! -f ai-output.md ]; then
+                printf '## Release Notes Preview (%s)\n\n`GEMINI_API_KEY` 未設定のためプレビューをスキップしました。\n' "${{ inputs.tag_label }}" > ai-output.md
+              fi
+              ;;
+            review-commit)
+              python3 .github/scripts/gemini_helper.py review \
+                --head "${{ inputs.target_ref }}" \
+                --output ai-output.md \
+                --fallback-on-error
+              ;;
+            *)
+              echo "Unknown mode: ${{ inputs.mode }}" >&2
+              exit 1
+              ;;
+          esac
+          cat ai-output.md >> "$GITHUB_STEP_SUMMARY"
+
+  comment:
+    name: Comment Triggered Gemini Task
+    if: >
+      github.event_name == 'issue_comment' &&
+      github.actor == github.repository_owner &&
+      startsWith(github.event.comment.body, '/gemini')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Run requested /gemini command
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'gemini-2.5-flash' }}
+          COMMENT_BODY: ${{ github.event.comment.body }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          IS_PR: ${{ github.event.issue.pull_request != null }}
+        run: |
+          set -euo pipefail
+          CMD="$(echo "$COMMENT_BODY" | awk '{print $2}')"
+          if [ "$CMD" = "review" ]; then
+            if [ "$IS_PR" != "true" ]; then
+              printf '`/gemini review` は Pull Request 上のコメントで実行してください（i18n チェックは `/gemini i18n`）。\n' > reply.md
+            else
+              BASE_SHA="$(gh pr view "$ISSUE_NUMBER" --json baseRefOid -q '.baseRefOid')"
+              HEAD_SHA="$(gh pr view "$ISSUE_NUMBER" --json headRefOid -q '.headRefOid')"
+              git fetch origin "$BASE_SHA" "$HEAD_SHA"
+              python3 .github/scripts/gemini_helper.py review \
+                --base "$BASE_SHA" \
+                --head "$HEAD_SHA" \
+                --output reply.md \
+                --fallback-on-error
+            fi
+          elif [ "$CMD" = "i18n" ]; then
+            python3 .github/scripts/gemini_helper.py check-i18n --output reply.md
+          else
+            printf '利用可能なコマンド:\n- `/gemini review` (PR 差分レビュー)\n- `/gemini i18n` (strings.xml 日英キー・書式チェック)\n' > reply.md
+          fi
+          gh issue comment "$ISSUE_NUMBER" --body-file reply.md

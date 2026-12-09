@@ -140,8 +140,37 @@ jobs:
           path: release-assets/*
           retention-days: 30
 
-      - name: Publish GitHub Release
+      - name: Generate AI Release Notes (Gemini)
+        id: ai_notes
         if: startsWith(github.ref, 'refs/tags/v') || inputs.tag != ''
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'gemini-2.5-flash' }}
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/gemini_helper.py release-notes \
+            --tag "${{ steps.meta.outputs.tag }}" \
+            --output release-notes.md \
+            --fallback-on-error
+          if [ -s release-notes.md ]; then
+            echo "has_notes=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_notes=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Publish GitHub Release (AI Release Notes)
+        if: (startsWith(github.ref, 'refs/tags/v') || inputs.tag != '') && steps.ai_notes.outputs.has_notes == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: Formatune ${{ steps.meta.outputs.tag }}
+          prerelease: ${{ contains(steps.meta.outputs.tag, '-') }}
+          body_path: release-notes.md
+          generate_release_notes: false
+          files: release-assets/*
+
+      - name: Publish GitHub Release (Default Notes Fallback)
+        if: (startsWith(github.ref, 'refs/tags/v') || inputs.tag != '') && steps.ai_notes.outputs.has_notes != 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
