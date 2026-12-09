@@ -17,6 +17,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
@@ -30,6 +31,7 @@ import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.FilledTonalButton
@@ -77,6 +79,8 @@ fun LibraryScreen(
     onToggleShowAllFiles: (Boolean) -> Unit,
     onSelectItem: (LibraryItem) -> Unit,
     onToggleFavorite: (String) -> Unit,
+    onAddToPlaylist: (LibraryItem) -> Unit = {},
+    onAddAllToPlaylist: (List<LibraryItem>) -> Unit = {},
     onOpenFile: () -> Unit,
     onAddFolder: () -> Unit,
 ) {
@@ -108,6 +112,9 @@ fun LibraryScreen(
     }
     val trackCount = remember(filteredEntries) {
         filteredEntries.count { it is BrowserEntry.Track }
+    }
+    val visibleTracks = remember(filteredEntries) {
+        filteredEntries.filterIsInstance<BrowserEntry.Track>().map { it.item }
     }
 
     LazyColumn(
@@ -259,7 +266,9 @@ fun LibraryScreen(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -295,6 +304,19 @@ fun LibraryScreen(
                             selected = showAllFiles,
                             onClick = { onToggleShowAllFiles(!showAllFiles) },
                             label = { Text(stringResource(R.string.library_all_files)) },
+                        )
+                    }
+                    if (visibleTracks.isNotEmpty()) {
+                        AssistChip(
+                            onClick = { onAddAllToPlaylist(visibleTracks) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                                    contentDescription = stringResource(R.string.cd_add_to_playlist),
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            },
+                            label = { Text(stringResource(R.string.library_add_all_to_playlist)) },
                         )
                     }
                 }
@@ -372,6 +394,7 @@ fun LibraryScreen(
                             onSelectItem(item)
                         },
                         onToggleFavorite = { onToggleFavorite(item.id) },
+                        onAddToPlaylist = { onAddToPlaylist(item) },
                     )
                 }
             }
@@ -468,6 +491,7 @@ private fun TrackRowCard(
     isContainer: Boolean = false,
     onClick: () -> Unit,
     onToggleFavorite: () -> Unit,
+    onAddToPlaylist: () -> Unit,
 ) {
     ElevatedCard(
         shape = RoundedCornerShape(16.dp),
@@ -539,6 +563,18 @@ private fun TrackRowCard(
                     } else {
                         MaterialTheme.colorScheme.onSurfaceVariant
                     },
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+
+            IconButton(
+                onClick = onAddToPlaylist,
+                modifier = Modifier.size(34.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                    contentDescription = stringResource(R.string.cd_add_to_playlist),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(18.dp),
                 )
             }

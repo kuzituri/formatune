@@ -12,6 +12,9 @@ import com.formatune.app.data.BrowserEntry
 import com.formatune.app.data.BrowserLocation
 import com.formatune.app.data.LibraryItem
 import com.formatune.app.data.MusicLibrary
+import com.formatune.app.data.Playlist
+import com.formatune.app.data.PlaylistEntry
+import com.formatune.app.data.PlaylistRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -45,6 +48,7 @@ object AudioPlayerController {
         val stereoDepth: Double = 0.2,
         val echoEnabled: Boolean = true,
         val showAllFiles: Boolean = false,
+        val shuffleEnabled: Boolean = false,
     )
 
     @Serializable
@@ -61,6 +65,8 @@ object AudioPlayerController {
         val parentDocumentId: String? = null,
         val subtrackIndex: Int? = null,
         val positionMs: Long = 0L,
+        val activePlaylistId: String? = null,
+        val activePlaylistEntryId: String? = null,
     )
 
     private val persistJson = Json {
@@ -122,6 +128,21 @@ object AudioPlayerController {
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
 
+    private val _playlists = MutableStateFlow<List<Playlist>>(emptyList())
+    val playlists: StateFlow<List<Playlist>> = _playlists.asStateFlow()
+
+    private val _activePlaylistId = MutableStateFlow<String?>(null)
+    val activePlaylistId: StateFlow<String?> = _activePlaylistId.asStateFlow()
+
+    private val _activePlaylistEntryId = MutableStateFlow<String?>(null)
+    val activePlaylistEntryId: StateFlow<String?> = _activePlaylistEntryId.asStateFlow()
+
+    private val _shuffleEnabled = MutableStateFlow(false)
+    val shuffleEnabled: StateFlow<Boolean> = _shuffleEnabled.asStateFlow()
+
+    @Volatile
+    private var shuffledEntryIds: List<String> = emptyList()
+
     fun ensureInitialized(context: Context) {
         if (!initialized.compareAndSet(false, true)) return
         appContext = context.applicationContext
@@ -133,6 +154,7 @@ object AudioPlayerController {
         loadPersistedDecoderSettings()
         loadPersistedPlaybackSettings()
         _favoriteIds.value = MusicLibrary.getFavoriteIds(appContext)
+        _playlists.value = PlaylistRepository.loadPlaylists(appContext)
 
         refreshCurrentFolder()
         startAudioThread()
@@ -448,6 +470,7 @@ object AudioPlayerController {
             stereoDepth = cfg.stereoDepth,
             echoEnabled = cfg.echoEnabled,
             showAllFiles = _showAllFiles.value,
+            shuffleEnabled = _shuffleEnabled.value,
         )
         runCatching {
             val encoded = persistJson.encodeToString(settings)
@@ -464,6 +487,7 @@ object AudioPlayerController {
         runCatching {
             val settings = persistJson.decodeFromString<PersistedPlayerSettings>(raw)
             _showAllFiles.value = settings.showAllFiles
+            _shuffleEnabled.value = settings.shuffleEnabled
             engine.setLinkTempoPitch(settings.linkTempoPitch)
             if (settings.linkTempoPitch) {
                 engine.setTempo(settings.tempo)
@@ -487,6 +511,8 @@ object AudioPlayerController {
         val snap = engine.getSnapshot()
         if (!snap.loaded) return
         val subIdx = snap.metadata.trackIndex
+        val plId = _activePlaylistId.value
+        val plEntryId = _activePlaylistEntryId.value
         val state = when (val src = item.source) {
             is LibraryItem.Source.BuiltinDemo -> PersistedTrackState(
                 id = item.id,
@@ -497,6 +523,8 @@ object AudioPlayerController {
                 sourceType = "demo",
                 subtrackIndex = subIdx,
                 positionMs = snap.positionMs,
+                activePlaylistId = plId,
+                activePlaylistEntryId = plEntryId,
             )
             is LibraryItem.Source.AssetSample -> PersistedTrackState(
                 id = item.id,
@@ -508,6 +536,8 @@ object AudioPlayerController {
                 assetPath = src.assetPath,
                 subtrackIndex = subIdx,
                 positionMs = snap.positionMs,
+                activePlaylistId = plId,
+                activePlaylistEntryId = plEntryId,
             )
             is LibraryItem.Source.ContentUri -> PersistedTrackState(
                 id = item.id,
@@ -521,6 +551,8 @@ object AudioPlayerController {
                 parentDocumentId = src.parentDocumentId,
                 subtrackIndex = subIdx,
                 positionMs = snap.positionMs,
+                activePlaylistId = plId,
+                activePlaylistEntryId = plEntryId,
             )
         }
         runCatching {
@@ -572,11 +604,25 @@ object AudioPlayerController {
             loadLibraryItem(MusicLibrary.BUILTIN_DEMO_ITEM, autoPlay = false)
             return
         }
+        val restoredPl = state.activePlaylistId?.let { plId ->
+            _playlists.value.firstOrNull { pl ->
+                pl.id == plId && pl.items.any { it.entryId == state.activePlaylistEntryId }
+            }
+        }
+        val keepPlaylist = restoredPl != null
+        if (restoredPl != null) {
+            _activePlaylistId.value = restoredPl.id
+            _activePlaylistEntryId.value = state.activePlaylistEntryId
+            if (_shuffleEnabled.value) {
+                rebuildShuffleOrder(restoredPl, state.activePlaylistEntryId)
+            }
+        }
         loadLibraryItem(
             item = item,
             autoPlay = false,
             initialPositionMs = state.positionMs.coerceAtLeast(0L),
             fallbackToDemoOnFailure = true,
+            preservePlaylistContext = keepPlaylist,
         )
     }
 
@@ -585,6 +631,7 @@ object AudioPlayerController {
         autoPlay: Boolean = true,
         initialPositionMs: Long = 0L,
         fallbackToDemoOnFailure: Boolean = false,
+        preservePlaylistContext: Boolean = false,
     ) {
         scope.launch(Dispatchers.IO) {
             val result = when (item.source) {
@@ -637,6 +684,11 @@ object AudioPlayerController {
                     }
                     currentItem = item
                     _activeLibraryId.value = item.id
+                    if (!preservePlaylistContext) {
+                        _activePlaylistId.value = null
+                        _activePlaylistEntryId.value = null
+                        shuffledEntryIds = emptyList()
+                    }
                     engine.setPlaying(autoPlay)
                     val snap = engine.getSnapshot()
                     _snapshot.value = snap
@@ -679,6 +731,7 @@ object AudioPlayerController {
     }
 
     fun nextTrack() {
+        if (advancePlaylist(+1)) return
         val snap = engine.getSnapshot()
         if (snap.loaded && snap.metadata.trackIndex + 1 < snap.metadata.trackCount) {
             selectSubtrack(snap.metadata.trackIndex + 1)
@@ -698,6 +751,7 @@ object AudioPlayerController {
             seekMs(0)
             return
         }
+        if (advancePlaylist(-1)) return
         if (snap.loaded && snap.metadata.trackIndex > 0) {
             selectSubtrack(snap.metadata.trackIndex - 1)
             return
@@ -708,6 +762,174 @@ object AudioPlayerController {
             val prevIdx = if (curIdx > 0) curIdx - 1 else items.lastIndex
             loadLibraryItem(items[prevIdx], autoPlay = true)
         }
+    }
+
+    private fun rebuildShuffleOrder(playlist: Playlist, anchorEntryId: String?) {
+        val ids = playlist.items.map { it.entryId }
+        if (ids.isEmpty()) {
+            shuffledEntryIds = emptyList()
+            return
+        }
+        shuffledEntryIds = if (anchorEntryId != null && anchorEntryId in ids) {
+            listOf(anchorEntryId) + ids.filter { it != anchorEntryId }.shuffled()
+        } else {
+            ids.shuffled()
+        }
+    }
+
+    private fun orderedEntriesFor(playlist: Playlist): List<PlaylistEntry> {
+        if (!_shuffleEnabled.value) return playlist.items
+        val byId = playlist.items.associateBy { it.entryId }
+        val valid = shuffledEntryIds.mapNotNull { byId[it] }
+        if (valid.size == playlist.items.size) return valid
+        rebuildShuffleOrder(playlist, _activePlaylistEntryId.value)
+        return shuffledEntryIds.mapNotNull { byId[it] }
+    }
+
+    private fun advancePlaylist(delta: Int): Boolean {
+        val plId = _activePlaylistId.value ?: return false
+        val pl = _playlists.value.firstOrNull { it.id == plId }
+        if (pl == null || pl.items.isEmpty()) {
+            _activePlaylistId.value = null
+            _activePlaylistEntryId.value = null
+            shuffledEntryIds = emptyList()
+            return false
+        }
+        val ordered = orderedEntriesFor(pl)
+        val curIdx = ordered.indexOfFirst { it.entryId == _activePlaylistEntryId.value }
+        val nextIdx = if (curIdx < 0) 0 else ((curIdx + delta) % ordered.size + ordered.size) % ordered.size
+        val nextEntry = ordered[nextIdx]
+        val nextItem = nextEntry.toLibraryItem() ?: return false
+        _activePlaylistEntryId.value = nextEntry.entryId
+        loadLibraryItem(nextItem, autoPlay = true, preservePlaylistContext = true)
+        return true
+    }
+
+    fun setShuffleEnabled(enabled: Boolean) {
+        _shuffleEnabled.value = enabled
+        val pl = _activePlaylistId.value?.let { id -> _playlists.value.firstOrNull { it.id == id } }
+        if (pl != null && enabled) {
+            rebuildShuffleOrder(pl, _activePlaylistEntryId.value)
+        } else if (!enabled) {
+            shuffledEntryIds = emptyList()
+        }
+        persistPlaybackSettings()
+    }
+
+    fun playPlaylist(playlistId: String, startEntryIndex: Int = 0, shuffle: Boolean? = null) {
+        val pl = _playlists.value.firstOrNull { it.id == playlistId } ?: return
+        if (pl.items.isEmpty()) {
+            _statusMessage.value = "Playlist \"${pl.name}\" is empty"
+            return
+        }
+        val effectiveShuffle = shuffle ?: _shuffleEnabled.value
+        _shuffleEnabled.value = effectiveShuffle
+        val safeIdx = startEntryIndex.coerceIn(0, pl.items.lastIndex)
+        val startEntry = if (shuffle == true && startEntryIndex == 0) {
+            pl.items.random()
+        } else {
+            pl.items[safeIdx]
+        }
+        val item = startEntry.toLibraryItem() ?: return
+        _activePlaylistId.value = pl.id
+        _activePlaylistEntryId.value = startEntry.entryId
+        if (effectiveShuffle) {
+            rebuildShuffleOrder(pl, startEntry.entryId)
+        } else {
+            shuffledEntryIds = emptyList()
+        }
+        persistPlaybackSettings()
+        loadLibraryItem(item, autoPlay = true, preservePlaylistContext = true)
+    }
+
+    fun createPlaylist(name: String): Playlist? {
+        if (!::appContext.isInitialized) return null
+        val (updated, created) = PlaylistRepository.createPlaylist(_playlists.value, name)
+        _playlists.value = updated
+        PlaylistRepository.savePlaylists(appContext, updated)
+        return created
+    }
+
+    fun renamePlaylist(playlistId: String, newName: String) {
+        if (!::appContext.isInitialized) return
+        val updated = PlaylistRepository.renamePlaylist(_playlists.value, playlistId, newName)
+        _playlists.value = updated
+        PlaylistRepository.savePlaylists(appContext, updated)
+    }
+
+    fun deletePlaylist(playlistId: String) {
+        if (!::appContext.isInitialized) return
+        val updated = PlaylistRepository.deletePlaylist(_playlists.value, playlistId)
+        _playlists.value = updated
+        PlaylistRepository.savePlaylists(appContext, updated)
+        if (_activePlaylistId.value == playlistId) {
+            _activePlaylistId.value = null
+            _activePlaylistEntryId.value = null
+            shuffledEntryIds = emptyList()
+            persistPlaybackState()
+        }
+    }
+
+    fun addLibraryItemToPlaylist(playlistId: String, item: LibraryItem) {
+        addLibraryItemsToPlaylist(playlistId, listOf(item))
+    }
+
+    fun addLibraryItemsToPlaylist(playlistId: String, items: List<LibraryItem>) {
+        if (!::appContext.isInitialized || items.isEmpty()) return
+        val entries = items.map { PlaylistEntry.fromLibraryItem(it) }
+        val updated = PlaylistRepository.addEntries(_playlists.value, playlistId, entries)
+        _playlists.value = updated
+        PlaylistRepository.savePlaylists(appContext, updated)
+        val plName = updated.firstOrNull { it.id == playlistId }?.name ?: "Playlist"
+        _statusMessage.value = if (entries.size == 1) {
+            "Added \"${entries.first().title}\" to $plName"
+        } else {
+            "Added ${entries.size} tracks to $plName"
+        }
+    }
+
+    fun addCurrentTrackToPlaylist(playlistId: String) {
+        if (!::appContext.isInitialized) return
+        val item = currentItem ?: return
+        val snap = engine.getSnapshot()
+        val entry = if (snap.loaded && snap.metadata.trackCount > 1) {
+            val sub = snap.metadata.trackIndex
+            val songTitle = snap.metadata.song.ifBlank { item.title }
+            val subDesc = listOfNotNull(
+                snap.metadata.game.takeIf { it.isNotBlank() && it != songTitle },
+                item.fileName,
+            ).joinToString(" • ")
+            PlaylistEntry.fromLibraryItem(
+                item = item,
+                overrideTitle = songTitle,
+                overrideSubtitle = subDesc.ifBlank { item.subtitle },
+                overrideSubtrackIndex = sub,
+            )
+        } else {
+            PlaylistEntry.fromLibraryItem(item)
+        }
+        val updated = PlaylistRepository.addEntries(_playlists.value, playlistId, listOf(entry))
+        _playlists.value = updated
+        PlaylistRepository.savePlaylists(appContext, updated)
+        val plName = updated.firstOrNull { it.id == playlistId }?.name ?: "Playlist"
+        _statusMessage.value = "Added \"${entry.title}\" to $plName"
+    }
+
+    fun removePlaylistEntry(playlistId: String, entryId: String) {
+        if (!::appContext.isInitialized) return
+        val updated = PlaylistRepository.removeEntry(_playlists.value, playlistId, entryId)
+        _playlists.value = updated
+        PlaylistRepository.savePlaylists(appContext, updated)
+        if (_activePlaylistId.value == playlistId && _activePlaylistEntryId.value == entryId) {
+            _activePlaylistEntryId.value = null
+        }
+    }
+
+    fun movePlaylistEntry(playlistId: String, fromIndex: Int, toIndex: Int) {
+        if (!::appContext.isInitialized) return
+        val updated = PlaylistRepository.moveEntry(_playlists.value, playlistId, fromIndex, toIndex)
+        _playlists.value = updated
+        PlaylistRepository.savePlaylists(appContext, updated)
     }
 
     fun seekMs(ms: Long) {
@@ -849,6 +1071,7 @@ object AudioPlayerController {
     }
 
     private fun onTrackEnded() {
+        if (advancePlaylist(+1)) return
         val snap = engine.getSnapshot()
         if (snap.metadata.trackIndex + 1 < snap.metadata.trackCount) {
             engine.selectTrack(snap.metadata.trackIndex + 1)

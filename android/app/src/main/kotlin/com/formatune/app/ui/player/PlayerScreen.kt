@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.AllInclusive
 import androidx.compose.material.icons.rounded.ChevronLeft
@@ -34,6 +35,7 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Speed
@@ -45,6 +47,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilledTonalIconToggleButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -98,6 +101,12 @@ fun PlayerScreen(
     channelWaveforms: ChannelWaveformsState,
     isFavorite: Boolean,
     onToggleFavorite: () -> Unit,
+    onAddToPlaylist: () -> Unit = {},
+    activePlaylistName: String? = null,
+    activePlaylistPositionText: String? = null,
+    shuffleEnabled: Boolean = false,
+    onToggleShuffle: () -> Unit = {},
+    onOpenActivePlaylist: () -> Unit = {},
     onTogglePlay: () -> Unit,
     onNext: () -> Unit,
     onPrevious: () -> Unit,
@@ -222,6 +231,17 @@ fun PlayerScreen(
                                 } else {
                                     MaterialTheme.colorScheme.onSurfaceVariant
                                 },
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                        IconButton(
+                            onClick = onAddToPlaylist,
+                            modifier = Modifier.size(34.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                                contentDescription = stringResource(R.string.cd_add_to_playlist),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(20.dp),
                             )
                         }
@@ -558,6 +578,47 @@ fun PlayerScreen(
                     Icon(Icons.Rounded.AllInclusive, contentDescription = null, modifier = Modifier.size(18.dp))
                 },
             )
+            if (activePlaylistName != null) {
+                AssistChip(
+                    onClick = onOpenActivePlaylist,
+                    label = {
+                        Text(
+                            text = if (activePlaylistPositionText != null) {
+                                "$activePlaylistName ($activePlaylistPositionText)"
+                            } else {
+                                activePlaylistName
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            Icons.AutoMirrored.Rounded.QueueMusic,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    },
+                )
+                FilterChip(
+                    selected = shuffleEnabled,
+                    onClick = onToggleShuffle,
+                    label = {
+                        Text(
+                            stringResource(
+                                if (shuffleEnabled) R.string.playlist_shuffle_on else R.string.playlist_shuffle_off,
+                            ),
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            Icons.Rounded.Shuffle,
+                            contentDescription = stringResource(R.string.cd_toggle_shuffle),
+                            modifier = Modifier.size(18.dp),
+                        )
+                    },
+                )
+            }
         }
 
         Spacer(modifier = Modifier.height(8.dp))

@@ -4,6 +4,7 @@
     <!-- ナビゲーションタブ -->
     <string name="tab_player">プレーヤー</string>
     <string name="tab_controls">ミキサー &amp; DSP</string>
+    <string name="tab_playlists">プレイリスト</string>
     <string name="tab_library">ライブラリ</string>
 
     <!-- 共通 -->
@@ -93,6 +94,38 @@
     <string name="library_empty_root_desc">「フォルダを追加」から端末内の音楽フォルダをそのまま閲覧できます。</string>
     <string name="library_empty_folder_title">このフォルダに対応ファイルがありません</string>
     <string name="library_empty_folder_desc">珍しいゲーム音源拡張子を表示したい場合は「全ファイル表示」をオンにしてください。</string>
+    <string name="library_add_all_to_playlist">すべて追加</string>
+
+    <!-- プレイリスト -->
+    <string name="playlist_new">新しいプレイリスト</string>
+    <string name="playlist_empty_title">プレイリストがまだありません</string>
+    <string name="playlist_empty_desc">「新しいプレイリスト」や各曲の追加ボタンから作成できます。</string>
+    <string name="playlist_empty_tracks_title">プレイリストは空です</string>
+    <string name="playlist_empty_tracks_desc">プレーヤーやライブラリから曲・サブトラックを追加できます。</string>
+    <string name="playlist_track_count">%1$d 曲</string>
+    <string name="playlist_play_all">すべて再生</string>
+    <string name="playlist_shuffle">シャッフル再生</string>
+    <string name="playlist_rename">名前を変更</string>
+    <string name="playlist_delete">削除</string>
+    <string name="playlist_delete_confirm_title">プレイリストを削除</string>
+    <string name="playlist_delete_confirm_msg">「%1$s」を削除しますか？</string>
+    <string name="playlist_name_hint">プレイリスト名</string>
+    <string name="playlist_create_action">作成</string>
+    <string name="playlist_save_action">保存</string>
+    <string name="playlist_cancel_action">キャンセル</string>
+    <string name="playlist_add_to_title">「%1$s」をプレイリストに追加</string>
+    <string name="playlist_add_tracks_to_title">%1$d 曲をプレイリストに追加</string>
+    <string name="playlist_create_and_add">新規プレイリストを作って追加</string>
+    <string name="playlist_now_playing">再生中</string>
+    <string name="playlist_shuffle_on">シャッフル: オン</string>
+    <string name="playlist_shuffle_off">シャッフル: オフ</string>
+    <string name="cd_add_to_playlist">プレイリストに追加</string>
+    <string name="cd_move_up">上へ移動</string>
+    <string name="cd_move_down">下へ移動</string>
+    <string name="cd_remove_from_playlist">プレイリストから削除</string>
+    <string name="cd_playlist_menu">プレイリスト操作</string>
+    <string name="cd_back_to_playlists">プレイリスト一覧に戻る</string>
+    <string name="cd_toggle_shuffle">シャッフル切替</string>
 
     <!-- デコーダー・エンジン設定シート -->
     <string name="settings_title">デコーダー・エンジン設定</string>

@@ -4,6 +4,7 @@
     <!-- Navigation Tabs -->
     <string name="tab_player">Player</string>
     <string name="tab_controls">Mixer &amp; DSP</string>
+    <string name="tab_playlists">Playlists</string>
     <string name="tab_library">Library</string>
 
     <!-- Common -->
@@ -93,6 +94,38 @@
     <string name="library_empty_root_desc">Tap \'Add Folder\' to browse your music folders directly.</string>
     <string name="library_empty_folder_title">No matching audio files in this folder</string>
     <string name="library_empty_folder_desc">Try toggling \'All Files\' to show uncommon game audio extensions.</string>
+    <string name="library_add_all_to_playlist">Add All</string>
+
+    <!-- Playlists -->
+    <string name="playlist_new">New Playlist</string>
+    <string name="playlist_empty_title">No playlists yet</string>
+    <string name="playlist_empty_desc">Tap \'New Playlist\' or the + button on any track to build a mix.</string>
+    <string name="playlist_empty_tracks_title">This playlist is empty</string>
+    <string name="playlist_empty_tracks_desc">Add tracks or individual subtracks from Player or Library.</string>
+    <string name="playlist_track_count">%1$d tracks</string>
+    <string name="playlist_play_all">Play All</string>
+    <string name="playlist_shuffle">Shuffle</string>
+    <string name="playlist_rename">Rename</string>
+    <string name="playlist_delete">Delete</string>
+    <string name="playlist_delete_confirm_title">Delete Playlist</string>
+    <string name="playlist_delete_confirm_msg">Delete \"%1$s\"?</string>
+    <string name="playlist_name_hint">Playlist name</string>
+    <string name="playlist_create_action">Create</string>
+    <string name="playlist_save_action">Save</string>
+    <string name="playlist_cancel_action">Cancel</string>
+    <string name="playlist_add_to_title">Add \"%1$s\" to Playlist</string>
+    <string name="playlist_add_tracks_to_title">Add %1$d tracks to Playlist</string>
+    <string name="playlist_create_and_add">Create New Playlist &amp; Add</string>
+    <string name="playlist_now_playing">Playing</string>
+    <string name="playlist_shuffle_on">Shuffle: On</string>
+    <string name="playlist_shuffle_off">Shuffle: Off</string>
+    <string name="cd_add_to_playlist">Add to playlist</string>
+    <string name="cd_move_up">Move up</string>
+    <string name="cd_move_down">Move down</string>
+    <string name="cd_remove_from_playlist">Remove from playlist</string>
+    <string name="cd_playlist_menu">Playlist options</string>
+    <string name="cd_back_to_playlists">Back to playlists</string>
+    <string name="cd_toggle_shuffle">Toggle shuffle</string>
 
     <!-- Decoder & Engine Settings Sheet -->
     <string name="settings_title">Decoder &amp; Engine Settings</string>

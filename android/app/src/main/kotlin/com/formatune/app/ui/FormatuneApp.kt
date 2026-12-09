@@ -17,6 +17,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.LibraryMusic
@@ -65,15 +66,19 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.formatune.app.R
 import com.formatune.app.audio.AudioPlayerController
 import com.formatune.app.audio.EngineSnapshot
+import com.formatune.app.data.LibraryItem
 import com.formatune.app.ui.controls.ControlsScreen
 import com.formatune.app.ui.library.LibraryScreen
 import com.formatune.app.ui.player.FullscreenChannelScopeOverlay
 import com.formatune.app.ui.player.PlayerScreen
 import com.formatune.app.ui.player.computeSeekTimeline
+import com.formatune.app.ui.playlists.AddToPlaylistSheet
+import com.formatune.app.ui.playlists.PlaylistsScreen
 
 enum class FormatuneTab(val labelRes: Int) {
     PLAYER(R.string.tab_player),
     CONTROLS(R.string.tab_controls),
+    PLAYLISTS(R.string.tab_playlists),
     LIBRARY(R.string.tab_library),
 }
 
@@ -84,6 +89,9 @@ fun FormatuneApp() {
     var showEngineSettings by rememberSaveable { mutableStateOf(false) }
     var showFullscreenScopes by rememberSaveable { mutableStateOf(false) }
     var inlineChannelsVisible by remember { mutableStateOf(false) }
+    var selectedPlaylistId by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingPlaylistItems by remember { mutableStateOf<List<LibraryItem>?>(null) }
+    var pendingAddCurrentTrack by remember { mutableStateOf(false) }
     val snapshot by AudioPlayerController.snapshot.collectAsStateWithLifecycle()
     val waveform by AudioPlayerController.waveform.collectAsStateWithLifecycle()
     val spectrum by AudioPlayerController.spectrum.collectAsStateWithLifecycle()
@@ -94,7 +102,20 @@ fun FormatuneApp() {
     val isScanningLibrary by AudioPlayerController.isScanningLibrary.collectAsStateWithLifecycle()
     val favoriteIds by AudioPlayerController.favoriteIds.collectAsStateWithLifecycle()
     val activeLibraryId by AudioPlayerController.activeLibraryId.collectAsStateWithLifecycle()
+    val playlists by AudioPlayerController.playlists.collectAsStateWithLifecycle()
+    val activePlaylistId by AudioPlayerController.activePlaylistId.collectAsStateWithLifecycle()
+    val activePlaylistEntryId by AudioPlayerController.activePlaylistEntryId.collectAsStateWithLifecycle()
+    val shuffleEnabled by AudioPlayerController.shuffleEnabled.collectAsStateWithLifecycle()
     val statusMessage by AudioPlayerController.statusMessage.collectAsStateWithLifecycle()
+
+    val activePlaylist = remember(playlists, activePlaylistId) {
+        activePlaylistId?.let { id -> playlists.firstOrNull { it.id == id } }
+    }
+    val activePlaylistPosText = remember(activePlaylist, activePlaylistEntryId) {
+        val pl = activePlaylist ?: return@remember null
+        val idx = pl.items.indexOfFirst { it.entryId == activePlaylistEntryId }
+        if (idx >= 0) "${idx + 1}/${pl.items.size}" else null
+    }
 
     LaunchedEffect(showFullscreenScopes, inlineChannelsVisible, selectedTab) {
         AudioPlayerController.setChannelScopeActive(
@@ -108,6 +129,10 @@ fun FormatuneApp() {
 
     BackHandler(enabled = !showFullscreenScopes && selectedTab == FormatuneTab.LIBRARY && browserStack.isNotEmpty()) {
         AudioPlayerController.navigateUp()
+    }
+
+    BackHandler(enabled = !showFullscreenScopes && selectedTab == FormatuneTab.PLAYLISTS && selectedPlaylistId != null) {
+        selectedPlaylistId = null
     }
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -218,6 +243,12 @@ fun FormatuneApp() {
                         label = { Text(stringResource(FormatuneTab.CONTROLS.labelRes)) },
                     )
                     NavigationBarItem(
+                        selected = selectedTab == FormatuneTab.PLAYLISTS,
+                        onClick = { selectedTab = FormatuneTab.PLAYLISTS },
+                        icon = { Icon(Icons.AutoMirrored.Rounded.QueueMusic, contentDescription = stringResource(R.string.tab_playlists)) },
+                        label = { Text(stringResource(FormatuneTab.PLAYLISTS.labelRes)) },
+                    )
+                    NavigationBarItem(
                         selected = selectedTab == FormatuneTab.LIBRARY,
                         onClick = { selectedTab = FormatuneTab.LIBRARY },
                         icon = { Icon(Icons.Rounded.LibraryMusic, contentDescription = stringResource(R.string.tab_library)) },
@@ -241,6 +272,18 @@ fun FormatuneApp() {
                     isFavorite = activeLibraryId != null && activeLibraryId in favoriteIds,
                     onToggleFavorite = {
                         activeLibraryId?.let { AudioPlayerController.toggleFavorite(it) }
+                    },
+                    onAddToPlaylist = {
+                        pendingAddCurrentTrack = true
+                        pendingPlaylistItems = null
+                    },
+                    activePlaylistName = activePlaylist?.name,
+                    activePlaylistPositionText = activePlaylistPosText,
+                    shuffleEnabled = shuffleEnabled,
+                    onToggleShuffle = { AudioPlayerController.setShuffleEnabled(!shuffleEnabled) },
+                    onOpenActivePlaylist = {
+                        selectedPlaylistId = activePlaylist?.id
+                        selectedTab = FormatuneTab.PLAYLISTS
                     },
                     onTogglePlay = { AudioPlayerController.togglePlayPause() },
                     onNext = { AudioPlayerController.nextTrack() },
@@ -274,6 +317,30 @@ fun FormatuneApp() {
                     onOpenFullscreenScopes = { showFullscreenScopes = true },
                 )
 
+                FormatuneTab.PLAYLISTS -> PlaylistsScreen(
+                    playlists = playlists,
+                    selectedPlaylistId = selectedPlaylistId,
+                    activePlaylistId = activePlaylistId,
+                    activeEntryId = activePlaylistEntryId,
+                    isPlaying = snapshot.isPlaying,
+                    shuffleEnabled = shuffleEnabled,
+                    onSelectPlaylist = { selectedPlaylistId = it },
+                    onBackToList = { selectedPlaylistId = null },
+                    onCreatePlaylist = { name ->
+                        val created = AudioPlayerController.createPlaylist(name)
+                        if (created != null) {
+                            selectedPlaylistId = created.id
+                        }
+                    },
+                    onRenamePlaylist = { id, newName -> AudioPlayerController.renamePlaylist(id, newName) },
+                    onDeletePlaylist = { id -> AudioPlayerController.deletePlaylist(id) },
+                    onPlayPlaylist = { id, startIdx, shuffle ->
+                        AudioPlayerController.playPlaylist(id, startIdx, shuffle)
+                    },
+                    onRemoveEntry = { plId, entryId -> AudioPlayerController.removePlaylistEntry(plId, entryId) },
+                    onMoveEntry = { plId, fromIdx, toIdx -> AudioPlayerController.movePlaylistEntry(plId, fromIdx, toIdx) },
+                )
+
                 FormatuneTab.LIBRARY -> LibraryScreen(
                     browserStack = browserStack,
                     entries = browserEntries,
@@ -292,6 +359,14 @@ fun FormatuneApp() {
                         AudioPlayerController.openOrPlayItem(item) {}
                     },
                     onToggleFavorite = { AudioPlayerController.toggleFavorite(it) },
+                    onAddToPlaylist = { item ->
+                        pendingAddCurrentTrack = false
+                        pendingPlaylistItems = listOf(item)
+                    },
+                    onAddAllToPlaylist = { items ->
+                        pendingAddCurrentTrack = false
+                        pendingPlaylistItems = items
+                    },
                     onOpenFile = { openFileLauncher.launch(arrayOf("*/*")) },
                     onAddFolder = { openFolderLauncher.launch(null) },
                 )
@@ -310,6 +385,53 @@ fun FormatuneApp() {
             onToggleMute = { AudioPlayerController.toggleVoiceMute(it) },
             onToggleSolo = { AudioPlayerController.toggleVoiceSolo(it) },
             onResetMixer = { AudioPlayerController.resetMixer() },
+        )
+    }
+
+    val batchItems = pendingPlaylistItems
+    if (pendingAddCurrentTrack || batchItems != null) {
+        val sheetTitle = when {
+            pendingAddCurrentTrack -> stringResource(
+                R.string.playlist_add_to_title,
+                snapshot.metadata.song.ifBlank { snapshot.metadata.format },
+            )
+            batchItems != null && batchItems.size == 1 -> stringResource(
+                R.string.playlist_add_to_title,
+                batchItems.first().title,
+            )
+            else -> stringResource(
+                R.string.playlist_add_tracks_to_title,
+                batchItems?.size ?: 0,
+            )
+        }
+        AddToPlaylistSheet(
+            title = sheetTitle,
+            playlists = playlists,
+            onDismiss = {
+                pendingAddCurrentTrack = false
+                pendingPlaylistItems = null
+            },
+            onSelectPlaylist = { plId ->
+                if (pendingAddCurrentTrack) {
+                    AudioPlayerController.addCurrentTrackToPlaylist(plId)
+                } else if (batchItems != null) {
+                    AudioPlayerController.addLibraryItemsToPlaylist(plId, batchItems)
+                }
+                pendingAddCurrentTrack = false
+                pendingPlaylistItems = null
+            },
+            onCreateAndAdd = { newName ->
+                val created = AudioPlayerController.createPlaylist(newName)
+                if (created != null) {
+                    if (pendingAddCurrentTrack) {
+                        AudioPlayerController.addCurrentTrackToPlaylist(created.id)
+                    } else if (batchItems != null) {
+                        AudioPlayerController.addLibraryItemsToPlaylist(created.id, batchItems)
+                    }
+                }
+                pendingAddCurrentTrack = false
+                pendingPlaylistItems = null
+            },
         )
     }
 
