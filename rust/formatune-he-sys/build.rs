@@ -94,7 +94,13 @@ fn main() {
     if is_msvc {
         build.define("_CRT_SECURE_NO_WARNINGS", None);
     } else {
-        build.flag("-std=c99").flag("-fwrapv");
+        build
+            .flag("-std=gnu99")
+            .flag("-fwrapv")
+            .flag("-include")
+            .flag("strings.h")
+            .flag("-Wno-implicit-function-declaration")
+            .flag("-Wno-incompatible-pointer-types");
     }
 
     for f in &c_files {
