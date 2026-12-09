@@ -30,4 +30,13 @@
 #define OPLL_writeIO         Ftm_OPLL_writeIO
 #define OPLL_writeReg        Ftm_OPLL_writeReg
 
+#ifdef __cplusplus
+extern "C" {
+bool ftm_groove_init_track(const void *doc, unsigned int track, unsigned int frame_speed, unsigned int *out_speed);
+bool ftm_groove_select(const void *doc, unsigned int groove_idx, unsigned int *out_speed);
+void ftm_groove_disable(const void *doc);
+bool ftm_groove_next_speed(const void *doc, unsigned int *out_speed);
+}
+#endif
+
 #endif

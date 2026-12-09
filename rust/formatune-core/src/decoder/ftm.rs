@@ -6,6 +6,14 @@ use formatune_ftm_sys as sys;
 
 static FTM_LOCK: Mutex<()> = Mutex::new(());
 
+#[derive(Debug, Clone, Copy, Default)]
+struct FtmTrackTiming {
+    intro_ms: u64,
+    loop_ms: u64,
+    total_ms: u64,
+    is_looping: bool,
+}
+
 use crate::decoder::AudioDecoder;
 use crate::metadata::TrackMetadata;
 
@@ -22,6 +30,7 @@ pub struct FtmDecoder {
     artist: String,
     copyright: String,
     track_titles: Vec<String>,
+    track_timings: Vec<FtmTrackTiming>,
     voice_names: Vec<String>,
     tempo: f64,
     mute_mask: u32,
@@ -95,7 +104,36 @@ impl FtmDecoder {
             return Err(format!("famitracker-cx failed to open '{}': {}", file_name, reason));
         }
 
+        let _guard = FTM_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let track_count = unsafe { sys::ftm_track_count(handle).max(1) as usize };
+
+        let mut track_timings = Vec::with_capacity(track_count);
+        for i in 0..track_count {
+            let mut intro_ms: u64 = 0;
+            let mut loop_ms: u64 = 0;
+            let mut total_ms: u64 = 0;
+            let mut is_looping: std::os::raw::c_int = 0;
+            let rc = unsafe {
+                sys::ftm_estimate_timing(
+                    handle,
+                    i as std::os::raw::c_int,
+                    &mut intro_ms,
+                    &mut loop_ms,
+                    &mut total_ms,
+                    &mut is_looping,
+                )
+            };
+            if rc == 0 {
+                track_timings.push(FtmTrackTiming {
+                    intro_ms,
+                    loop_ms,
+                    total_ms,
+                    is_looping: is_looping != 0,
+                });
+            } else {
+                track_timings.push(FtmTrackTiming::default());
+            }
+        }
 
         let mut name_buf = [0 as c_char; 128];
         let mut artist_buf = [0 as c_char; 128];
@@ -135,6 +173,7 @@ impl FtmDecoder {
                 cname
             });
         }
+        drop(_guard);
 
         Ok(Self {
             handle,
@@ -146,6 +185,7 @@ impl FtmDecoder {
             artist: buf_to_string(&artist_buf),
             copyright: buf_to_string(&copy_buf),
             track_titles,
+            track_timings,
             voice_names,
             tempo: 1.0,
             mute_mask: 0,
@@ -232,6 +272,17 @@ impl AudioDecoder for FtmDecoder {
             base_name
         };
 
+        let timing = self.track_timings.get(idx).copied().unwrap_or_default();
+        let (length_ms, intro_length_ms, loop_length_ms, play_length_ms, fade_length_ms) =
+            if timing.is_looping && timing.loop_ms > 0 {
+                let default_play = timing.intro_ms.saturating_add(timing.loop_ms.saturating_mul(2));
+                (None, Some(timing.intro_ms), Some(timing.loop_ms), default_play, Some(8_000))
+            } else if timing.total_ms > 0 {
+                (Some(timing.total_ms), None, None, timing.total_ms, Some(1_000))
+            } else {
+                (None, None, None, 150_000, Some(8_000))
+            };
+
         TrackMetadata {
             track_index: idx,
             track_count: self.track_count,
@@ -242,11 +293,11 @@ impl AudioDecoder for FtmDecoder {
             author: self.artist.clone(),
             copyright: self.copyright.clone(),
             comment: String::new(),
-            length_ms: None,
-            intro_length_ms: None,
-            loop_length_ms: None,
-            play_length_ms: 150_000,
-            fade_length_ms: Some(8_000),
+            length_ms,
+            intro_length_ms,
+            loop_length_ms,
+            play_length_ms,
+            fade_length_ms,
         }
     }
 
@@ -257,6 +308,7 @@ impl AudioDecoder for FtmDecoder {
     fn set_mute_mask(&mut self, mask: u32) {
         self.mute_mask = mask;
         if !self.handle.is_null() {
+            let _guard = FTM_LOCK.lock().unwrap_or_else(|e| e.into_inner());
             unsafe {
                 sys::ftm_set_mute_mask(self.handle, mask);
             }
@@ -276,9 +328,10 @@ impl AudioDecoder for FtmDecoder {
         }
         let target_frames = ((ms.min(300_000) as f64) * (self.sample_rate as f64) / 1000.0) as usize;
         let mut remaining = target_frames;
-        let mut discard = vec![0i16; 2048 * 2];
+        let mut discard = vec![0i16; 512 * 2];
+        let _guard = FTM_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         while remaining > 0 {
-            let chunk = remaining.min(2048);
+            let chunk = remaining.min(512);
             unsafe {
                 sys::ftm_render_stereo(self.handle, discard.as_mut_ptr(), chunk as u32);
             }
@@ -627,5 +680,277 @@ mod tests {
         let mut out = vec![0i16; 4096 * 2];
         dec.render_i16(&mut out)
             .expect("FtmDecoder should render FDS RELEASE without instrument safely");
+    }
+
+    #[test]
+    fn ftm_0cc_loop_timing_bxx_dxx_and_pattern_ge_128() {
+        let mut occ = Vec::new();
+        occ.extend_from_slice(b"FamiTracker Module");
+        occ.extend_from_slice(&0x0440u32.to_le_bytes());
+
+        let mut info = vec![0u8; 96];
+        info[..9].copy_from_slice(b"Loop Test");
+        push_block(&mut occ, "INFO", 1, &info);
+
+        // PARAMS (v6): 5x 2A03 channels
+        let channels: usize = 5;
+        let mut params = Vec::new();
+        params.push(0);
+        params.extend_from_slice(&(channels as i32).to_le_bytes());
+        params.extend_from_slice(&0i32.to_le_bytes()); // NTSC (60 Hz)
+        params.extend_from_slice(&0i32.to_le_bytes()); // default engine speed
+        params.extend_from_slice(&1i32.to_le_bytes());
+        params.extend_from_slice(&4i32.to_le_bytes());
+        params.extend_from_slice(&16i32.to_le_bytes());
+        params.extend_from_slice(&32i32.to_le_bytes()); // split point
+        push_block(&mut occ, "PARAMS", 6, &params);
+
+        let mut header = Vec::new();
+        header.push(0u8);
+        header.extend_from_slice(b"Main\0");
+        for ch in 0..channels {
+            header.push(ch as u8);
+            header.push(1u8); // 2 effect columns (count - 1 = 1)
+        }
+        header.extend_from_slice(&4i32.to_le_bytes());
+        header.extend_from_slice(&16i32.to_le_bytes());
+        push_block(&mut occ, "HEADER", 4, &header);
+
+        let mut insts = Vec::new();
+        insts.extend_from_slice(&1i32.to_le_bytes());
+        insts.extend_from_slice(&0i32.to_le_bytes());
+        insts.push(1u8);
+        insts.extend_from_slice(&5i32.to_le_bytes());
+        insts.extend_from_slice(&[0u8; 10]);
+        insts.extend_from_slice(&[0u8; 8 * 12 * 3]);
+        insts.extend_from_slice(&5u32.to_le_bytes());
+        insts.extend_from_slice(b"Pulse");
+        push_block(&mut occ, "INSTRUMENTS", 6, &insts);
+
+        push_block(&mut occ, "SEQUENCES", 6, &0i32.to_le_bytes());
+
+        // FRAMES (v4): 3 frames, 16 rows/frame, pattern 150 (>= 128) on frame 2
+        let mut frames = Vec::new();
+        frames.extend_from_slice(&3i32.to_le_bytes()); // frameCount = 3
+        frames.extend_from_slice(&6i32.to_le_bytes()); // speed = 6
+        frames.extend_from_slice(&150i32.to_le_bytes()); // tempo = 150 -> 6 ticks/row = 100ms/row
+        frames.extend_from_slice(&16i32.to_le_bytes()); // patternLength = 16
+        frames.extend_from_slice(&[0u8; 5]); // frame 0
+        frames.extend_from_slice(&[1u8, 0, 0, 0, 0]); // frame 1
+        frames.extend_from_slice(&[150u8, 0, 0, 0, 0]); // frame 2 uses pattern 150
+        push_block(&mut occ, "FRAMES", 4, &frames);
+
+        // PATTERNS (v5): frame 2 pattern 150 row 15 has B01 + D08 (jumps to frame 1, row 8)
+        let mut patterns = Vec::new();
+        patterns.extend_from_slice(&0i32.to_le_bytes()); // track
+        patterns.extend_from_slice(&0i32.to_le_bytes()); // channel 0
+        patterns.extend_from_slice(&150i32.to_le_bytes()); // pattern 150
+        patterns.extend_from_slice(&1i32.to_le_bytes()); // items = 1
+        patterns.extend_from_slice(&15i32.to_le_bytes()); // row = 15
+        patterns.extend_from_slice(&[1u8, 3u8, 0u8, 15u8, 2u8, 1u8, 3u8, 8u8]); // C-3 + B01 + D08
+        push_block(&mut occ, "PATTERNS", 5, &patterns);
+
+        push_block(&mut occ, "DPCM SAMPLES", 1, &0i32.to_le_bytes());
+
+        let mut end_id = [0u8; 16];
+        end_id[..3].copy_from_slice(b"END");
+        occ.extend_from_slice(&end_id);
+
+        let mut dec = FtmDecoder::open_bytes(&occ, 44_100, "loop_bxx_dxx.0cc")
+            .expect("FtmDecoder should open 0cc with pattern >= 128 and Bxx+Dxx");
+        let meta = dec.track_metadata(0);
+        // Intro = frame 0 (16 rows) + frame 1 rows 0..7 (8 rows) = 24 rows * 100ms = 2400ms
+        // Loop  = frame 1 rows 8..15 (8 rows) + frame 2 (16 rows) = 24 rows * 100ms = 2400ms
+        assert_eq!(meta.length_ms, None);
+        assert_eq!(meta.intro_length_ms, Some(2400));
+        assert_eq!(meta.loop_length_ms, Some(2400));
+
+        let mut out = vec![0i16; 8192 * 2];
+        for _ in 0..8 {
+            dec.render_i16(&mut out)
+                .expect("render across Bxx+Dxx loop cleanly");
+        }
+    }
+
+    #[test]
+    fn ftm_0cc_groove_and_tempo_zero_playback() {
+        let mut occ = Vec::new();
+        occ.extend_from_slice(b"FamiTracker Module");
+        occ.extend_from_slice(&0x0440u32.to_le_bytes());
+
+        let mut info = vec![0u8; 96];
+        info[..11].copy_from_slice(b"Groove Test");
+        push_block(&mut occ, "INFO", 1, &info);
+
+        let channels: usize = 5;
+        let mut params = Vec::new();
+        params.push(0);
+        params.extend_from_slice(&(channels as i32).to_le_bytes());
+        params.extend_from_slice(&0i32.to_le_bytes());
+        params.extend_from_slice(&0i32.to_le_bytes());
+        params.extend_from_slice(&1i32.to_le_bytes());
+        params.extend_from_slice(&4i32.to_le_bytes());
+        params.extend_from_slice(&16i32.to_le_bytes());
+        params.extend_from_slice(&32i32.to_le_bytes());
+        push_block(&mut occ, "PARAMS", 6, &params);
+
+        let mut header = Vec::new();
+        header.push(0u8);
+        header.extend_from_slice(b"Groove\0");
+        for ch in 0..channels {
+            header.push(ch as u8);
+            header.push(0u8);
+        }
+        push_block(&mut occ, "HEADER", 3, &header);
+
+        let mut insts = Vec::new();
+        insts.extend_from_slice(&1i32.to_le_bytes());
+        insts.extend_from_slice(&0i32.to_le_bytes());
+        insts.push(1u8);
+        insts.extend_from_slice(&5i32.to_le_bytes());
+        insts.extend_from_slice(&[0u8; 10]);
+        insts.extend_from_slice(&[0u8; 8 * 12 * 3]);
+        insts.extend_from_slice(&5u32.to_le_bytes());
+        insts.extend_from_slice(b"Pulse");
+        push_block(&mut occ, "INSTRUMENTS", 6, &insts);
+
+        push_block(&mut occ, "SEQUENCES", 6, &0i32.to_le_bytes());
+
+        // FRAMES (v3): speed = 0 (Groove #0), tempo = 0 (pure groove/speed timing), 8 rows/frame
+        let mut frames = Vec::new();
+        frames.extend_from_slice(&1i32.to_le_bytes()); // 1 frame
+        frames.extend_from_slice(&0i32.to_le_bytes()); // speed = 0 -> Groove #0
+        frames.extend_from_slice(&0i32.to_le_bytes()); // tempo = 0 -> 1:1 ticks per speed step
+        frames.extend_from_slice(&8i32.to_le_bytes()); // 8 rows
+        frames.extend_from_slice(&[0u8; 5]);
+        push_block(&mut occ, "FRAMES", 3, &frames);
+
+        let mut patterns = Vec::new();
+        patterns.extend_from_slice(&0i32.to_le_bytes());
+        patterns.extend_from_slice(&0i32.to_le_bytes());
+        patterns.extend_from_slice(&0i32.to_le_bytes());
+        patterns.extend_from_slice(&2i32.to_le_bytes()); // 2 rows
+        patterns.extend_from_slice(&0i32.to_le_bytes()); // row 0: C-4 inst 0
+        patterns.extend_from_slice(&[1u8, 4u8, 0u8, 15u8, 0u8, 0u8]);
+        patterns.extend_from_slice(&4i32.to_le_bytes()); // row 4: E-4 inst 0 + B00 jump
+        patterns.extend_from_slice(&[5u8, 4u8, 0u8, 15u8, 2u8, 0u8]);
+        push_block(&mut occ, "PATTERNS", 5, &patterns);
+
+        push_block(&mut occ, "DPCM SAMPLES", 1, &0i32.to_le_bytes());
+
+        // GROOVES block: 1 groove (idx 0, size 2, [5, 7]), 1 track with flag=1 (default groove)
+        push_block(&mut occ, "GROOVES", 1, &[1, 0, 2, 5, 7, 1, 1]);
+
+        let mut end_id = [0u8; 16];
+        end_id[..3].copy_from_slice(b"END");
+        occ.extend_from_slice(&end_id);
+
+        let mut dec = FtmDecoder::open_bytes(&occ, 44_100, "groove_tempo0.0cc")
+            .expect("FtmDecoder should open groove + tempo=0 module");
+        let meta = dec.track_metadata(0);
+        // Rows 0..4 (5 rows: groove steps [5, 7, 5, 7, 5] = 29 ticks at 60Hz = 483ms)
+        assert_eq!(meta.intro_length_ms, Some(0));
+        let lms = meta.loop_length_ms.expect("should detect loop length for B00 groove track");
+        assert!(lms >= 450 && lms <= 520, "expected ~483ms loop, got {}", lms);
+
+        let mut out = vec![0i16; 4096 * 2];
+        dec.render_i16(&mut out)
+            .expect("should render tempo=0 + groove audio cleanly");
+        let peak = out.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0);
+        assert!(peak > 0, "expected non-silent audio for groove + tempo=0 song");
+    }
+
+    #[test]
+    fn ftm_0cc_cxx_halt_and_invalid_dpcm_vrc7_safety() {
+        let mut occ = Vec::new();
+        occ.extend_from_slice(b"FamiTracker Module");
+        occ.extend_from_slice(&0x0440u32.to_le_bytes());
+
+        let mut info = vec![0u8; 96];
+        info[..9].copy_from_slice(b"Halt Test");
+        push_block(&mut occ, "INFO", 1, &info);
+
+        // VRC7 (0x08) expansion -> 11 channels (0..4 = 2A03 incl DPCM ch4, 5..10 = VRC7)
+        let channels: usize = 11;
+        let mut params = Vec::new();
+        params.push(0x08);
+        params.extend_from_slice(&(channels as i32).to_le_bytes());
+        params.extend_from_slice(&0i32.to_le_bytes());
+        params.extend_from_slice(&0i32.to_le_bytes());
+        params.extend_from_slice(&1i32.to_le_bytes());
+        params.extend_from_slice(&4i32.to_le_bytes());
+        params.extend_from_slice(&16i32.to_le_bytes());
+        params.extend_from_slice(&32i32.to_le_bytes());
+        push_block(&mut occ, "PARAMS", 6, &params);
+
+        let mut header = Vec::new();
+        header.push(0u8);
+        header.extend_from_slice(b"Halt\0");
+        for ch in 0..channels {
+            header.push(ch as u8);
+            header.push(0u8);
+        }
+        push_block(&mut occ, "HEADER", 3, &header);
+
+        // 2A03 instrument 0 pointing to invalid DPCM sample 64 on C-3
+        let mut insts = Vec::new();
+        insts.extend_from_slice(&1i32.to_le_bytes());
+        insts.extend_from_slice(&0i32.to_le_bytes());
+        insts.push(1u8);
+        insts.extend_from_slice(&5i32.to_le_bytes());
+        insts.extend_from_slice(&[0u8; 10]);
+        let mut dpcm = [0u8; 8 * 12 * 3];
+        dpcm[36 * 3] = 64; // out-of-range sample index 64 (valid max is 63 after -1)
+        insts.extend_from_slice(&dpcm);
+        insts.extend_from_slice(&5u32.to_le_bytes());
+        insts.extend_from_slice(b"DPCM0");
+        push_block(&mut occ, "INSTRUMENTS", 6, &insts);
+
+        push_block(&mut occ, "SEQUENCES", 6, &0i32.to_le_bytes());
+
+        let mut frames = Vec::new();
+        frames.extend_from_slice(&1i32.to_le_bytes());
+        frames.extend_from_slice(&6i32.to_le_bytes());
+        frames.extend_from_slice(&150i32.to_le_bytes());
+        frames.extend_from_slice(&16i32.to_le_bytes());
+        frames.extend(std::iter::repeat_n(0u8, channels));
+        push_block(&mut occ, "FRAMES", 3, &frames);
+
+        let mut patterns = Vec::new();
+        // channel 4 (DPCM): C-3 with inst 0 (invalid sample 64)
+        patterns.extend_from_slice(&0i32.to_le_bytes());
+        patterns.extend_from_slice(&4i32.to_le_bytes());
+        patterns.extend_from_slice(&0i32.to_le_bytes());
+        patterns.extend_from_slice(&1i32.to_le_bytes());
+        patterns.extend_from_slice(&0i32.to_le_bytes());
+        patterns.extend_from_slice(&[1u8, 3u8, 0u8, 15u8, 0u8, 0u8]);
+        // channel 5 (VRC7): C-3 with 2A03 inst 0 + EF_SLIDE_DOWN (21) with large param -> negative note clamp
+        patterns.extend_from_slice(&0i32.to_le_bytes());
+        patterns.extend_from_slice(&5i32.to_le_bytes());
+        patterns.extend_from_slice(&0i32.to_le_bytes());
+        patterns.extend_from_slice(&2i32.to_le_bytes());
+        patterns.extend_from_slice(&0i32.to_le_bytes());
+        patterns.extend_from_slice(&[1u8, 0u8, 0u8, 15u8, 21u8, 0x1Fu8]);
+        // row 5: C00 halt (EF_HALT = 4)
+        patterns.extend_from_slice(&5i32.to_le_bytes());
+        patterns.extend_from_slice(&[0u8, 0u8, 64u8, 16u8, 4u8, 0u8]);
+        push_block(&mut occ, "PATTERNS", 5, &patterns);
+
+        push_block(&mut occ, "DPCM SAMPLES", 1, &0i32.to_le_bytes());
+
+        let mut end_id = [0u8; 16];
+        end_id[..3].copy_from_slice(b"END");
+        occ.extend_from_slice(&end_id);
+
+        let mut dec = FtmDecoder::open_bytes(&occ, 44_100, "cxx_halt_safety.0cc")
+            .expect("FtmDecoder should handle Cxx halt + DPCM/VRC7 edge cases");
+        let meta = dec.track_metadata(0);
+        assert_eq!(meta.loop_length_ms, None);
+        assert_eq!(meta.length_ms, Some(600)); // 6 rows (0..5) * 100ms = 600ms
+
+        dec.set_mute_mask(0b1);
+        let mut out = vec![0i16; 4096 * 2];
+        dec.render_i16(&mut out)
+            .expect("should render safely across DPCM/VRC7 edge cases and C00 halt");
     }
 }

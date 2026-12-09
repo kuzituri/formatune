@@ -2,11 +2,14 @@
  * Headless, pull-based C bridge for famitracker-cx (FamiTracker .ftm player, GPL-2.0).
  */
 
+#include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <algorithm>
 #include <exception>
+#include <mutex>
+#include <unordered_map>
 #include <vector>
 
 #include "core/io.hpp"
@@ -15,6 +18,13 @@
 #include "famitracker-core/SoundGen.hpp"
 #include "famitracker-core/TrackerChannel.h"
 #include "famitracker-core/TrackerController.hpp"
+
+#ifndef EF_GROOVE
+#define EF_GROOVE 37
+#endif
+
+static const int FTM_MAX_GROOVES = 32;
+static const int FTM_MAX_GROOVE_SIZE = 128;
 
 /* Threadless core::SoundSink implementation replacing core/soundsink.cpp */
 namespace core {
@@ -48,6 +58,82 @@ void SoundSink::blockUntilTimerEmpty() {}
 } // namespace core
 
 namespace {
+
+struct DocGrooveData {
+    std::vector<uint8_t> grooves[FTM_MAX_GROOVES];
+    bool track_uses_groove[MAX_TRACKS];
+    bool active;
+    int current_groove;
+    int groove_pos;
+
+    DocGrooveData() : active(false), current_groove(0), groove_pos(-1) {
+        memset(track_uses_groove, 0, sizeof(track_uses_groove));
+    }
+};
+
+static std::mutex g_groove_mutex;
+static std::unordered_map<const void *, DocGrooveData> g_groove_registry;
+
+static uint32_t read_le32(const uint8_t *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static void parse_grooves_block(const uint8_t *data, size_t size, DocGrooveData *out) {
+    if (!data || size < 22 || !out) return;
+    size_t pos = 22; // skip "FamiTracker Module" (18) + uint32 version (4)
+    while (pos + 24 <= size) {
+        const char *id = reinterpret_cast<const char *>(data + pos);
+        if (memcmp(id, "END", 3) == 0 && (id[3] == '\0' || id[3] == ' ')) {
+            break;
+        }
+        uint32_t bsz = read_le32(data + pos + 20);
+        pos += 24;
+        if (bsz > size - pos) break;
+        if (memcmp(id, "GROOVES", 7) == 0 && (id[7] == '\0' || id[7] == ' ')) {
+            const uint8_t *p = data + pos;
+            size_t gp = 0;
+            if (gp < bsz) {
+                uint8_t count = p[gp++];
+                for (uint8_t i = 0; i < count && gp + 2 <= bsz; ++i) {
+                    uint8_t gidx = p[gp++];
+                    uint8_t gsize = p[gp++];
+                    size_t avail = bsz - gp;
+                    size_t take = gsize < avail ? (size_t)gsize : avail;
+                    if (gidx < FTM_MAX_GROOVES && take > 0) {
+                        out->grooves[gidx].clear();
+                        size_t clamped = take < (size_t)FTM_MAX_GROOVE_SIZE ? take : (size_t)FTM_MAX_GROOVE_SIZE;
+                        out->grooves[gidx].reserve(clamped);
+                        for (size_t k = 0; k < clamped; ++k) {
+                            uint8_t v = p[gp + k];
+                            out->grooves[gidx].push_back(v > 0 ? v : 1);
+                        }
+                    }
+                    gp += take;
+                }
+            }
+            if (gp < bsz) {
+                uint8_t tracks = p[gp++];
+                for (uint8_t t = 0; t < tracks && gp < bsz; ++t) {
+                    uint8_t flag = p[gp++];
+                    if (t < MAX_TRACKS) {
+                        out->track_uses_groove[t] = (flag == 1);
+                    }
+                }
+            }
+            break;
+        }
+        pos += bsz;
+    }
+}
+
+static int compute_sim_decrement(unsigned int tempo, unsigned int speed, unsigned int frame_rate) {
+    if (speed == 0) speed = 1;
+    if (frame_rate == 0) frame_rate = 60;
+    int dec = (tempo == 0)
+        ? (int)((60u * frame_rate) / speed)
+        : (int)((tempo * 24u) / speed);
+    return dec > 0 ? dec : 1;
+}
 
 class MemIO : public core::IO {
 public:
@@ -123,6 +209,70 @@ static void copy_cstr(char *dst, size_t dst_size, const char *src) {
 
 extern "C" {
 
+bool ftm_groove_init_track(const void *doc, unsigned int track, unsigned int frame_speed, unsigned int *out_speed) {
+    if (out_speed) *out_speed = (frame_speed == 0) ? 6 : frame_speed;
+    if (!doc) return false;
+    std::lock_guard<std::mutex> lock(g_groove_mutex);
+    auto it = g_groove_registry.find(doc);
+    if (it == g_groove_registry.end()) return false;
+    DocGrooveData &g = it->second;
+    g.active = false;
+    g.current_groove = 0;
+    g.groove_pos = -1;
+    if (track < MAX_TRACKS && g.track_uses_groove[track] && frame_speed < (unsigned int)FTM_MAX_GROOVES) {
+        const auto &vec = g.grooves[frame_speed];
+        if (!vec.empty()) {
+            g.active = true;
+            g.current_groove = (int)frame_speed;
+            g.groove_pos = -1;
+            if (out_speed) *out_speed = (unsigned int)vec[0];
+            return true;
+        }
+    }
+    return false;
+}
+
+bool ftm_groove_select(const void *doc, unsigned int groove_idx, unsigned int *out_speed) {
+    if (!doc || groove_idx >= (unsigned int)FTM_MAX_GROOVES) return false;
+    std::lock_guard<std::mutex> lock(g_groove_mutex);
+    auto it = g_groove_registry.find(doc);
+    if (it == g_groove_registry.end()) return false;
+    DocGrooveData &g = it->second;
+    const auto &vec = g.grooves[groove_idx];
+    if (vec.empty()) return false;
+    g.active = true;
+    g.current_groove = (int)groove_idx;
+    g.groove_pos = 0;
+    if (out_speed) *out_speed = (unsigned int)vec[0];
+    return true;
+}
+
+void ftm_groove_disable(const void *doc) {
+    if (!doc) return;
+    std::lock_guard<std::mutex> lock(g_groove_mutex);
+    auto it = g_groove_registry.find(doc);
+    if (it != g_groove_registry.end()) {
+        it->second.active = false;
+    }
+}
+
+bool ftm_groove_next_speed(const void *doc, unsigned int *out_speed) {
+    if (!doc) return false;
+    std::lock_guard<std::mutex> lock(g_groove_mutex);
+    auto it = g_groove_registry.find(doc);
+    if (it == g_groove_registry.end()) return false;
+    DocGrooveData &g = it->second;
+    if (!g.active || g.current_groove < 0 || g.current_groove >= FTM_MAX_GROOVES) return false;
+    const auto &vec = g.grooves[g.current_groove];
+    if (vec.empty()) {
+        g.active = false;
+        return false;
+    }
+    g.groove_pos = (g.groove_pos + 1) % (int)vec.size();
+    if (out_speed) *out_speed = (unsigned int)vec[(size_t)g.groove_pos];
+    return true;
+}
+
 void *ftm_open(
     const uint8_t *data,
     uint32_t size,
@@ -144,6 +294,12 @@ void *ftm_open(
     try {
         MemIO io(data, size);
         ctx->doc.read(&io);
+        {
+            DocGrooveData groove_data;
+            parse_grooves_block(data, (size_t)size, &groove_data);
+            std::lock_guard<std::mutex> lock(g_groove_mutex);
+            g_groove_registry[&ctx->doc] = std::move(groove_data);
+        }
         ctx->doc.SelectTrack(0);
         ctx->sg.setSoundSink(&ctx->sink);
         ctx->sg.setDocument(&ctx->doc);
@@ -152,10 +308,18 @@ void *ftm_open(
         ctx->current_track = 0;
         return ctx;
     } catch (const std::exception &e) {
+        {
+            std::lock_guard<std::mutex> lock(g_groove_mutex);
+            g_groove_registry.erase(&ctx->doc);
+        }
         copy_cstr(err_out, err_cap, e.what());
         delete ctx;
         return nullptr;
     } catch (...) {
+        {
+            std::lock_guard<std::mutex> lock(g_groove_mutex);
+            g_groove_registry.erase(&ctx->doc);
+        }
         copy_cstr(err_out, err_cap, "Unknown C++ exception");
         delete ctx;
         return nullptr;
@@ -166,6 +330,10 @@ void ftm_close(void *handle) {
     if (!handle) return;
     FtmContext *ctx = reinterpret_cast<FtmContext *>(handle);
     ctx->sg.stopTracker();
+    {
+        std::lock_guard<std::mutex> lock(g_groove_mutex);
+        g_groove_registry.erase(&ctx->doc);
+    }
     delete ctx;
 }
 
@@ -272,22 +440,218 @@ void ftm_set_mute_mask(void *handle, uint32_t mask) {
     }
 }
 
+int ftm_is_halted(void *handle) {
+    if (!handle) return 0;
+    FtmContext *ctx = reinterpret_cast<FtmContext *>(handle);
+    TrackerController *tc = ctx->sg.trackerController();
+    return (tc && tc->isHalted()) ? 1 : 0;
+}
+
+int ftm_estimate_timing(
+    void *handle,
+    int track_index,
+    uint64_t *intro_ms_out,
+    uint64_t *loop_ms_out,
+    uint64_t *total_ms_out,
+    int *is_looping_out
+) {
+    if (!handle || !intro_ms_out || !loop_ms_out || !total_ms_out || !is_looping_out) return -1;
+    *intro_ms_out = 0;
+    *loop_ms_out = 0;
+    *total_ms_out = 0;
+    *is_looping_out = 0;
+
+    FtmContext *ctx = reinterpret_cast<FtmContext *>(handle);
+    int track_count = ftm_track_count(handle);
+    if (track_index < 0 || track_index >= track_count) track_index = 0;
+
+    unsigned int orig_track = ctx->doc.GetSelectedTrack();
+    try {
+        ctx->doc.SelectTrack((unsigned int)track_index);
+
+        unsigned int num_frames = ctx->doc.GetFrameCount();
+        unsigned int pat_len = ctx->doc.GetPatternLength();
+        int channels = ctx->doc.GetAvailableChannels();
+        if (channels < 0) channels = 0;
+        if (channels > MAX_CHANNELS) channels = MAX_CHANNELS;
+        unsigned int frame_rate = ctx->doc.GetFrameRate();
+        if (frame_rate == 0) frame_rate = 60;
+        unsigned int split_point = ctx->doc.GetSpeedSplitPoint();
+
+        if (num_frames == 0 || pat_len == 0) {
+            ctx->doc.SelectTrack(orig_track);
+            return -1;
+        }
+
+        // Snapshot groove config locally so live playback state is never disturbed
+        DocGrooveData local_groove;
+        {
+            std::lock_guard<std::mutex> lock(g_groove_mutex);
+            auto it = g_groove_registry.find(&ctx->doc);
+            if (it != g_groove_registry.end()) {
+                local_groove = it->second;
+            }
+        }
+
+        unsigned int tempo = ctx->doc.GetSongTempo();
+        unsigned int speed = ctx->doc.GetSongSpeed();
+        bool g_active = false;
+        int g_idx = 0;
+        int g_pos = -1;
+        if ((unsigned int)track_index < MAX_TRACKS && local_groove.track_uses_groove[track_index]
+            && speed < (unsigned int)FTM_MAX_GROOVES && !local_groove.grooves[speed].empty()) {
+            g_active = true;
+            g_idx = (int)speed;
+            speed = (unsigned int)local_groove.grooves[g_idx][0];
+        } else if (speed == 0) {
+            speed = 6;
+        }
+
+        long accum = 0;
+        double elapsed_ms = 0.0;
+        const double ms_per_tick = 1000.0 / (double)frame_rate;
+
+        std::unordered_map<uint32_t, double> visited;
+        visited.reserve((size_t)num_frames * (size_t)pat_len);
+
+        unsigned int frame = 0;
+        unsigned int row = 0;
+        const int MAX_STEPS = 100000;
+
+        for (int step = 0; step < MAX_STEPS; ++step) {
+            uint32_t key = ((uint32_t)frame << 16) | (uint32_t)row;
+            auto seen = visited.find(key);
+            if (seen != visited.end()) {
+                double first_ms = seen->second;
+                double lms = elapsed_ms - first_ms;
+                if (lms > 1.0) {
+                    *intro_ms_out = (uint64_t)llround(first_ms);
+                    *loop_ms_out = (uint64_t)llround(lms);
+                    *total_ms_out = (uint64_t)llround(elapsed_ms);
+                    *is_looping_out = 1;
+                    ctx->doc.SelectTrack(orig_track);
+                    return 0;
+                }
+                break;
+            }
+            visited.emplace(key, elapsed_ms);
+
+            if (g_active && !local_groove.grooves[g_idx].empty()) {
+                g_pos = (g_pos + 1) % (int)local_groove.grooves[g_idx].size();
+                speed = (unsigned int)local_groove.grooves[g_idx][(size_t)g_pos];
+            }
+
+            int jump_target = -1;
+            int skip_target = -1;
+            bool halted = false;
+
+            for (int ch = 0; ch < channels; ++ch) {
+                stChanNote note;
+                unsigned int pat = ctx->doc.GetPatternAtFrame(frame, ch);
+                ctx->doc.GetDataAtPattern((unsigned int)track_index, pat, ch, row, &note);
+                int eff_cols = (int)ctx->doc.GetEffColumns(ch) + 1;
+                if (eff_cols > MAX_EFFECT_COLUMNS) eff_cols = MAX_EFFECT_COLUMNS;
+                for (int c = 0; c < eff_cols; ++c) {
+                    unsigned char en = note.EffNumber[c];
+                    unsigned char ep = note.EffParam[c];
+                    switch (en) {
+                        case EF_SPEED:
+                            if (ep == 0) ep = 1;
+                            if (ep >= split_point) {
+                                tempo = ep;
+                            } else {
+                                g_active = false;
+                                speed = ep;
+                            }
+                            break;
+                        case EF_GROOVE:
+                            if (ep < (unsigned char)FTM_MAX_GROOVES && !local_groove.grooves[ep].empty()) {
+                                g_active = true;
+                                g_idx = (int)ep;
+                                g_pos = 0;
+                                speed = (unsigned int)local_groove.grooves[g_idx][0];
+                            }
+                            break;
+                        case EF_JUMP:
+                            jump_target = (int)ep;
+                            break;
+                        case EF_SKIP:
+                            skip_target = (int)ep;
+                            break;
+                        case EF_HALT:
+                            halted = true;
+                            break;
+                        default:
+                            break;
+                    }
+                }
+            }
+
+            accum += 60L * (long)frame_rate;
+            int dec = compute_sim_decrement(tempo, speed, frame_rate);
+            int row_ticks = 0;
+            do {
+                accum -= dec;
+                row_ticks++;
+            } while (accum > 0 && row_ticks < 10000);
+            elapsed_ms += (double)row_ticks * ms_per_tick;
+
+            if (halted) {
+                *intro_ms_out = 0;
+                *loop_ms_out = 0;
+                *total_ms_out = (uint64_t)llround(elapsed_ms);
+                *is_looping_out = 0;
+                ctx->doc.SelectTrack(orig_track);
+                return 0;
+            }
+
+            if (jump_target >= 0) {
+                frame = ((unsigned int)jump_target < num_frames) ? (unsigned int)jump_target : 0;
+                row = (skip_target >= 0 && (unsigned int)skip_target < pat_len) ? (unsigned int)skip_target : 0;
+            } else if (skip_target >= 0) {
+                frame = (frame + 1 < num_frames) ? (frame + 1) : 0;
+                row = ((unsigned int)skip_target < pat_len) ? (unsigned int)skip_target : 0;
+            } else {
+                row++;
+                if (row >= pat_len) {
+                    row = 0;
+                    frame = (frame + 1 < num_frames) ? (frame + 1) : 0;
+                }
+            }
+        }
+
+        ctx->doc.SelectTrack(orig_track);
+        return -1;
+    } catch (...) {
+        ctx->doc.SelectTrack(orig_track);
+        return -1;
+    }
+}
+
 void ftm_render_stereo(void *handle, int16_t *out_stereo, uint32_t stereo_frames) {
     if (!handle || !out_stereo || stereo_frames == 0) return;
     FtmContext *ctx = reinterpret_cast<FtmContext *>(handle);
-    if (ctx->mono_scratch.size() < stereo_frames) {
-        ctx->mono_scratch.resize(stereo_frames, 0);
+    const uint32_t MAX_PULL_CHUNK = 512;
+    if (ctx->mono_scratch.size() < MAX_PULL_CHUNK) {
+        ctx->mono_scratch.resize(MAX_PULL_CHUNK, 0);
     }
-    memset(ctx->mono_scratch.data(), 0, stereo_frames * sizeof(int16_t));
-    try {
-        ctx->sink.pull(ctx->mono_scratch.data(), stereo_frames);
-    } catch (...) {
-        memset(ctx->mono_scratch.data(), 0, stereo_frames * sizeof(int16_t));
-    }
-    for (uint32_t i = 0; i < stereo_frames; ++i) {
-        int16_t s = ctx->mono_scratch[i];
-        out_stereo[i * 2] = s;
-        out_stereo[i * 2 + 1] = s;
+
+    uint32_t done = 0;
+    while (done < stereo_frames) {
+        uint32_t chunk = stereo_frames - done;
+        if (chunk > MAX_PULL_CHUNK) chunk = MAX_PULL_CHUNK;
+        memset(ctx->mono_scratch.data(), 0, chunk * sizeof(int16_t));
+        try {
+            ctx->sink.pull(ctx->mono_scratch.data(), chunk);
+        } catch (...) {
+            memset(ctx->mono_scratch.data(), 0, chunk * sizeof(int16_t));
+        }
+        for (uint32_t i = 0; i < chunk; ++i) {
+            int16_t s = ctx->mono_scratch[i];
+            out_stereo[(done + i) * 2] = s;
+            out_stereo[(done + i) * 2 + 1] = s;
+        }
+        done += chunk;
     }
 }
 

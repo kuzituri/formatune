@@ -32,5 +32,14 @@ extern "C" {
     pub fn ftm_channel_count(handle: *mut c_void) -> c_int;
     pub fn ftm_channel_name(handle: *mut c_void, ch_index: c_int, out: *mut c_char, cap: usize);
     pub fn ftm_set_mute_mask(handle: *mut c_void, mask: u32);
+    pub fn ftm_is_halted(handle: *mut c_void) -> c_int;
+    pub fn ftm_estimate_timing(
+        handle: *mut c_void,
+        track_index: c_int,
+        intro_ms_out: *mut u64,
+        loop_ms_out: *mut u64,
+        total_ms_out: *mut u64,
+        is_looping_out: *mut c_int,
+    ) -> c_int;
     pub fn ftm_render_stereo(handle: *mut c_void, out_stereo: *mut i16, stereo_frames: u32);
 }
