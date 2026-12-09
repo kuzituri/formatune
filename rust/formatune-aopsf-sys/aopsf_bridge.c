@@ -15,6 +15,54 @@ typedef struct {
     PSX_STATE *psx;
 } fm_aopsf_t;
 
+#define AOPSF_SCOPE_CHANS 48
+#define AOPSF_SCOPE_RING_CAP 256
+#define AOPSF_SCOPE_SAMPLES 64
+
+static float g_aopsf_rings[AOPSF_SCOPE_CHANS][AOPSF_SCOPE_RING_CAP];
+static int g_aopsf_wp[AOPSF_SCOPE_CHANS];
+static int g_aopsf_core = 0;
+
+static void aopsf_scope_reset(void) {
+    memset(g_aopsf_rings, 0, sizeof(g_aopsf_rings));
+    memset(g_aopsf_wp, 0, sizeof(g_aopsf_wp));
+    g_aopsf_core = 0;
+}
+
+void aopsf_scope_set_core(int core) {
+    g_aopsf_core = (core != 0) ? 1 : 0;
+}
+
+void aopsf_scope_record_chan(int ch, const int32_t *ibuf, int r, int total, int32_t v_l, int32_t v_r) {
+    if (ch < 0 || ch >= 24 || total <= 0) return;
+    int idx = g_aopsf_core * 24 + ch;
+    int wp = g_aopsf_wp[idx];
+    float *ring = g_aopsf_rings[idx];
+    if (!ibuf || r <= 0) {
+        int n = total > AOPSF_SCOPE_RING_CAP ? AOPSF_SCOPE_RING_CAP : total;
+        for (int i = 0; i < n; ++i) {
+            ring[wp] = 0.0f;
+            wp = (wp + 1) & (AOPSF_SCOPE_RING_CAP - 1);
+        }
+        g_aopsf_wp[idx] = wp;
+        return;
+    }
+    int32_t v_avg = (v_l + v_r) >> 1;
+    for (int i = 0; i < r; ++i) {
+        int32_t q = (v_avg * ibuf[i]) >> 16;
+        float val = (float)q / 12288.0f;
+        if (val > 1.0f) val = 1.0f;
+        if (val < -1.0f) val = -1.0f;
+        ring[wp] = val;
+        wp = (wp + 1) & (AOPSF_SCOPE_RING_CAP - 1);
+    }
+    for (int i = r; i < total; ++i) {
+        ring[wp] = 0.0f;
+        wp = (wp + 1) & (AOPSF_SCOPE_RING_CAP - 1);
+    }
+    g_aopsf_wp[idx] = wp;
+}
+
 static void copy_cstr(char *dst, size_t dst_cap, const char *src) {
     if (!dst || dst_cap == 0) return;
     if (!src) {
@@ -62,6 +110,8 @@ void *fm_aopsf_open(
         free(psx);
         return NULL;
     }
+
+    aopsf_scope_reset();
 
     if (psf2_start(psx) != AO_SUCCESS) {
         const char *err = psx_get_last_error(psx);
@@ -113,4 +163,46 @@ void fm_aopsf_set_reverb(void *h, int enabled) {
     if (psx && psx->offset_to_spu > 0) {
         spu_enable_reverb(SPUSTATE, enabled ? 1 : 0);
     }
+}
+
+int fm_aopsf_get_channel_waveforms(void *h, float *out, int max_channels, int samples_per_ch) {
+    (void)h;
+    if (!out || max_channels <= 0 || samples_per_ch <= 0) return 0;
+    int ch_count = AOPSF_SCOPE_CHANS < max_channels ? AOPSF_SCOPE_CHANS : max_channels;
+    int copy_n = samples_per_ch < AOPSF_SCOPE_SAMPLES ? samples_per_ch : AOPSF_SCOPE_SAMPLES;
+    float linear[AOPSF_SCOPE_RING_CAP];
+
+    for (int ch = 0; ch < ch_count; ++ch) {
+        float *row = out + (size_t)ch * (size_t)samples_per_ch;
+        int wp = g_aopsf_wp[ch];
+        for (int i = 0; i < AOPSF_SCOPE_RING_CAP; ++i) {
+            linear[i] = g_aopsf_rings[ch][(wp + i) & (AOPSF_SCOPE_RING_CAP - 1)];
+        }
+        int stride = AOPSF_SCOPE_RING_CAP / (copy_n * 2);
+        if (stride < 1) stride = 1;
+        if (stride > 3) stride = 3;
+        int window = copy_n * stride;
+        int search_end = AOPSF_SCOPE_RING_CAP - window;
+        int trigger = 0;
+        if (search_end > 1) {
+            float mean = 0.0f;
+            for (int i = 0; i < search_end; ++i) mean += linear[i];
+            mean /= (float)search_end;
+            for (int i = 1; i < search_end; ++i) {
+                if (linear[i - 1] <= mean && linear[i] > mean) {
+                    trigger = i;
+                    break;
+                }
+            }
+        }
+        for (int i = 0; i < copy_n; ++i) {
+            int idx = trigger + i * stride;
+            if (idx >= AOPSF_SCOPE_RING_CAP) idx = AOPSF_SCOPE_RING_CAP - 1;
+            row[i] = linear[idx];
+        }
+        if (samples_per_ch > copy_n) {
+            memset(row + copy_n, 0, (size_t)(samples_per_ch - copy_n) * sizeof(float));
+        }
+    }
+    return ch_count;
 }

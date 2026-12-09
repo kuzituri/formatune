@@ -1,5 +1,17 @@
 use std::env;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+fn patch_to_out_dir(src: &Path, dst: &Path, patch_fn: impl FnOnce(String) -> String) {
+    let orig = std::fs::read_to_string(src)
+        .unwrap_or_else(|e| panic!("read {}: {}", src.display(), e))
+        .replace("\r\n", "\n");
+    let updated = patch_fn(orig);
+    if let Some(parent) = dst.parent() {
+        std::fs::create_dir_all(parent).expect("create patched_gme dir");
+    }
+    std::fs::write(dst, updated)
+        .unwrap_or_else(|e| panic!("write {}: {}", dst.display(), e));
+}
 
 fn main() {
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
@@ -8,8 +20,11 @@ fn main() {
         .join("vendor")
         .join("game-music-emu")
         .join("gme");
+    let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
+    let patched_dir = out_dir.join("patched_gme");
 
     println!("cargo:rerun-if-changed={}", gme_dir.display());
+    println!("cargo:rerun-if-changed=gme_scope_bridge.cpp");
 
     let target = env::var("TARGET").unwrap_or_default();
     let is_msvc = target.contains("msvc");
@@ -113,9 +128,128 @@ fn main() {
         cpp_build.cpp_link_stdlib("c++_static");
     }
 
+    // Patch internal-mixing DSP/APU units in OUT_DIR without touching vendor submodule
+    patch_to_out_dir(&gme_dir.join("Spc_Dsp.cpp"), &patched_dir.join("Spc_Dsp.cpp"), |s| {
+        let out = s
+            .replace(
+                "#include \"Spc_Dsp.h\"\n",
+                "#include \"Spc_Dsp.h\"\nextern \"C\" void gme_scope_spc_record(int ch, int sample);\n",
+            )
+            .replace(
+                "\t\t\t\tVREG(v_regs,outx) = (uint8_t) (output >> 8);\n\t\t\t}",
+                "\t\t\t\tVREG(v_regs,outx) = (uint8_t) (output >> 8);\n\t\t\t\tgme_scope_spc_record((int)(v - m.voices), env ? ((output * (v->volume[0] + v->volume[1])) >> 8) : 0);\n\t\t\t}",
+            );
+        assert!(out.contains("gme_scope_spc_record("), "Spc_Dsp.cpp patch did not apply");
+        out
+    });
+
+    patch_to_out_dir(&gme_dir.join("Ym2612_GENS.cpp"), &patched_dir.join("Ym2612_GENS.cpp"), |s| {
+        let out = s
+            .replace(
+                "#include \"Ym2612_GENS.h\"\n",
+                "#include \"Ym2612_GENS.h\"\nextern \"C\" void gme_scope_ym2612_set_ch(int ch);\nextern \"C\" void gme_scope_ym2612_record(int sample);\nextern \"C\" void gme_scope_ym2612_silence_ch(int ch, int count);\n",
+            )
+            .replace(
+                "\tif ( !not_end )\n\t\treturn;",
+                "\tif ( !not_end ) {\n\t\tgme_scope_ym2612_silence_ch( -1, length );\n\t\treturn;\n\t}",
+            )
+            .replace(
+                "\t\tint t0 = buf [0] + (CH_OUTd & ch.LEFT);\n\t\tint t1 = buf [1] + (CH_OUTd & ch.RIGHT);",
+                "\t\tint t0 = buf [0] + (CH_OUTd & ch.LEFT);\n\t\tint t1 = buf [1] + (CH_OUTd & ch.RIGHT);\n\t\tgme_scope_ym2612_record( CH_OUTd & (ch.LEFT | ch.RIGHT) );",
+            )
+            .replace(
+                "\tfor ( int i = 0; i < channel_count; i++ )\n\t{\n\t\tif ( !(mute_mask & (1 << i)) && (i != 5 || !YM2612.DAC) )\n\t\t\tUPDATE_CHAN [YM2612.CHANNEL [i].ALGO]( g, YM2612.CHANNEL [i], out, pair_count );\n\t}",
+                "\tfor ( int i = 0; i < channel_count; i++ )\n\t{\n\t\tif ( !(mute_mask & (1 << i)) && (i != 5 || !YM2612.DAC) ) {\n\t\t\tgme_scope_ym2612_set_ch( i );\n\t\t\tUPDATE_CHAN [YM2612.CHANNEL [i].ALGO]( g, YM2612.CHANNEL [i], out, pair_count );\n\t\t} else if ( i != 5 || !YM2612.DAC ) {\n\t\t\tgme_scope_ym2612_silence_ch( i, pair_count );\n\t\t}\n\t}",
+            );
+        assert!(
+            out.contains("gme_scope_ym2612_record(") && out.contains("gme_scope_ym2612_silence_ch("),
+            "Ym2612_GENS.cpp patch did not apply"
+        );
+        out
+    });
+
+    patch_to_out_dir(&gme_dir.join("Vgm_Emu_Impl.cpp"), &patched_dir.join("Vgm_Emu_Impl.cpp"), |s| {
+        let out = s
+            .replace(
+                "#include \"Vgm_Emu.h\"\n",
+                "#include \"Vgm_Emu.h\"\nextern \"C\" void gme_scope_pcm_record(int amp);\n",
+            )
+            .replace(
+                "\tdac_amp = amp;\n\tif ( old >= 0 )",
+                "\tdac_amp = amp;\n\tgme_scope_pcm_record( amp );\n\tif ( old >= 0 )",
+            );
+        assert!(out.contains("gme_scope_pcm_record("), "Vgm_Emu_Impl.cpp patch did not apply");
+        out
+    });
+
+    patch_to_out_dir(&gme_dir.join("Gym_Emu.cpp"), &patched_dir.join("Gym_Emu.cpp"), |s| {
+        let out = s
+            .replace(
+                "#include \"Gym_Emu.h\"\n",
+                "#include \"Gym_Emu.h\"\nextern \"C\" void gme_scope_pcm_record(int amp);\n",
+            )
+            .replace(
+                "\t\tdac_amp += delta;\n\t\tdac_synth.offset_resampled( time, delta, &blip_buf );",
+                "\t\tdac_amp += delta;\n\t\tgme_scope_pcm_record( dac_amp );\n\t\tdac_synth.offset_resampled( time, delta, &blip_buf );",
+            );
+        assert!(out.contains("gme_scope_pcm_record("), "Gym_Emu.cpp patch did not apply");
+        out
+    });
+
+    patch_to_out_dir(&gme_dir.join("Sms_Apu.cpp"), &patched_dir.join("Sms_Apu.cpp"), |s| {
+        let out = s
+            .replace(
+                "#include \"Sms_Apu.h\"\n",
+                "#include \"Sms_Apu.h\"\nextern \"C\" void gme_scope_psg_set_osc(int osc, int start_time, int end_time);\nextern \"C\" void gme_scope_psg_init_amp(int time, int amp);\nextern \"C\" void gme_scope_psg_step(int time, int amp);\nextern \"C\" void gme_scope_psg_fill(int amp, int time, int end_time);\nextern \"C\" void gme_scope_psg_end_frame(int end_time);\n",
+            )
+            .replace(
+                "\t\t// ignore 16kHz and higher\n\t\tif ( last_amp )",
+                "\t\tgme_scope_psg_fill( 0, (int)time, (int)end_time );\n\t\t// ignore 16kHz and higher\n\t\tif ( last_amp )",
+            )
+            .replace(
+                "\t\tint amp = phase ? volume : -volume;",
+                "\t\tint amp = phase ? volume : -volume;\n\t\tgme_scope_psg_init_amp( (int)time, amp );",
+            )
+            .replace(
+                "\t\t\t\tsynth->offset_inline( time, delta, output );\n\t\t\t\ttime += period;\n\t\t\t\tphase ^= 1;",
+                "\t\t\t\tsynth->offset_inline( time, delta, output );\n\t\t\t\tphase ^= 1;\n\t\t\t\tgme_scope_psg_step( (int)time, phase ? volume : -volume );\n\t\t\t\ttime += period;",
+            )
+            .replace(
+                "\tint amp = volume;\n\tif ( shifter & 1 )\n\t\tamp = -amp;",
+                "\tint amp = volume;\n\tif ( shifter & 1 )\n\t\tamp = -amp;\n\tgme_scope_psg_init_amp( (int)time, amp );",
+            )
+            .replace(
+                "\tif ( !volume )\n\t\ttime = end_time;",
+                "\tif ( !volume ) {\n\t\tgme_scope_psg_fill( 0, (int)time, (int)end_time );\n\t\ttime = end_time;\n\t}",
+            )
+            .replace(
+                "\t\t\t\tdelta = -delta;\n\t\t\t\tsynth.offset_inline( time, delta, output );",
+                "\t\t\t\tdelta = -delta;\n\t\t\t\tsynth.offset_inline( time, delta, output );\n\t\t\t\tgme_scope_psg_step( (int)time, delta >> 1 );",
+            )
+            .replace(
+                "\t\t\t\tif ( i < 3 )\n\t\t\t\t\tsquares [i].run( last_time, end_time );\n\t\t\t\telse\n\t\t\t\t\tnoise.run( last_time, end_time );\n\t\t\t}\n\t\t}",
+                "\t\t\t\tgme_scope_psg_set_osc( i, (int)last_time, (int)end_time );\n\t\t\t\tif ( i < 3 )\n\t\t\t\t\tsquares [i].run( last_time, end_time );\n\t\t\t\telse\n\t\t\t\t\tnoise.run( last_time, end_time );\n\t\t\t} else {\n\t\t\t\tgme_scope_psg_set_osc( i, (int)last_time, (int)end_time );\n\t\t\t\tgme_scope_psg_fill( 0, (int)last_time, (int)end_time );\n\t\t\t}\n\t\t}",
+            )
+            .replace(
+                "\tassert( last_time >= end_time );\n\tlast_time -= end_time;",
+                "\tassert( last_time >= end_time );\n\tgme_scope_psg_end_frame( (int)end_time );\n\tlast_time -= end_time;",
+            );
+        assert!(
+            out.contains("gme_scope_psg_end_frame(") && out.contains("gme_scope_psg_step("),
+            "Sms_Apu.cpp patch did not apply"
+        );
+        out
+    });
+
     for f in &cpp_files {
-        cpp_build.file(gme_dir.join(f));
+        let patched = patched_dir.join(f);
+        if patched.exists() {
+            cpp_build.file(patched);
+        } else {
+            cpp_build.file(gme_dir.join(f));
+        }
     }
+    cpp_build.file(manifest_dir.join("gme_scope_bridge.cpp"));
 
     cpp_build.compile("gme");
 

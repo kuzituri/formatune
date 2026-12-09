@@ -13,6 +13,12 @@ extern "C" {
     pub fn spsf_render(out: *mut i16, stereo_frames: u32) -> u32;
 
     pub fn spsf_set_reverb(enabled: c_int);
+    pub fn spsf_set_mute_mask(mask: u32);
+    pub fn spsf_get_channel_waveforms(
+        out: *mut f32,
+        max_channels: c_int,
+        samples_per_ch: c_int,
+    ) -> c_int;
 
     pub fn spsf_close();
 }

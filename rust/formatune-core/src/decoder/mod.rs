@@ -16,7 +16,7 @@ pub mod xmp;
 use crate::metadata::{DecoderSettings, TrackMetadata};
 
 pub const CHANNEL_WAVE_SAMPLES: usize = 64;
-pub const MAX_SCOPE_CHANNELS: usize = 32;
+pub const MAX_SCOPE_CHANNELS: usize = 48;
 
 /// Extracts `dst.len()` points from `src` (mono float samples in -1..=1),
 /// aligning the start to the first rising zero-crossing in the search window

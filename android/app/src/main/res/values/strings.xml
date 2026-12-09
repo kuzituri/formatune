@@ -41,6 +41,7 @@
     <string name="scope_cols_1">1 Col</string>
     <string name="scope_cols_2">2 Cols</string>
     <string name="scope_cols_3">3 Cols</string>
+    <string name="scope_cols_4">4 Cols</string>
     <string name="scope_master_left">Master Left (L)</string>
     <string name="scope_master_right">Master Right (R)</string>
     <string name="scope_master_fallback_note">This sound engine mixes voices internally, so Left/Right master waveforms are shown. You can still Mute/Solo channels below.</string>

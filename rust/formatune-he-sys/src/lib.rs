@@ -31,4 +31,10 @@ extern "C" {
         sound_buf: *mut i16,
         sound_samples: *mut u32,
     ) -> i32;
+    pub fn he_get_channel_waveforms(
+        state: *mut c_void,
+        out: *mut f32,
+        max_channels: i32,
+        samples_per_ch: i32,
+    ) -> i32;
 }

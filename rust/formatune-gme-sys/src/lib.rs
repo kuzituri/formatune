@@ -120,4 +120,12 @@ extern "C" {
     pub fn gme_type_extension(music_type: gme_type_t) -> *const c_char;
     pub fn gme_type_system(music_type: gme_type_t) -> *const c_char;
     pub fn gme_identify_header(header: *const c_void) -> *const c_char;
+
+    pub fn gme_scope_reset();
+    pub fn gme_scope_get_waveforms(
+        mode: c_int,
+        out: *mut f32,
+        max_channels: c_int,
+        samples_per_ch: c_int,
+    ) -> c_int;
 }

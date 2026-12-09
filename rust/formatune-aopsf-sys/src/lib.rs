@@ -24,4 +24,10 @@ extern "C" {
     pub fn fm_aopsf_render(h: *mut c_void, out_stereo: *mut i16, frames: u32) -> c_int;
     pub fn fm_aopsf_restart(h: *mut c_void) -> c_int;
     pub fn fm_aopsf_set_reverb(h: *mut c_void, enabled: c_int);
+    pub fn fm_aopsf_get_channel_waveforms(
+        h: *mut c_void,
+        out: *mut f32,
+        max_channels: c_int,
+        samples_per_ch: c_int,
+    ) -> c_int;
 }

@@ -79,8 +79,69 @@ void twosf_set_interpolation(void *handle, uint32_t interp) {
     h->state.dwInterpolation = (unsigned long)(interp > 2 ? 2 : interp);
 }
 
+#include <string.h>
+
+#define TWOSF_SCOPE_CHANNELS 16
+#define TWOSF_SCOPE_RING 256
+
+#ifdef _MSC_VER
+#define TWOSF_TLS __declspec(thread)
+#else
+#define TWOSF_TLS __thread
+#endif
+
+static TWOSF_TLS float g_twosf_scope_ring[TWOSF_SCOPE_CHANNELS][TWOSF_SCOPE_RING];
+static TWOSF_TLS uint32_t g_twosf_scope_pos[TWOSF_SCOPE_CHANNELS];
+static TWOSF_TLS int g_twosf_scope_active = 0;
+
+void twosf_scope_reset(void) {
+    memset(g_twosf_scope_ring, 0, sizeof(g_twosf_scope_ring));
+    memset(g_twosf_scope_pos, 0, sizeof(g_twosf_scope_pos));
+    g_twosf_scope_active = 0;
+}
+
+void twosf_scope_set_active(int active) {
+    g_twosf_scope_active = active;
+}
+
+void twosf_scope_record(int ch, int32_t sample) {
+    if (!g_twosf_scope_active || ch < 0 || ch >= TWOSF_SCOPE_CHANNELS) return;
+    float s = (float)sample * (1.0f / 32768.0f);
+    if (s > 1.0f) s = 1.0f;
+    else if (s < -1.0f) s = -1.0f;
+    uint32_t idx = g_twosf_scope_pos[ch]++ & (TWOSF_SCOPE_RING - 1);
+    g_twosf_scope_ring[ch][idx] = s;
+}
+
+void twosf_scope_silence(int ch, int count) {
+    if (!g_twosf_scope_active || ch < 0 || ch >= TWOSF_SCOPE_CHANNELS || count <= 0) return;
+    if (count >= TWOSF_SCOPE_RING) {
+        memset(g_twosf_scope_ring[ch], 0, sizeof(g_twosf_scope_ring[ch]));
+        g_twosf_scope_pos[ch] += (uint32_t)count;
+        return;
+    }
+    for (int i = 0; i < count; i++) {
+        uint32_t idx = g_twosf_scope_pos[ch]++ & (TWOSF_SCOPE_RING - 1);
+        g_twosf_scope_ring[ch][idx] = 0.0f;
+    }
+}
+
 void twosf_render(void *handle, int16_t *out, uint32_t stereo_frames) {
     if (!handle || !out || stereo_frames == 0) return;
     TwoSfHandle *h = (TwoSfHandle *)handle;
     state_render(&h->state, out, stereo_frames);
+}
+
+void twosf_get_channel_waveforms(void *handle, float *out, uint32_t samples_per_ch) {
+    (void)handle;
+    if (!out || samples_per_ch == 0) return;
+    uint32_t n = samples_per_ch > TWOSF_SCOPE_RING ? TWOSF_SCOPE_RING : samples_per_ch;
+    for (int ch = 0; ch < TWOSF_SCOPE_CHANNELS; ch++) {
+        uint32_t end_pos = g_twosf_scope_pos[ch];
+        uint32_t start_pos = end_pos - n;
+        float *dst = out + (size_t)ch * n;
+        for (uint32_t i = 0; i < n; i++) {
+            dst[i] = g_twosf_scope_ring[ch][(start_pos + i) & (TWOSF_SCOPE_RING - 1)];
+        }
+    }
 }

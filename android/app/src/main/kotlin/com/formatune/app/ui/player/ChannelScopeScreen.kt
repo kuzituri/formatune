@@ -272,7 +272,7 @@ fun FullscreenChannelScopeOverlay(
     onToggleSolo: (Int) -> Unit,
     onResetMixer: () -> Unit,
 ) {
-    // columnOverride: 0 = Auto, 1 = 1 col, 2 = 2 cols, 3 = 3 cols
+    // columnOverride: 0 = Auto, 1 = 1 col, 2 = 2 cols, 3 = 3 cols, 4 = 4 cols
     var columnOverride by rememberSaveable { mutableIntStateOf(0) }
     val config = LocalConfiguration.current
     val isLandscape = config.screenWidthDp > config.screenHeightDp
@@ -288,10 +288,12 @@ fun FullscreenChannelScopeOverlay(
         1 -> 1
         2 -> 2
         3 -> 3
+        4 -> 4
         else -> when {
             !isPerChannel -> if (isLandscape) 2 else 1
             displayCount <= 4 -> if (isLandscape) 2 else 1
             displayCount <= 12 -> if (isLandscape) 3 else 2
+            displayCount <= 24 -> if (isLandscape) 4 else 3
             else -> if (isLandscape) 4 else 3
         }
     }
@@ -300,7 +302,8 @@ fun FullscreenChannelScopeOverlay(
         displayCount <= 4 -> 116.dp
         displayCount <= 8 -> 94.dp
         displayCount <= 16 -> 80.dp
-        else -> 68.dp
+        displayCount <= 24 -> 68.dp
+        else -> 58.dp
     }
     val anyFiltered = snapshot.voices.any { it.muted || it.solo }
     val activeVoices = snapshot.voices.count { it.active }
@@ -354,7 +357,7 @@ fun FullscreenChannelScopeOverlay(
                 }
 
                 FilledTonalButton(
-                    onClick = { columnOverride = (columnOverride + 1) % 4 },
+                    onClick = { columnOverride = (columnOverride + 1) % 5 },
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                     shape = RoundedCornerShape(12.dp),
                 ) {
@@ -369,6 +372,7 @@ fun FullscreenChannelScopeOverlay(
                             1 -> stringResource(R.string.scope_cols_1)
                             2 -> stringResource(R.string.scope_cols_2)
                             3 -> stringResource(R.string.scope_cols_3)
+                            4 -> stringResource(R.string.scope_cols_4)
                             else -> stringResource(R.string.scope_cols_auto, columns)
                         },
                         style = MaterialTheme.typography.labelMedium,
@@ -454,7 +458,7 @@ fun FullscreenChannelScopeOverlay(
                                     modifier = Modifier.weight(1f),
                                 )
 
-                                if (voice != null && idx < 32) {
+                                if (voice != null && idx < 48) {
                                     ScopePillToggle(
                                         label = "M",
                                         active = voice.muted,

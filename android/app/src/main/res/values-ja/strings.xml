@@ -41,6 +41,7 @@
     <string name="scope_cols_1">1列</string>
     <string name="scope_cols_2">2列</string>
     <string name="scope_cols_3">3列</string>
+    <string name="scope_cols_4">4列</string>
     <string name="scope_master_left">マスター Left (L)</string>
     <string name="scope_master_right">マスター Right (R)</string>
     <string name="scope_master_fallback_note">この音源エンジンは内部で音声をミックスしているため、マスター L/R 波形を表示しています。下のボタンでチャンネルごとのミュート/ソロ操作が可能です。</string>

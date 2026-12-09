@@ -3,7 +3,7 @@ use std::ptr;
 
 use formatune_gsf_sys as sys;
 
-use crate::decoder::AudioDecoder;
+use crate::decoder::{capture_triggered_wave, AudioDecoder, CHANNEL_WAVE_SAMPLES};
 use crate::metadata::{DecoderSettings, TrackMetadata};
 use crate::psf_common::{resolve_psf_chain, PsfContainer};
 
@@ -20,6 +20,8 @@ pub struct GsfDecoder {
     resample_buf: Vec<[f32; 2]>,
     resample_phase: f64,
     raw_scratch: Vec<i16>,
+    channel_waves: [[f32; CHANNEL_WAVE_SAMPLES]; 6],
+    scope_scratch: Vec<f32>,
 }
 
 // Safety: GsfDecoder exclusively owns its C++ GsfContext under Engine Mutex.
@@ -100,6 +102,8 @@ impl GsfDecoder {
             resample_buf: Vec::with_capacity(2048),
             resample_phase: 0.0,
             raw_scratch: Vec::new(),
+            channel_waves: [[0.0; CHANNEL_WAVE_SAMPLES]; 6],
+            scope_scratch: vec![0.0; 6 * 256],
         };
         dec.reset_emulator()?;
         Ok(dec)
@@ -125,11 +129,31 @@ impl GsfDecoder {
         }
         self.handle = handle;
         unsafe {
+            sys::gsf_scope_reset(self.sample_rate);
             sys::gsf_set_mute_mask(self.handle, self.mute_mask);
         }
+        self.channel_waves = [[0.0; CHANNEL_WAVE_SAMPLES]; 6];
         self.resample_buf.clear();
         self.resample_phase = 0.0;
         Ok(())
+    }
+
+    fn capture_channel_waves(&mut self) {
+        unsafe {
+            sys::gsf_get_channel_waveforms(
+                self.handle,
+                self.scope_scratch.as_mut_ptr(),
+                256,
+            );
+        }
+        for ch in 0..6 {
+            if (self.mute_mask & (1u32 << ch)) != 0 {
+                self.channel_waves[ch].fill(0.0);
+            } else {
+                let slice = &self.scope_scratch[ch * 256..(ch + 1) * 256];
+                capture_triggered_wave(slice, &mut self.channel_waves[ch]);
+            }
+        }
     }
 
     fn pull_native(&mut self, frames: usize) -> Result<(), String> {
@@ -147,6 +171,7 @@ impl GsfDecoder {
         if rc != 0 {
             return Err(format!("GSF render failed (code {rc})"));
         }
+        self.capture_channel_waves();
         for i in 0..frames {
             self.resample_buf
                 .push([self.raw_scratch[i * 2] as f32, self.raw_scratch[i * 2 + 1] as f32]);
@@ -250,6 +275,14 @@ impl AudioDecoder for GsfDecoder {
         ]
     }
 
+    fn channel_waveforms(&self, out: &mut Vec<f32>) -> usize {
+        out.clear();
+        for ch in 0..6 {
+            out.extend_from_slice(&self.channel_waves[ch]);
+        }
+        6
+    }
+
     fn set_mute_mask(&mut self, mask: u32) {
         self.mute_mask = mask;
         if !self.handle.is_null() {
@@ -308,6 +341,7 @@ impl AudioDecoder for GsfDecoder {
             if rc != 0 {
                 return Err(format!("GSF render failed (code {rc})"));
             }
+            self.capture_channel_waves();
             return Ok(());
         }
 

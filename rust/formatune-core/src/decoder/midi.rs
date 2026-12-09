@@ -51,6 +51,9 @@ pub struct MidiDecoder {
     tempo: f64,
     left_buf: Vec<f32>,
     right_buf: Vec<f32>,
+    scope_ring: [[f32; 256]; 2],
+    scope_pos: usize,
+    channel_waves: [[f32; crate::decoder::CHANNEL_WAVE_SAMPLES]; 2],
 }
 
 impl MidiDecoder {
@@ -89,6 +92,9 @@ impl MidiDecoder {
             tempo: 1.0,
             left_buf: Vec::new(),
             right_buf: Vec::new(),
+            scope_ring: [[0.0; 256]; 2],
+            scope_pos: 0,
+            channel_waves: [[0.0; crate::decoder::CHANNEL_WAVE_SAMPLES]; 2],
         })
     }
 
@@ -112,6 +118,9 @@ impl AudioDecoder for MidiDecoder {
         self.sequencer.play(&self.midi_file, true);
         self.sequencer.set_speed(self.tempo);
         self.apply_mute_mask();
+        self.scope_ring = [[0.0; 256]; 2];
+        self.scope_pos = 0;
+        self.channel_waves = [[0.0; crate::decoder::CHANNEL_WAVE_SAMPLES]; 2];
         Ok(())
     }
 
@@ -146,6 +155,14 @@ impl AudioDecoder for MidiDecoder {
 
     fn voice_names(&self) -> Vec<String> {
         vec!["Left".to_string(), "Right".to_string()]
+    }
+
+    fn channel_waveforms(&self, out: &mut Vec<f32>) -> usize {
+        out.clear();
+        for ch in 0..2 {
+            out.extend_from_slice(&self.channel_waves[ch]);
+        }
+        2
     }
 
     fn set_mute_mask(&mut self, mask: u32) {
@@ -193,6 +210,33 @@ impl AudioDecoder for MidiDecoder {
         let mute_l = (self.mute_mask & 1) != 0;
         let mute_r = (self.mute_mask & 2) != 0;
 
+        let step = (frames / 256).max(1);
+        for i in (0..frames).step_by(step) {
+            let idx = self.scope_pos & 255;
+            self.scope_ring[0][idx] = if mute_l {
+                0.0
+            } else {
+                self.left_buf[i].clamp(-1.0, 1.0)
+            };
+            self.scope_ring[1][idx] = if mute_r {
+                0.0
+            } else {
+                self.right_buf[i].clamp(-1.0, 1.0)
+            };
+            self.scope_pos = self.scope_pos.wrapping_add(1);
+        }
+        let mut linear = [0.0f32; 256];
+        for ch in 0..2 {
+            if (self.mute_mask & (1u32 << ch)) != 0 {
+                self.channel_waves[ch].fill(0.0);
+                continue;
+            }
+            let start = self.scope_pos & 255;
+            for j in 0..256 {
+                linear[j] = self.scope_ring[ch][(start + j) & 255];
+            }
+            crate::decoder::capture_triggered_wave(&linear, &mut self.channel_waves[ch]);
+        }
         for i in 0..frames {
             let l = if mute_l {
                 0

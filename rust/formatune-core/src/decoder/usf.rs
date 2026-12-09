@@ -4,7 +4,7 @@ use std::ptr;
 
 use formatune_usf_sys as sys;
 
-use crate::decoder::AudioDecoder;
+use crate::decoder::{capture_triggered_wave, AudioDecoder, CHANNEL_WAVE_SAMPLES};
 use crate::metadata::{DecoderSettings, TrackMetadata};
 use crate::psf_common::{resolve_psf_chain, PsfContainer};
 
@@ -21,6 +21,9 @@ pub struct UsfDecoder {
     resample_buf: Vec<[f32; 2]>,
     resample_phase: f64,
     raw_scratch: Vec<i16>,
+    scope_ring: [[f32; 256]; 2],
+    scope_pos: usize,
+    channel_waves: [[f32; CHANNEL_WAVE_SAMPLES]; 2],
 }
 
 unsafe impl Send for UsfDecoder {}
@@ -103,7 +106,42 @@ impl UsfDecoder {
             resample_buf: Vec::with_capacity(4096),
             resample_phase: 0.0,
             raw_scratch: Vec::with_capacity(4096),
+            scope_ring: [[0.0; 256]; 2],
+            scope_pos: 0,
+            channel_waves: [[0.0; CHANNEL_WAVE_SAMPLES]; 2],
         })
+    }
+
+    fn record_stereo_samples(&mut self, samples: &[i16], frames: usize) {
+        let mute_l = (self.mute_mask & 1) != 0;
+        let mute_r = (self.mute_mask & 2) != 0;
+        let step = (frames / 256).max(1);
+        for i in (0..frames).step_by(step) {
+            let idx = self.scope_pos & 255;
+            self.scope_ring[0][idx] = if mute_l {
+                0.0
+            } else {
+                samples[i * 2] as f32 * (1.0 / 32768.0)
+            };
+            self.scope_ring[1][idx] = if mute_r {
+                0.0
+            } else {
+                samples[i * 2 + 1] as f32 * (1.0 / 32768.0)
+            };
+            self.scope_pos = self.scope_pos.wrapping_add(1);
+        }
+        let mut linear = [0.0f32; 256];
+        for ch in 0..2 {
+            if (self.mute_mask & (1u32 << ch)) != 0 {
+                self.channel_waves[ch].fill(0.0);
+                continue;
+            }
+            let start = self.scope_pos & 255;
+            for j in 0..256 {
+                linear[j] = self.scope_ring[ch][(start + j) & 255];
+            }
+            capture_triggered_wave(&linear, &mut self.channel_waves[ch]);
+        }
     }
 
     fn pull_native(&mut self, frames: usize) -> Result<(), String> {
@@ -134,6 +172,7 @@ impl UsfDecoder {
             }
             self.resample_buf.push([l, r]);
         }
+        self.record_stereo_samples(&self.raw_scratch.clone(), frames);
         Ok(())
     }
 }
@@ -157,6 +196,9 @@ impl AudioDecoder for UsfDecoder {
         }
         self.resample_buf.clear();
         self.resample_phase = 0.0;
+        self.scope_ring = [[0.0; 256]; 2];
+        self.scope_pos = 0;
+        self.channel_waves = [[0.0; CHANNEL_WAVE_SAMPLES]; 2];
         Ok(())
     }
 
@@ -231,6 +273,14 @@ impl AudioDecoder for UsfDecoder {
         vec!["N64 Left".to_string(), "N64 Right".to_string()]
     }
 
+    fn channel_waveforms(&self, out: &mut Vec<f32>) -> usize {
+        out.clear();
+        for ch in 0..2 {
+            out.extend_from_slice(&self.channel_waves[ch]);
+        }
+        2
+    }
+
     fn set_mute_mask(&mut self, mask: u32) {
         self.mute_mask = mask;
     }
@@ -298,6 +348,7 @@ impl AudioDecoder for UsfDecoder {
                 let msg = unsafe { CStr::from_ptr(err).to_string_lossy().into_owned() };
                 return Err(format!("lazyusf2 render error: {msg}"));
             }
+            self.record_stereo_samples(out, out_frames);
             return Ok(());
         }
 

@@ -29,7 +29,7 @@
 #include "../vendor/sexypsf/PsxHw.c"
 #include "../vendor/sexypsf/PsxInterpreter.c"
 #include "../vendor/sexypsf/PsxHLE.c"
-#include "../vendor/sexypsf/spu/spu.c"
+#include "spu_patched.c"
 
 /* -------------------------------------------------------------------------
  * Formatune pull-based bridge
@@ -44,6 +44,82 @@ typedef struct {
 
 static SpsfPcmBuf g_pcm = {0};
 static int g_initialized = 0;
+static uint32_t g_spsf_mute_mask = 0;
+
+#define SPSF_SCOPE_CHANS 24
+#define SPSF_SCOPE_RING_CAP 256
+#define SPSF_SCOPE_SAMPLES 64
+
+static float g_spsf_rings[SPSF_SCOPE_CHANS][SPSF_SCOPE_RING_CAP];
+static int g_spsf_write_pos[SPSF_SCOPE_CHANS];
+
+void spsf_scope_reset(void) {
+    memset(g_spsf_rings, 0, sizeof(g_spsf_rings));
+    memset(g_spsf_write_pos, 0, sizeof(g_spsf_write_pos));
+}
+
+void spsf_scope_record(int ch, int sample) {
+    if (ch < 0 || ch >= SPSF_SCOPE_CHANS) return;
+    float val = (float)sample / 8192.0f;
+    if (val > 1.0f) val = 1.0f;
+    if (val < -1.0f) val = -1.0f;
+    int pos = g_spsf_write_pos[ch];
+    g_spsf_rings[ch][pos] = val;
+    g_spsf_write_pos[ch] = (pos + 1) & (SPSF_SCOPE_RING_CAP - 1);
+}
+
+uint32_t spsf_get_mute_mask(void) {
+    return g_spsf_mute_mask;
+}
+
+void spsf_set_mute_mask(uint32_t mask) {
+    g_spsf_mute_mask = mask;
+}
+
+int spsf_get_channel_waveforms(float *out, int max_channels, int samples_per_ch) {
+    if (!out || max_channels <= 0 || samples_per_ch <= 0) return 0;
+    int ch_count = SPSF_SCOPE_CHANS < max_channels ? SPSF_SCOPE_CHANS : max_channels;
+    int copy_n = samples_per_ch < SPSF_SCOPE_SAMPLES ? samples_per_ch : SPSF_SCOPE_SAMPLES;
+    float linear[SPSF_SCOPE_RING_CAP];
+
+    for (int ch = 0; ch < ch_count; ++ch) {
+        float *row = out + (size_t)ch * (size_t)samples_per_ch;
+        if ((g_spsf_mute_mask >> ch) & 1u) {
+            memset(row, 0, (size_t)samples_per_ch * sizeof(float));
+            continue;
+        }
+        int wp = g_spsf_write_pos[ch];
+        for (int i = 0; i < SPSF_SCOPE_RING_CAP; ++i) {
+            linear[i] = g_spsf_rings[ch][(wp + i) & (SPSF_SCOPE_RING_CAP - 1)];
+        }
+        int stride = SPSF_SCOPE_RING_CAP / (copy_n * 2);
+        if (stride < 1) stride = 1;
+        if (stride > 3) stride = 3;
+        int window = copy_n * stride;
+        int search_end = SPSF_SCOPE_RING_CAP - window;
+        int trigger = 0;
+        if (search_end > 1) {
+            float mean = 0.0f;
+            for (int i = 0; i < search_end; ++i) mean += linear[i];
+            mean /= (float)search_end;
+            for (int i = 1; i < search_end; ++i) {
+                if (linear[i - 1] <= mean && linear[i] > mean) {
+                    trigger = i;
+                    break;
+                }
+            }
+        }
+        for (int i = 0; i < copy_n; ++i) {
+            int idx = trigger + i * stride;
+            if (idx >= SPSF_SCOPE_RING_CAP) idx = SPSF_SCOPE_RING_CAP - 1;
+            row[i] = linear[idx];
+        }
+        if (samples_per_ch > copy_n) {
+            memset(row + copy_n, 0, (size_t)(samples_per_ch - copy_n) * sizeof(float));
+        }
+    }
+    return ch_count;
+}
 
 static void pcm_reset(void) {
     g_pcm.len = 0;
@@ -101,6 +177,7 @@ void spsf_close(void) {
         g_initialized = 0;
     }
     pcm_free();
+    spsf_scope_reset();
 }
 
 /*
@@ -128,6 +205,7 @@ int spsf_open_chain(
     SPUinit();
     SPUopen();
     pcm_reset();
+    spsf_scope_reset();
 
     /* Load every EXE in order; base _lib (first valid EXE) sets initial PC/GP/SP per PSF1 spec */
     uint32_t pc = 0, gp = 0, sp = 0;

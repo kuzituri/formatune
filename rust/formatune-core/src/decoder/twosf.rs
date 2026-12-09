@@ -5,7 +5,7 @@ use std::ptr;
 use flate2::read::ZlibDecoder;
 use formatune_2sf_sys as sys;
 
-use crate::decoder::AudioDecoder;
+use crate::decoder::{capture_triggered_wave, AudioDecoder, CHANNEL_WAVE_SAMPLES};
 use crate::metadata::{DecoderSettings, TrackMetadata};
 use crate::psf_common::{resolve_psf_chain, PsfContainer};
 
@@ -27,6 +27,8 @@ pub struct TwoSfDecoder {
     resample_buf: Vec<[f32; 2]>,
     resample_phase: f64,
     raw_scratch: Vec<i16>,
+    channel_waves: [[f32; CHANNEL_WAVE_SAMPLES]; 16],
+    scope_scratch: Vec<f32>,
 }
 
 unsafe impl Send for TwoSfDecoder {}
@@ -145,6 +147,8 @@ impl TwoSfDecoder {
             resample_buf: Vec::with_capacity(4096),
             resample_phase: 0.0,
             raw_scratch: Vec::with_capacity(4096),
+            channel_waves: [[0.0; CHANNEL_WAVE_SAMPLES]; 16],
+            scope_scratch: vec![0.0; 16 * 256],
         };
 
         dec.reset_emulator()?;
@@ -182,11 +186,31 @@ impl TwoSfDecoder {
 
         self.handle = handle;
         unsafe {
+            sys::twosf_scope_reset();
             sys::twosf_set_mute_mask(self.handle, self.mute_mask);
         }
+        self.channel_waves = [[0.0; CHANNEL_WAVE_SAMPLES]; 16];
         self.resample_buf.clear();
         self.resample_phase = 0.0;
         Ok(())
+    }
+
+    fn capture_channel_waves(&mut self) {
+        unsafe {
+            sys::twosf_get_channel_waveforms(
+                self.handle,
+                self.scope_scratch.as_mut_ptr(),
+                256,
+            );
+        }
+        for ch in 0..16 {
+            if (self.mute_mask & (1u32 << ch)) != 0 {
+                self.channel_waves[ch].fill(0.0);
+            } else {
+                let slice = &self.scope_scratch[ch * 256..(ch + 1) * 256];
+                capture_triggered_wave(slice, &mut self.channel_waves[ch]);
+            }
+        }
     }
 
     fn pull_native(&mut self, frames: usize) {
@@ -197,6 +221,7 @@ impl TwoSfDecoder {
         unsafe {
             sys::twosf_render(self.handle, self.raw_scratch.as_mut_ptr(), frames as u32);
         }
+        self.capture_channel_waves();
         for i in 0..frames {
             let l = self.raw_scratch[i * 2] as f32;
             let r = self.raw_scratch[i * 2 + 1] as f32;
@@ -293,6 +318,14 @@ impl AudioDecoder for TwoSfDecoder {
         (1..=16).map(|i| format!("NDS SPU Ch {i}")).collect()
     }
 
+    fn channel_waveforms(&self, out: &mut Vec<f32>) -> usize {
+        out.clear();
+        for ch in 0..16 {
+            out.extend_from_slice(&self.channel_waves[ch]);
+        }
+        16
+    }
+
     fn set_mute_mask(&mut self, mask: u32) {
         self.mute_mask = mask;
         if !self.handle.is_null() {
@@ -346,6 +379,7 @@ impl AudioDecoder for TwoSfDecoder {
             unsafe {
                 sys::twosf_render(self.handle, out.as_mut_ptr(), out_frames as u32);
             }
+            self.capture_channel_waves();
             return Ok(());
         }
 

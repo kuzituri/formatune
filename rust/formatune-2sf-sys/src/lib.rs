@@ -20,4 +20,6 @@ extern "C" {
     pub fn twosf_set_mute_mask(handle: *mut c_void, mask: u32);
     pub fn twosf_set_interpolation(handle: *mut c_void, interp: u32);
     pub fn twosf_render(handle: *mut c_void, out: *mut i16, stereo_frames: u32);
+    pub fn twosf_scope_reset();
+    pub fn twosf_get_channel_waveforms(handle: *mut c_void, out: *mut f32, samples_per_ch: u32);
 }

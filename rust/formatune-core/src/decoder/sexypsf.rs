@@ -3,7 +3,7 @@ use std::sync::Mutex;
 
 use formatune_sexypsf_sys as sys;
 
-use crate::decoder::AudioDecoder;
+use crate::decoder::{AudioDecoder, CHANNEL_WAVE_SAMPLES};
 use crate::metadata::TrackMetadata;
 use crate::psf_common::{resolve_psf_chain, PsfContainer};
 
@@ -22,9 +22,11 @@ pub struct SexyPsfDecoder {
     refresh_hz: u32,
     tempo: f64,
     reverb_enabled: bool,
+    mute_mask: u32,
     resample_buf: Vec<[f32; 2]>,
     resample_phase: f64,
     raw_scratch: Vec<i16>,
+    channel_waves: Vec<f32>,
 }
 
 unsafe impl Send for SexyPsfDecoder {}
@@ -71,9 +73,11 @@ impl SexyPsfDecoder {
             refresh_hz,
             tempo: 1.0,
             reverb_enabled: true,
+            mute_mask: 0,
             resample_buf: Vec::with_capacity(4096),
             resample_phase: 0.0,
             raw_scratch: Vec::with_capacity(4096),
+            channel_waves: vec![0.0; 24 * CHANNEL_WAVE_SAMPLES],
         };
 
         dec.init_emulator_state()?;
@@ -101,7 +105,9 @@ impl SexyPsfDecoder {
         ACTIVE_INSTANCE_ID.store(self.instance_id, Ordering::SeqCst);
         unsafe {
             sys::spsf_set_reverb(if self.reverb_enabled { 1 } else { 0 });
+            sys::spsf_set_mute_mask(self.mute_mask);
         }
+        self.channel_waves.fill(0.0);
 
         self.resample_buf.clear();
         self.resample_phase = 0.0;
@@ -119,6 +125,11 @@ impl SexyPsfDecoder {
         }
         unsafe {
             sys::spsf_render(self.raw_scratch.as_mut_ptr(), frames as u32);
+            sys::spsf_get_channel_waveforms(
+                self.channel_waves.as_mut_ptr(),
+                24,
+                CHANNEL_WAVE_SAMPLES as i32,
+            );
         }
         for i in 0..frames {
             let l = self.raw_scratch[i * 2] as f32;
@@ -215,10 +226,27 @@ impl AudioDecoder for SexyPsfDecoder {
     }
 
     fn voice_names(&self) -> Vec<String> {
-        Vec::new()
+        (1..=24).map(|i| format!("SPU Voice {i}")).collect()
     }
 
-    fn set_mute_mask(&mut self, _mask: u32) {}
+    fn channel_waveforms(&self, out: &mut Vec<f32>) -> usize {
+        if self.channel_waves.len() < 24 * CHANNEL_WAVE_SAMPLES {
+            return 0;
+        }
+        out.clear();
+        out.extend_from_slice(&self.channel_waves[..24 * CHANNEL_WAVE_SAMPLES]);
+        24
+    }
+
+    fn set_mute_mask(&mut self, mask: u32) {
+        self.mute_mask = mask;
+        let _guard = SEXYPSF_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if ACTIVE_INSTANCE_ID.load(Ordering::SeqCst) == self.instance_id {
+            unsafe {
+                sys::spsf_set_mute_mask(mask);
+            }
+        }
+    }
 
     fn set_tempo(&mut self, tempo: f64) {
         self.tempo = tempo.clamp(0.25, 4.0);
@@ -273,6 +301,11 @@ impl AudioDecoder for SexyPsfDecoder {
             }
             unsafe {
                 sys::spsf_render(out.as_mut_ptr(), out_frames as u32);
+                sys::spsf_get_channel_waveforms(
+                    self.channel_waves.as_mut_ptr(),
+                    24,
+                    CHANNEL_WAVE_SAMPLES as i32,
+                );
             }
             return Ok(());
         }
@@ -348,10 +381,16 @@ mod tests {
         let meta = dec.track_metadata(0);
         assert_eq!(meta.song, "HLE Test");
         assert_eq!(meta.game, "Formatune");
+        assert_eq!(dec.voice_names().len(), 24);
 
         let mut out = vec![0i16; 512 * 2];
         dec.render_i16(&mut out)
             .expect("SexyPsfDecoder should render frames cleanly");
+
+        let mut waves = Vec::new();
+        let wave_ch = dec.channel_waveforms(&mut waves);
+        assert_eq!(wave_ch, 24);
+        assert_eq!(waves.len(), 24 * CHANNEL_WAVE_SAMPLES);
     }
 
     #[test]

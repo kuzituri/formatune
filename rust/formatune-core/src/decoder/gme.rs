@@ -20,9 +20,12 @@ pub struct GmeDecoder {
     has_m3u: bool,
     nsf2_meta: Option<Nsf2Metadata>,
     multi_channel: bool,
+    internal_scope_mode: i32,
+    mute_mask: u32,
     multi_scratch: Vec<i16>,
     channel_mono_scratch: Vec<Vec<f32>>,
     channel_waves: Vec<[f32; CHANNEL_WAVE_SAMPLES]>,
+    flat_scope_scratch: Vec<f32>,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -207,7 +210,33 @@ impl GmeDecoder {
             .unwrap_or("Untitled")
             .to_string();
 
+        if try_multi_channel {
+            unsafe {
+                sys::gme_scope_reset();
+            }
+        }
+
         let scope_channels = if multi_channel {
+            voice_names.len().clamp(1, 8)
+        } else {
+            0
+        };
+        let internal_scope_mode = if multi_channel || !try_multi_channel {
+            0
+        } else if format_ext == "SPC" || format_ext == "SP2" {
+            1
+        } else if (format_ext == "VGM" || format_ext == "VGZ" || format_ext == "GYM")
+            && voice_names.len() == 8
+        {
+            2
+        } else if (format_ext == "VGM" || format_ext == "VGZ") && voice_names.len() == 4 {
+            3
+        } else {
+            0
+        };
+        let total_scope_channels = if scope_channels > 0 {
+            scope_channels
+        } else if internal_scope_mode > 0 {
             voice_names.len().clamp(1, 8)
         } else {
             0
@@ -225,9 +254,12 @@ impl GmeDecoder {
             has_m3u,
             nsf2_meta,
             multi_channel,
+            internal_scope_mode,
+            mute_mask: 0,
             multi_scratch: Vec::new(),
             channel_mono_scratch: vec![Vec::new(); scope_channels],
-            channel_waves: vec![[0.0; CHANNEL_WAVE_SAMPLES]; scope_channels],
+            channel_waves: vec![[0.0; CHANNEL_WAVE_SAMPLES]; total_scope_channels],
+            flat_scope_scratch: vec![0.0; total_scope_channels * CHANNEL_WAVE_SAMPLES],
         };
         decoder.start_track(0)?;
         Ok(decoder)
@@ -275,6 +307,11 @@ impl AudioDecoder for GmeDecoder {
             sys::gme_set_fade(self.emu, -1);
         }
         self.current_track = clamped;
+        if self.internal_scope_mode > 0 {
+            unsafe {
+                sys::gme_scope_reset();
+            }
+        }
         for row in &mut self.channel_waves {
             row.fill(0.0);
         }
@@ -430,7 +467,7 @@ impl AudioDecoder for GmeDecoder {
     }
 
     fn channel_waveforms(&self, out: &mut Vec<f32>) -> usize {
-        if !self.multi_channel || self.channel_waves.is_empty() {
+        if self.channel_waves.is_empty() {
             return 0;
         }
         out.clear();
@@ -441,6 +478,7 @@ impl AudioDecoder for GmeDecoder {
     }
 
     fn set_mute_mask(&mut self, mask: u32) {
+        self.mute_mask = mask;
         unsafe {
             sys::gme_mute_voices(self.emu, mask as c_int);
         }
@@ -486,6 +524,31 @@ impl AudioDecoder for GmeDecoder {
             if !err.is_null() {
                 let msg = unsafe { cstr_to_string(err) };
                 return Err(format!("GME play failed: {msg}"));
+            }
+            if self.internal_scope_mode > 0 && !self.channel_waves.is_empty() {
+                let max_ch = self.channel_waves.len();
+                let needed = max_ch * CHANNEL_WAVE_SAMPLES;
+                if self.flat_scope_scratch.len() < needed {
+                    self.flat_scope_scratch.resize(needed, 0.0);
+                }
+                let got = unsafe {
+                    sys::gme_scope_get_waveforms(
+                        self.internal_scope_mode,
+                        self.flat_scope_scratch.as_mut_ptr(),
+                        max_ch as c_int,
+                        CHANNEL_WAVE_SAMPLES as c_int,
+                    )
+                }
+                .max(0) as usize;
+                for v in 0..got.min(max_ch) {
+                    if ((self.mute_mask >> v) & 1) != 0 {
+                        self.channel_waves[v].fill(0.0);
+                    } else {
+                        let src = &self.flat_scope_scratch
+                            [v * CHANNEL_WAVE_SAMPLES..(v + 1) * CHANNEL_WAVE_SAMPLES];
+                        self.channel_waves[v].copy_from_slice(src);
+                    }
+                }
             }
             return Ok(());
         }
@@ -848,6 +911,15 @@ mod tests {
         let active_peak = pcm.iter().map(|&s| s.unsigned_abs()).max().unwrap_or(0);
         assert!(active_peak > 500, "libgme VGM should produce audible PCM, got peak {active_peak}");
 
+        let mut waves = Vec::new();
+        let wave_ch = dec.channel_waveforms(&mut waves);
+        assert_eq!(wave_ch, 4, "Minimal PSG VGM should expose 4 scope channels");
+        assert_eq!(waves.len(), 4 * CHANNEL_WAVE_SAMPLES);
+        let ch0_peak = waves[0..CHANNEL_WAVE_SAMPLES]
+            .iter()
+            .fold(0.0f32, |m, &v| m.max(v.abs()));
+        assert!(ch0_peak > 0.05, "Active VGM PSG channel 0 waveform should be non-zero, got peak {ch0_peak}");
+
         // Mute all voices -> Blip_Buffer DC filter settles to silence
         dec.set_mute_mask(u32::MAX);
         let mut settle = vec![0i16; 16384];
@@ -856,6 +928,11 @@ mod tests {
         dec.render_i16(&mut silent).unwrap();
         let max_abs = silent.iter().map(|&s| s.unsigned_abs()).max().unwrap_or(0);
         assert!(max_abs <= 16, "Muted VGM voices should settle to silence, got peak {max_abs}");
+
+        let mut muted_waves = Vec::new();
+        assert_eq!(dec.channel_waveforms(&mut muted_waves), 4);
+        let muted_peak = muted_waves.iter().fold(0.0f32, |m, &v| m.max(v.abs()));
+        assert!(muted_peak < 0.001, "Muted VGM scope channels should be flat zero, got peak {muted_peak}");
     }
 
     fn build_minimal_nsf(version: u8, track_count: u8, nsf2_flags: u8, prg: &[u8]) -> Vec<u8> {

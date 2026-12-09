@@ -3,7 +3,7 @@ use std::ptr;
 
 use formatune_aopsf_sys as sys;
 
-use crate::decoder::AudioDecoder;
+use crate::decoder::{AudioDecoder, CHANNEL_WAVE_SAMPLES};
 use crate::metadata::TrackMetadata;
 use crate::psf_common::{resolve_psf_chain, Psf2Vfs, PsfContainer};
 
@@ -43,6 +43,7 @@ pub struct AoPsf2Decoder {
     resample_buf: Vec<[f32; 2]>,
     resample_phase: f64,
     raw_scratch: Vec<i16>,
+    channel_waves: Vec<f32>,
 }
 
 // Safety: AoPsf2Decoder owns its PSX_STATE and boxed VFS exclusively, guarded by Engine Mutex.
@@ -115,6 +116,7 @@ impl AoPsf2Decoder {
             resample_buf: Vec::with_capacity(4096),
             resample_phase: 0.0,
             raw_scratch: Vec::with_capacity(4096 * 2),
+            channel_waves: vec![0.0; 48 * CHANNEL_WAVE_SAMPLES],
         })
     }
 
@@ -150,6 +152,16 @@ impl AoPsf2Decoder {
             let l = self.raw_scratch[i * 2] as f32;
             let r = self.raw_scratch[i * 2 + 1] as f32;
             self.resample_buf.push([l, r]);
+        }
+        if produced > 0 {
+            unsafe {
+                sys::fm_aopsf_get_channel_waveforms(
+                    self.handle,
+                    self.channel_waves.as_mut_ptr(),
+                    48,
+                    CHANNEL_WAVE_SAMPLES as c_int,
+                );
+            }
         }
         Ok(())
     }
@@ -249,7 +261,22 @@ impl AudioDecoder for AoPsf2Decoder {
     }
 
     fn voice_names(&self) -> Vec<String> {
-        vec!["SPU2 Stereo".to_string()]
+        let mut names = Vec::with_capacity(48);
+        for core in 0..2 {
+            for ch in 1..=24 {
+                names.push(format!("Core {core} Ch {ch}"));
+            }
+        }
+        names
+    }
+
+    fn channel_waveforms(&self, out: &mut Vec<f32>) -> usize {
+        if self.channel_waves.len() < 48 * CHANNEL_WAVE_SAMPLES {
+            return 0;
+        }
+        out.clear();
+        out.extend_from_slice(&self.channel_waves[..48 * CHANNEL_WAVE_SAMPLES]);
+        48
     }
 
     fn set_mute_mask(&mut self, _mask: u32) {}

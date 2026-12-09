@@ -4,7 +4,7 @@ use std::sync::Once;
 
 use formatune_he_sys as sys;
 
-use crate::decoder::AudioDecoder;
+use crate::decoder::{AudioDecoder, CHANNEL_WAVE_SAMPLES};
 use crate::metadata::TrackMetadata;
 use crate::psf_common::{resolve_psf_chain, Psf2Vfs, PsfContainer};
 
@@ -67,6 +67,7 @@ pub struct PsfDecoder {
     resample_buf: Vec<[f32; 2]>,
     resample_phase: f64,
     raw_scratch: Vec<i16>,
+    channel_waves: Vec<f32>,
 }
 
 // Safety: PsfDecoder owns its HE state and VFS exclusively, guarded by Engine Mutex.
@@ -116,6 +117,7 @@ impl PsfDecoder {
         }
 
         let native_sample_rate = if version == 0x02 { 48_000 } else { 44_100 };
+        let scope_ch = if version == 0x02 { 48 } else { 24 };
 
         let mut dec = Self {
             version,
@@ -133,6 +135,7 @@ impl PsfDecoder {
             resample_buf: Vec::with_capacity(2048),
             resample_phase: 0.0,
             raw_scratch: Vec::new(),
+            channel_waves: vec![0.0; scope_ch * CHANNEL_WAVE_SAMPLES],
         };
 
         dec.init_emulator_state()?;
@@ -252,6 +255,18 @@ impl PsfDecoder {
             let r = self.raw_scratch[i * 2 + 1] as f32;
             self.resample_buf.push([l, r]);
         }
+        let scope_ch = if self.version == 0x02 { 48 } else { 24 };
+        if self.channel_waves.len() < scope_ch * CHANNEL_WAVE_SAMPLES {
+            self.channel_waves.resize(scope_ch * CHANNEL_WAVE_SAMPLES, 0.0);
+        }
+        unsafe {
+            sys::he_get_channel_waveforms(
+                self.state,
+                self.channel_waves.as_mut_ptr(),
+                scope_ch as i32,
+                CHANNEL_WAVE_SAMPLES as i32,
+            );
+        }
         Ok(())
     }
 
@@ -359,7 +374,27 @@ impl AudioDecoder for PsfDecoder {
     }
 
     fn voice_names(&self) -> Vec<String> {
-        (1..=24).map(|i| format!("SPU Voice {i}")).collect()
+        if self.version == 0x02 {
+            let mut names = Vec::with_capacity(48);
+            for core in 0..2 {
+                for ch in 1..=24 {
+                    names.push(format!("Core {core} Ch {ch}"));
+                }
+            }
+            names
+        } else {
+            (1..=24).map(|i| format!("SPU Voice {i}")).collect()
+        }
+    }
+
+    fn channel_waveforms(&self, out: &mut Vec<f32>) -> usize {
+        let scope_ch = if self.version == 0x02 { 48 } else { 24 };
+        if self.channel_waves.len() < scope_ch * CHANNEL_WAVE_SAMPLES {
+            return 0;
+        }
+        out.clear();
+        out.extend_from_slice(&self.channel_waves[..scope_ch * CHANNEL_WAVE_SAMPLES]);
+        scope_ch
     }
 
     fn set_mute_mask(&mut self, mask: u32) {

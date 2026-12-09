@@ -876,7 +876,7 @@ object AudioPlayerController {
         tickerJob = scope.launch {
             val waveBuf = FloatArray(64)
             val specBuf = FloatArray(24)
-            val chWaveBuf = FloatArray(32 * 64)
+            val chWaveBuf = FloatArray(48 * 64)
             var elapsedSincePersistMs = 0L
             while (true) {
                 val activeChScope = channelScopeActive.get()
@@ -891,7 +891,7 @@ object AudioPlayerController {
                     engine.getSpectrum(specBuf)
                     _spectrum.value = specBuf.copyOf()
                     if (activeChScope) {
-                        val chCount = engine.getChannelWaveforms(chWaveBuf).coerceIn(0, 32)
+                        val chCount = engine.getChannelWaveforms(chWaveBuf).coerceIn(0, 48)
                         val copyLen = chCount * 64
                         _channelWaveforms.value = ChannelWaveformsState(
                             channelCount = chCount,
@@ -905,7 +905,7 @@ object AudioPlayerController {
                         persistPlaybackState()
                     }
                 } else if (activeChScope && snap.loaded) {
-                    val chCount = engine.getChannelWaveforms(chWaveBuf).coerceIn(0, 32)
+                    val chCount = engine.getChannelWaveforms(chWaveBuf).coerceIn(0, 48)
                     val copyLen = chCount * 64
                     _channelWaveforms.value = ChannelWaveformsState(
                         channelCount = chCount,
