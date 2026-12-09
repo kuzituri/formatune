@@ -210,7 +210,17 @@ object AudioPlayerController {
                 val bytes = runCatching {
                     appContext.contentResolver.openInputStream(container.source.uri)?.use { it.readBytes() }
                 }.getOrNull() ?: return emptyList()
-                engine.inspectSubtracks(bytes, container.fileName)
+                val m3uLibs = if (MusicLibrary.isGmeM3uCapable(container.fileName)) {
+                    MusicLibrary.loadCompanionM3u(
+                        appContext,
+                        container.source.treeUri,
+                        container.source.parentDocumentId,
+                        container.fileName,
+                    )
+                } else {
+                    emptyMap()
+                }
+                engine.inspectSubtracksWithLibs(bytes, container.fileName, m3uLibs)
             }
         }
         return subs.map { sub ->
@@ -592,6 +602,14 @@ object AudioPlayerController {
                                 item.source.parentDocumentId,
                             )
                             engine.loadBytesWithLibs(bytes, item.fileName, libs).getOrThrow()
+                        } else if (MusicLibrary.isGmeM3uCapable(item.fileName)) {
+                            val m3uLibs = MusicLibrary.loadCompanionM3u(
+                                appContext,
+                                item.source.treeUri,
+                                item.source.parentDocumentId,
+                                item.fileName,
+                            )
+                            engine.loadBytesWithLibs(bytes, item.fileName, m3uLibs).getOrThrow()
                         } else {
                             engine.loadBytes(bytes, item.fileName).getOrThrow()
                         }

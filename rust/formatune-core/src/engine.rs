@@ -193,13 +193,14 @@ impl FormatuneEngine {
         }
 
         // 4. GME chiptunes & SNES SPC
+        let m3u_data = find_m3u_for_file(file_name, libs);
         let prefer_gme = matches!(
             ext.as_str(),
             "nsf" | "nsfe" | "spc" | "gbs" | "vgm" | "vgz" | "hes" | "ay" | "gym" | "kss" | "sap"
         ) || (data.len() >= 11 && &data[0..11] == b"SNES-SPC700");
 
         if prefer_gme {
-            match GmeDecoder::open_bytes(data, self.sample_rate, file_name) {
+            match GmeDecoder::open_bytes_with_m3u(data, self.sample_rate, file_name, m3u_data) {
                 Ok(dec) => {
                     self.install_decoder(Box::new(dec), file_name.to_string())?;
                     return Ok(self.snapshot());
@@ -227,7 +228,7 @@ impl FormatuneEngine {
                     self.install_decoder(Box::new(xmp_dec), file_name.to_string())?;
                     return Ok(self.snapshot());
                 }
-                match GmeDecoder::open_bytes(data, self.sample_rate, file_name) {
+                match GmeDecoder::open_bytes_with_m3u(data, self.sample_rate, file_name, m3u_data) {
                     Ok(gme_dec) => {
                         self.install_decoder(Box::new(gme_dec), file_name.to_string())?;
                         Ok(self.snapshot())
@@ -316,6 +317,14 @@ impl FormatuneEngine {
     /// Inspects subtracks of a multi-track file (NSF, NSFE, GBS, HES, AY, KSS, SAP, FSB, etc.)
     /// without disturbing the currently playing engine state.
     pub fn inspect_subtracks(data: &[u8], file_name: &str) -> Result<Vec<SubtrackSummary>, String> {
+        Self::inspect_subtracks_with_libs(data, file_name, &HashMap::new())
+    }
+
+    pub fn inspect_subtracks_with_libs(
+        data: &[u8],
+        file_name: &str,
+        libs: &HashMap<String, Vec<u8>>,
+    ) -> Result<Vec<SubtrackSummary>, String> {
         let ext = file_name
             .rsplit('.')
             .next()
@@ -326,20 +335,23 @@ impl FormatuneEngine {
             ext.as_str(),
             "nsf" | "nsfe" | "spc" | "gbs" | "vgm" | "vgz" | "hes" | "ay" | "gym" | "kss" | "sap"
         );
+        let m3u_data = find_m3u_for_file(file_name, libs);
 
         let dec: Box<dyn AudioDecoder> = if matches!(ext.as_str(), "ftm" | "0cc" | "dnm")
             || crate::decoder::ftm::looks_like_ftm(data)
         {
             Box::new(FtmDecoder::open_bytes(data, 44_100, file_name)?)
         } else if is_gme {
-            match GmeDecoder::open_bytes(data, 44_100, file_name) {
+            match GmeDecoder::open_bytes_with_m3u(data, 44_100, file_name, m3u_data) {
                 Ok(d) => Box::new(d),
                 Err(_) => Box::new(VgmstreamDecoder::open_bytes(data, 44_100, file_name)?),
             }
         } else {
             match VgmstreamDecoder::open_bytes(data, 44_100, file_name) {
                 Ok(d) => Box::new(d),
-                Err(_) => Box::new(GmeDecoder::open_bytes(data, 44_100, file_name)?),
+                Err(_) => Box::new(GmeDecoder::open_bytes_with_m3u(
+                    data, 44_100, file_name, m3u_data,
+                )?),
             }
         };
 
@@ -625,6 +637,33 @@ impl FormatuneEngine {
             soundfont_name: soundfont_name(),
         }
     }
+}
+
+fn find_m3u_for_file<'a>(
+    file_name: &str,
+    libs: &'a HashMap<String, Vec<u8>>,
+) -> Option<&'a [u8]> {
+    if libs.is_empty() {
+        return None;
+    }
+    let base = file_name.rsplit(['/', '\\']).next().unwrap_or(file_name);
+    let stem = base.rsplit_once('.').map(|(s, _)| s).unwrap_or(base);
+    let target_m3u = format!("{stem}.m3u").to_ascii_lowercase();
+    let target_m3u8 = format!("{stem}.m3u8").to_ascii_lowercase();
+
+    for (key, bytes) in libs {
+        let lower = key.to_ascii_lowercase();
+        if lower == target_m3u || lower == target_m3u8 {
+            return Some(bytes.as_slice());
+        }
+    }
+    for (key, bytes) in libs {
+        let lower = key.to_ascii_lowercase();
+        if lower.ends_with(".m3u") || lower.ends_with(".m3u8") {
+            return Some(bytes.as_slice());
+        }
+    }
+    None
 }
 
 #[cfg(test)]

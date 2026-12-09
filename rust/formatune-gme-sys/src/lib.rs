@@ -76,6 +76,12 @@ extern "C" {
         sample_rate: c_int,
     ) -> gme_err_t;
 
+    pub fn gme_load_m3u_data(
+        emu: *mut Music_Emu,
+        data: *const c_void,
+        size: c_long,
+    ) -> gme_err_t;
+
     pub fn gme_track_count(emu: *const Music_Emu) -> c_int;
     pub fn gme_start_track(emu: *mut Music_Emu, index: c_int) -> gme_err_t;
     pub fn gme_play(emu: *mut Music_Emu, count: c_int, out: *mut c_short) -> gme_err_t;

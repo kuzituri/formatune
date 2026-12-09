@@ -85,6 +85,15 @@ object MusicLibrary {
         "fsb", "awb", "acb", "xwb", "rwsd", "sab", "bnk",
     )
 
+    val GME_M3U_EXTENSIONS = setOf(
+        "nsf", "nsfe", "gbs", "hes", "ay", "kss", "sap", "spc", "vgm", "vgz", "gym",
+    )
+
+    fun isGmeM3uCapable(fileName: String): Boolean {
+        val ext = fileName.substringAfterLast('.', "").lowercase()
+        return ext in GME_M3U_EXTENSIONS
+    }
+
     fun isMultiTrackContainer(item: LibraryItem): Boolean {
         if (item.subtrackIndex != null) return false
         if (item.source is LibraryItem.Source.BuiltinDemo) return true
@@ -388,6 +397,142 @@ object MusicLibrary {
             }
         }
         return libs
+    }
+
+    /**
+     * Loads companion `.m3u` / `.m3u8` playlist(s) from the same SAF directory for GME files
+     * (NSF, NSFE, GBS, HES, AY, KSS, SAP, SPC, VGM, VGZ, GYM).
+     */
+    fun loadCompanionM3u(
+        context: Context,
+        treeUri: Uri?,
+        parentDocumentId: String?,
+        fileName: String,
+    ): Map<String, ByteArray> {
+        if (treeUri == null || parentDocumentId == null) return emptyMap()
+        val baseName = fileName.substringAfterLast('/').substringAfterLast('\\')
+        val stem = baseName.substringBeforeLast('.', baseName)
+        val exactM3u = "$stem.m3u".lowercase()
+        val exactM3u8 = "$stem.m3u8".lowercase()
+
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocumentId)
+        val projection = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_SIZE,
+        )
+        data class M3uCandidate(val docId: String, val name: String, val size: Long)
+
+        val candidates = mutableListOf<M3uCandidate>()
+        runCatching {
+            context.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+                val idIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                val sizeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+                while (cursor.moveToNext()) {
+                    if (idIdx < 0 || nameIdx < 0) continue
+                    val docId = cursor.getString(idIdx) ?: continue
+                    val name = cursor.getString(nameIdx) ?: continue
+                    val lower = name.lowercase()
+                    if (!lower.endsWith(".m3u") && !lower.endsWith(".m3u8")) continue
+                    val size = if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) cursor.getLong(sizeIdx) else -1L
+                    if (size > 512L * 1024L) continue
+                    candidates += M3uCandidate(docId, name, size)
+                }
+            }
+        }
+        if (candidates.isEmpty()) return emptyMap()
+
+        // Fast path: exact <stem>.m3u or <stem>.m3u8
+        val exactMatch = candidates.firstOrNull { it.name.lowercase() == exactM3u }
+            ?: candidates.firstOrNull { it.name.lowercase() == exactM3u8 }
+        if (exactMatch != null) {
+            val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, exactMatch.docId)
+            val bytes = runCatching {
+                context.contentResolver.openInputStream(docUri)?.use { it.readBytes() }
+            }.getOrNull()
+            if (bytes != null) {
+                return mapOf(exactMatch.name to bytes)
+            }
+        }
+
+        // Fallback: multi-file or per-track .m3u/.m3u8 referencing baseName (case-insensitive)
+        val sortedCandidates = candidates.sortedBy { it.name.lowercase() }.take(256)
+        val baseLower = baseName.lowercase()
+        val headerLines = mutableListOf<String>()
+        val entryLines = mutableListOf<String>()
+        var capturedHeaders = false
+
+        for (candidate in sortedCandidates) {
+            if (candidate.size > 256L * 1024L) continue
+            val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, candidate.docId)
+            val bytes = runCatching {
+                context.contentResolver.openInputStream(docUri)?.use { it.readBytes() }
+            }.getOrNull() ?: continue
+            if (bytes.size > 256 * 1024) continue
+
+            val text = decodeM3uTextForSearch(bytes)
+            if (!text.lowercase().contains(baseLower)) continue
+
+            val fileHeaders = mutableListOf<String>()
+            val fileEntries = mutableListOf<String>()
+            for (rawLine in text.lineSequence()) {
+                val trimmed = rawLine.trim()
+                if (trimmed.isEmpty()) continue
+                if (trimmed.startsWith('#')) {
+                    fileHeaders += trimmed
+                } else if (trimmed.lowercase().contains(baseLower)) {
+                    fileEntries += trimmed
+                }
+            }
+            if (fileEntries.isNotEmpty()) {
+                if (!capturedHeaders && fileHeaders.isNotEmpty()) {
+                    headerLines.addAll(fileHeaders)
+                    capturedHeaders = true
+                }
+                entryLines.addAll(fileEntries)
+            }
+        }
+
+        if (entryLines.isEmpty()) return emptyMap()
+        val merged = buildString {
+            for (h in headerLines) {
+                append(h).append('\n')
+            }
+            for (e in entryLines) {
+                append(e).append('\n')
+            }
+        }
+        return mapOf("$stem.m3u" to merged.toByteArray(Charsets.UTF_8))
+    }
+
+    private fun decodeM3uTextForSearch(bytes: ByteArray): String {
+        if (bytes.size >= 2) {
+            if (bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte()) {
+                return String(bytes, 2, bytes.size - 2, Charsets.UTF_16LE)
+            }
+            if (bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte()) {
+                return String(bytes, 2, bytes.size - 2, Charsets.UTF_16BE)
+            }
+        }
+        val offset = if (bytes.size >= 3 &&
+            bytes[0] == 0xEF.toByte() &&
+            bytes[1] == 0xBB.toByte() &&
+            bytes[2] == 0xBF.toByte()
+        ) 3 else 0
+
+        val utf8Attempt = runCatching {
+            val decoder = Charsets.UTF_8.newDecoder()
+                .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+            decoder.decode(java.nio.ByteBuffer.wrap(bytes, offset, bytes.size - offset)).toString()
+        }.getOrNull()
+        if (utf8Attempt != null) return utf8Attempt
+
+        val sjisCharset = runCatching { java.nio.charset.Charset.forName("MS932") }.getOrNull()
+            ?: runCatching { java.nio.charset.Charset.forName("Shift_JIS") }.getOrNull()
+            ?: Charsets.UTF_8
+        return String(bytes, offset, bytes.size - offset, sjisCharset)
     }
 
     fun getFavoriteIds(context: Context): Set<String> {

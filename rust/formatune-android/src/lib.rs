@@ -283,23 +283,7 @@ pub extern "system" fn Java_com_formatune_app_audio_NativeEngine_nativeLoadBytes
         .map(|s| s.into())
         .unwrap_or_else(|_| "unknown".to_string());
 
-    let mut libs = HashMap::new();
-    let count = env.get_array_length(&lib_names).unwrap_or(0).max(0);
-    for i in 0..count {
-        let Ok(name_obj) = env.get_object_array_element(&lib_names, i) else {
-            continue;
-        };
-        let Ok(blob_obj) = env.get_object_array_element(&lib_blobs, i) else {
-            continue;
-        };
-        let jstr = JString::from(name_obj);
-        let jbytes = JByteArray::from(blob_obj);
-        let key_opt: Option<String> = env.get_string(&jstr).ok().map(String::from);
-        let val_opt: Option<Vec<u8>> = env.convert_byte_array(&jbytes).ok();
-        if let (Some(k), Some(v)) = (key_opt, val_opt) {
-            libs.insert(k, v);
-        }
-    }
+    let libs = extract_libs_map(&mut env, &lib_names, &lib_blobs);
 
     let res = with_engine(handle, |eng| eng.load_bytes_with_libs(&bytes, &name, &libs));
     match res {
@@ -484,6 +468,56 @@ pub extern "system" fn Java_com_formatune_app_audio_NativeEngine_nativeInspectSu
         Ok(list) => to_jstring(&env, &serde_json::to_string(&list).unwrap_or_else(|_| "[]".to_string())),
         Err(_) => to_jstring(&env, "[]"),
     }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_formatune_app_audio_NativeEngine_nativeInspectSubtracksWithLibs(
+    mut env: JNIEnv,
+    _class: JClass,
+    data: JByteArray,
+    file_name: JString,
+    lib_names: JObjectArray,
+    lib_blobs: JObjectArray,
+) -> jstring {
+    let bytes = match env.convert_byte_array(&data) {
+        Ok(b) => b,
+        Err(_) => return to_jstring(&env, "[]"),
+    };
+    let name: String = env
+        .get_string(&file_name)
+        .map(|s| s.into())
+        .unwrap_or_else(|_| "unknown".to_string());
+    let libs = extract_libs_map(&mut env, &lib_names, &lib_blobs);
+
+    match FormatuneEngine::inspect_subtracks_with_libs(&bytes, &name, &libs) {
+        Ok(list) => to_jstring(&env, &serde_json::to_string(&list).unwrap_or_else(|_| "[]".to_string())),
+        Err(_) => to_jstring(&env, "[]"),
+    }
+}
+
+fn extract_libs_map(
+    env: &mut JNIEnv,
+    lib_names: &JObjectArray,
+    lib_blobs: &JObjectArray,
+) -> HashMap<String, Vec<u8>> {
+    let mut libs = HashMap::new();
+    let count = env.get_array_length(lib_names).unwrap_or(0).max(0);
+    for i in 0..count {
+        let Ok(name_obj) = env.get_object_array_element(lib_names, i) else {
+            continue;
+        };
+        let Ok(blob_obj) = env.get_object_array_element(lib_blobs, i) else {
+            continue;
+        };
+        let jstr = JString::from(name_obj);
+        let jbytes = JByteArray::from(blob_obj);
+        let key_opt: Option<String> = env.get_string(&jstr).ok().map(String::from);
+        let val_opt: Option<Vec<u8>> = env.convert_byte_array(&jbytes).ok();
+        if let (Some(k), Some(v)) = (key_opt, val_opt) {
+            libs.insert(k, v);
+        }
+    }
+    libs
 }
 
 fn escape_json(s: &str) -> String {

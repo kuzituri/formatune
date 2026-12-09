@@ -76,6 +76,20 @@ class NativeEngine(sampleRate: Int = 44_100) {
             .getOrElse { emptyList() }
     }
 
+    fun inspectSubtracksWithLibs(
+        data: ByteArray,
+        fileName: String,
+        libs: Map<String, ByteArray>,
+    ): List<SubtrackSummary> {
+        if (libs.isEmpty()) return inspectSubtracks(data, fileName)
+        val entries = libs.entries.toList()
+        val names = entries.map { it.key }.toTypedArray()
+        val blobs = entries.map { it.value }.toTypedArray()
+        val raw = nativeInspectSubtracksWithLibs(data, fileName, names, blobs)
+        return runCatching { json.decodeFromString<List<SubtrackSummary>>(raw) }
+            .getOrElse { emptyList() }
+    }
+
     /**
      * Renders stereo interleaved PCM samples into [outBuf].
      * Returns 0 = Paused, 1 = Playing, 2 = TrackEnded.
@@ -132,6 +146,12 @@ class NativeEngine(sampleRate: Int = 44_100) {
         @JvmStatic private external fun nativeSetPsfBios(data: ByteArray): Boolean
         @JvmStatic private external fun nativeSetDecoderSettings(handle: Long, json: String): Boolean
         @JvmStatic private external fun nativeInspectSubtracks(data: ByteArray, fileName: String): String
+        @JvmStatic private external fun nativeInspectSubtracksWithLibs(
+            data: ByteArray,
+            fileName: String,
+            libNames: Array<String>,
+            libBlobs: Array<ByteArray>,
+        ): String
         @JvmStatic private external fun nativeSetSoundFont(data: ByteArray, name: String): Boolean
         @JvmStatic private external fun nativeSetEchoEnabled(handle: Long, enabled: Boolean)
         @JvmStatic private external fun nativeSelectTrack(handle: Long, trackIndex: Int): String
