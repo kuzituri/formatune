@@ -51,4 +51,10 @@ extern "C" {
         out: *mut xmp_summary_t,
     ) -> c_int;
     pub fn xmp_bridge_get_seq_entry(ctx: xmp_context, seq_index: c_int) -> c_int;
+    pub fn xmp_bridge_get_channel_waveforms(
+        ctx: xmp_context,
+        out: *mut f32,
+        max_channels: c_int,
+        samples_per_ch: c_int,
+    ) -> c_int;
 }

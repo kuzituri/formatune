@@ -28,6 +28,7 @@ import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Pause
@@ -55,6 +56,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -76,12 +78,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.formatune.app.R
+import com.formatune.app.audio.ChannelWaveformsState
 import com.formatune.app.audio.EngineSnapshot
 import com.formatune.app.audio.LoopMode
 import java.util.Locale
 
 private enum class VisualizerMode(val badge: String) {
     OSCILLOSCOPE("SCOPE"),
+    CHANNELS("CH"),
     SPECTRUM("SPEC"),
 }
 
@@ -91,6 +95,7 @@ fun PlayerScreen(
     snapshot: EngineSnapshot,
     waveform: FloatArray,
     spectrum: FloatArray,
+    channelWaveforms: ChannelWaveformsState,
     isFavorite: Boolean,
     onToggleFavorite: () -> Unit,
     onTogglePlay: () -> Unit,
@@ -100,10 +105,19 @@ fun PlayerScreen(
     onSelectSubtrack: (Int) -> Unit,
     onToggleInfiniteLoop: () -> Unit,
     onOpenControls: () -> Unit,
+    onOpenFullscreenScopes: () -> Unit,
+    onChannelScopeVisibleChanged: (Boolean) -> Unit,
 ) {
     var showSubtracksSheet by remember { mutableStateOf(false) }
     var showTrackInfoSheet by remember { mutableStateOf(false) }
     var vizMode by rememberSaveable { mutableStateOf(VisualizerMode.OSCILLOSCOPE) }
+
+    DisposableEffect(vizMode) {
+        onChannelScopeVisibleChanged(vizMode == VisualizerMode.CHANNELS)
+        onDispose {
+            onChannelScopeVisibleChanged(false)
+        }
+    }
     var isDraggingSeek by remember { mutableStateOf(false) }
     var dragSeekFraction by remember { mutableFloatStateOf(0f) }
 
@@ -225,18 +239,18 @@ fun PlayerScreen(
                     }
                 }
 
-                // Interactive Dual Visualizer (Tap to toggle Oscilloscope <-> Spectrum)
+                // Interactive Triple Visualizer (Tap to cycle SCOPE -> CH -> SPEC; top-left icon opens Fullscreen)
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(128.dp)
+                        .height(if (vizMode == VisualizerMode.CHANNELS) 164.dp else 128.dp)
                         .clip(RoundedCornerShape(18.dp))
                         .background(MaterialTheme.colorScheme.surfaceContainerLowest)
                         .clickable {
-                            vizMode = if (vizMode == VisualizerMode.OSCILLOSCOPE) {
-                                VisualizerMode.SPECTRUM
-                            } else {
-                                VisualizerMode.OSCILLOSCOPE
+                            vizMode = when (vizMode) {
+                                VisualizerMode.OSCILLOSCOPE -> VisualizerMode.CHANNELS
+                                VisualizerMode.CHANNELS -> VisualizerMode.SPECTRUM
+                                VisualizerMode.SPECTRUM -> VisualizerMode.OSCILLOSCOPE
                             }
                         },
                 ) {
@@ -248,6 +262,13 @@ fun PlayerScreen(
                                 .fillMaxSize()
                                 .padding(horizontal = 8.dp, vertical = 14.dp),
                         )
+                        VisualizerMode.CHANNELS -> InlineChannelScopesGrid(
+                            snapshot = snapshot,
+                            channelWaveforms = channelWaveforms,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(start = 8.dp, end = 8.dp, top = 34.dp, bottom = 8.dp),
+                        )
                         VisualizerMode.SPECTRUM -> SpectrumCanvas(
                             bands = spectrum,
                             isPlaying = snapshot.isPlaying,
@@ -255,6 +276,35 @@ fun PlayerScreen(
                                 .fillMaxSize()
                                 .padding(horizontal = 12.dp, vertical = 14.dp),
                         )
+                    }
+
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(8.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onOpenFullscreenScopes),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Fullscreen,
+                                contentDescription = stringResource(R.string.cd_fullscreen_scopes),
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = stringResource(R.string.player_scope_fullscreen_short),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
                     }
 
                     Surface(

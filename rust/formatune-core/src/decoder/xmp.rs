@@ -4,7 +4,7 @@ use std::ptr;
 
 use formatune_xmp_sys as sys;
 
-use crate::decoder::AudioDecoder;
+use crate::decoder::{AudioDecoder, CHANNEL_WAVE_SAMPLES, MAX_SCOPE_CHANNELS};
 use crate::metadata::{DecoderSettings, TrackMetadata};
 
 /// Tracker module decoder powered by open-source `libxmp` (MOD, XM, S3M, IT, MED, STM, MTM, ULT, 669, FAR, etc.).
@@ -20,6 +20,8 @@ pub struct XmpDecoder {
     module_type: String,
     bpm: i32,
     patterns: i32,
+    mute_mask: u32,
+    channel_waves: Vec<f32>,
 }
 
 // Safety: xmp_context is exclusively owned and only mutated via &mut self under Engine Mutex.
@@ -95,18 +97,21 @@ impl XmpDecoder {
             .unwrap_or("MOD")
             .to_ascii_uppercase();
 
+        let channels = s.channels.clamp(1, MAX_SCOPE_CHANNELS as i32) as usize;
         Ok(Self {
             ctx,
             sample_rate,
             file_name: file_name.to_string(),
             format_badge,
-            channels: s.channels.clamp(1, 32) as usize,
+            channels,
             track_count: s.num_sequences.max(1) as usize,
             current_track: 0,
             module_name,
             module_type,
             bpm: s.bpm,
             patterns: s.patterns,
+            mute_mask: 0,
+            channel_waves: vec![0.0; channels * CHANNEL_WAVE_SAMPLES],
         })
     }
 
@@ -206,7 +211,18 @@ impl AudioDecoder for XmpDecoder {
         (1..=self.channels).map(|i| format!("Track {i}")).collect()
     }
 
+    fn channel_waveforms(&self, out: &mut Vec<f32>) -> usize {
+        let ch = self.channels.min(MAX_SCOPE_CHANNELS);
+        if ch == 0 || self.channel_waves.len() < ch * CHANNEL_WAVE_SAMPLES {
+            return 0;
+        }
+        out.clear();
+        out.extend_from_slice(&self.channel_waves[..ch * CHANNEL_WAVE_SAMPLES]);
+        ch
+    }
+
     fn set_mute_mask(&mut self, mask: u32) {
+        self.mute_mask = mask;
         for ch in 0..self.channels.min(32) {
             let muted = ((mask >> ch) & 1) != 0;
             unsafe {
@@ -268,6 +284,28 @@ impl AudioDecoder for XmpDecoder {
         if rc < 0 {
             Err(format!("xmp_play_buffer error (code {rc})"))
         } else {
+            let ch = self.channels.min(MAX_SCOPE_CHANNELS);
+            if ch > 0 {
+                let needed = ch * CHANNEL_WAVE_SAMPLES;
+                if self.channel_waves.len() != needed {
+                    self.channel_waves.resize(needed, 0.0);
+                }
+                let got = unsafe {
+                    sys::xmp_bridge_get_channel_waveforms(
+                        self.ctx,
+                        self.channel_waves.as_mut_ptr(),
+                        ch as c_int,
+                        CHANNEL_WAVE_SAMPLES as c_int,
+                    )
+                }
+                .max(0) as usize;
+                for c in 0..got.min(ch) {
+                    if ((self.mute_mask >> c) & 1) != 0 {
+                        let start = c * CHANNEL_WAVE_SAMPLES;
+                        self.channel_waves[start..start + CHANNEL_WAVE_SAMPLES].fill(0.0);
+                    }
+                }
+            }
             Ok(())
         }
     }

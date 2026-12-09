@@ -747,6 +747,34 @@ void TrackerController::setMuted(int channel_offset, bool mute)
         out
     });
 
+    // 13. Patch APU/Mixer.cpp for real-time per-channel waveform capture (VRC7 + Blip chips)
+    patch_file(&apu_dir.join("Mixer.cpp"), |s| {
+        let out = s
+            .replace(
+                "#include \"emu2413.h\"\n",
+                "#include \"emu2413.h\"\nextern \"C\" void ftm_scope_record_value(int chan_id, int abs_value, int frame_cycles);\nextern \"C\" void ftm_scope_record_vrc7(int ch_idx, int vol);\nextern \"C\" void ftm_scope_finish_frame(int total_cycles);\n",
+            )
+            .replace(
+                "\tfor (int i = 0; i < 6; i++)\n\t\tStoreChannelLevel(CHANID_VRC7_CH1 + i, OPLL_getchanvol(i));",
+                "\tfor (int i = 0; i < 6; i++) {\n\t\tint v = OPLL_getchanvol(i);\n\t\tStoreChannelLevel(CHANID_VRC7_CH1 + i, v);\n\t\tftm_scope_record_vrc7(i, v);\n\t}",
+            )
+            .replace(
+                "\t// Return number of samples available\n\treturn BlipBuffer.samples_avail();",
+                "\tftm_scope_finish_frame(t);\n\n\t// Return number of samples available\n\treturn BlipBuffer.samples_avail();",
+            )
+            .replace(
+                "\tStoreChannelLevel(ChanID, AbsValue);",
+                "\tStoreChannelLevel(ChanID, AbsValue);\n\tftm_scope_record_value(ChanID, AbsValue, FrameCycles);",
+            );
+        assert!(
+            out.contains("ftm_scope_record_value(ChanID, AbsValue, FrameCycles);")
+                && out.contains("ftm_scope_finish_frame(t);")
+                && out.contains("ftm_scope_record_vrc7(i, v);"),
+            "Mixer.cpp scope patches did not apply"
+        );
+        out
+    });
+
     // 1. C file (emu2413.c)
     let mut c_build = cc::Build::new();
     c_build

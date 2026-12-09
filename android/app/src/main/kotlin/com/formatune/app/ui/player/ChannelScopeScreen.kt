@@ -1,0 +1,633 @@
+package com.formatune.app.ui.player
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.FullscreenExit
+import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.formatune.app.R
+import com.formatune.app.audio.ChannelWaveformsState
+import com.formatune.app.audio.EngineSnapshot
+import com.formatune.app.audio.VoiceInfo
+
+val CHANNEL_SCOPE_COLORS: List<Color> = listOf(
+    Color(0xFF4FC3F7), // Cyan / Pulse 1
+    Color(0xFF81C784), // Mint / Pulse 2
+    Color(0xFFFFB74D), // Amber / Triangle
+    Color(0xFFE57373), // Coral / Noise
+    Color(0xFFBA68C8), // Lavender / DPCM
+    Color(0xFF4DB6AC), // Teal / Expansion 1
+    Color(0xFFFFD54F), // Gold / Expansion 2
+    Color(0xFF64B5F6), // Sky / Expansion 3
+)
+
+fun scopeColorForChannel(index: Int): Color =
+    CHANNEL_SCOPE_COLORS[index % CHANNEL_SCOPE_COLORS.size]
+
+@Composable
+fun ChannelWaveCanvas(
+    samples: FloatArray,
+    offset: Int,
+    count: Int,
+    color: Color,
+    isPlaying: Boolean,
+    isMuted: Boolean,
+    showGrid: Boolean,
+    strokeWidth: Float = 3.2f,
+    modifier: Modifier = Modifier,
+) {
+    val guideColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.38f)
+    val effectiveColor = if (isMuted) color.copy(alpha = 0.28f) else color
+
+    Canvas(modifier = modifier) {
+        val midY = size.height / 2f
+        drawLine(
+            color = guideColor,
+            start = Offset(0f, midY),
+            end = Offset(size.width, midY),
+            strokeWidth = 1.2f,
+        )
+
+        if (showGrid) {
+            for (q in 1..3) {
+                val gx = size.width * (q / 4f)
+                drawLine(
+                    color = guideColor.copy(alpha = 0.22f),
+                    start = Offset(gx, 0f),
+                    end = Offset(gx, size.height),
+                    strokeWidth = 1f,
+                )
+            }
+        }
+
+        val avail = if (offset >= 0 && offset < samples.size) {
+            minOf(count, samples.size - offset)
+        } else {
+            0
+        }
+        if (avail < 2) {
+            drawLine(
+                color = effectiveColor.copy(alpha = 0.45f),
+                start = Offset(0f, midY),
+                end = Offset(size.width, midY),
+                strokeWidth = strokeWidth * 0.7f,
+            )
+            return@Canvas
+        }
+
+        val path = Path()
+        val stepX = size.width / (avail - 1).toFloat()
+        val amp = if (isPlaying && !isMuted) size.height * 0.44f else 0f
+
+        for (i in 0 until avail) {
+            val x = i * stepX
+            val sample = if (isPlaying && !isMuted) {
+                samples[offset + i].coerceIn(-1f, 1f)
+            } else {
+                0f
+            }
+            val y = midY - sample * amp
+            if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+        }
+
+        drawPath(
+            path = path,
+            color = effectiveColor,
+            style = Stroke(
+                width = strokeWidth,
+                cap = StrokeCap.Round,
+                join = StrokeJoin.Round,
+            ),
+        )
+    }
+}
+
+@Composable
+fun InlineChannelScopesGrid(
+    snapshot: EngineSnapshot,
+    channelWaveforms: ChannelWaveformsState,
+    modifier: Modifier = Modifier,
+) {
+    val isPerChannel = snapshot.hasPerChannelWaveforms
+    val rawCount = if (isPerChannel) {
+        maxOf(channelWaveforms.channelCount, snapshot.voices.size)
+    } else {
+        2
+    }.coerceAtLeast(1)
+    val maxInline = 8
+    val visibleCount = minOf(rawCount, maxInline)
+    val hiddenCount = (rawCount - visibleCount).coerceAtLeast(0)
+    val spc = channelWaveforms.samplesPerChannel.coerceAtLeast(1)
+    val cols = if (visibleCount <= 2) 1 else 2
+    val rows = (visibleCount + cols - 1) / cols
+
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        for (r in 0 until rows) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                for (c in 0 until cols) {
+                    val idx = r * cols + c
+                    if (idx < visibleCount) {
+                        val voice = snapshot.voices.getOrNull(idx)
+                        val label = if (isPerChannel) {
+                            voice?.name?.ifBlank { "Ch ${idx + 1}" } ?: "Ch ${idx + 1}"
+                        } else {
+                            if (idx == 0) "Master L" else "Master R"
+                        }
+                        val muted = isPerChannel && (voice != null && !voice.active)
+                        val color = scopeColorForChannel(idx)
+
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxSize(),
+                        ) {
+                            Box(modifier = Modifier.fillMaxSize()) {
+                                ChannelWaveCanvas(
+                                    samples = channelWaveforms.data,
+                                    offset = idx * spc,
+                                    count = spc,
+                                    color = color,
+                                    isPlaying = snapshot.isPlaying,
+                                    isMuted = muted,
+                                    showGrid = false,
+                                    strokeWidth = 2.6f,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                                )
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (muted) {
+                                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                                    } else {
+                                        color
+                                    },
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .align(Alignment.TopStart)
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                    } else {
+                        Spacer(modifier = Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+        if (hiddenCount > 0) {
+            Text(
+                text = stringResource(R.string.scope_inline_more, hiddenCount),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun FullscreenChannelScopeOverlay(
+    snapshot: EngineSnapshot,
+    channelWaveforms: ChannelWaveformsState,
+    onClose: () -> Unit,
+    onTogglePlay: () -> Unit,
+    onNext: () -> Unit,
+    onPrevious: () -> Unit,
+    onToggleMute: (Int) -> Unit,
+    onToggleSolo: (Int) -> Unit,
+    onResetMixer: () -> Unit,
+) {
+    // columnOverride: 0 = Auto, 1 = 1 col, 2 = 2 cols, 3 = 3 cols
+    var columnOverride by rememberSaveable { mutableIntStateOf(0) }
+    val config = LocalConfiguration.current
+    val isLandscape = config.screenWidthDp > config.screenHeightDp
+
+    val isPerChannel = snapshot.hasPerChannelWaveforms
+    val displayCount = if (isPerChannel) {
+        maxOf(channelWaveforms.channelCount, snapshot.voices.size).coerceAtLeast(1)
+    } else {
+        2
+    }
+    val spc = channelWaveforms.samplesPerChannel.coerceAtLeast(1)
+    val columns = when (columnOverride) {
+        1 -> 1
+        2 -> 2
+        3 -> 3
+        else -> when {
+            !isPerChannel -> if (isLandscape) 2 else 1
+            displayCount <= 4 -> if (isLandscape) 2 else 1
+            displayCount <= 12 -> if (isLandscape) 3 else 2
+            else -> if (isLandscape) 4 else 3
+        }
+    }
+    val cellHeight = when {
+        !isPerChannel -> 150.dp
+        displayCount <= 4 -> 116.dp
+        displayCount <= 8 -> 94.dp
+        displayCount <= 16 -> 80.dp
+        else -> 68.dp
+    }
+    val anyFiltered = snapshot.voices.any { it.muted || it.solo }
+    val activeVoices = snapshot.voices.count { it.active }
+    val totalVoices = snapshot.voices.size
+
+    Surface(
+        color = MaterialTheme.colorScheme.background,
+        modifier = Modifier
+            .fillMaxSize()
+            .systemBarsPadding(),
+    ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Top bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                FilledTonalIconButton(
+                    onClick = onClose,
+                    modifier = Modifier.size(40.dp),
+                ) {
+                    Icon(
+                        Icons.Rounded.FullscreenExit,
+                        contentDescription = stringResource(R.string.cd_exit_fullscreen_scopes),
+                    )
+                }
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = snapshot.metadata.song,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    val infoText = if (totalVoices > 0) {
+                        "${snapshot.metadata.format} • $activeVoices / $totalVoices ch"
+                    } else {
+                        snapshot.metadata.format
+                    }
+                    Text(
+                        text = infoText,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                FilledTonalButton(
+                    onClick = { columnOverride = (columnOverride + 1) % 4 },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    shape = RoundedCornerShape(12.dp),
+                ) {
+                    Icon(
+                        Icons.Rounded.GridView,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(modifier = Modifier.size(4.dp))
+                    Text(
+                        text = when (columnOverride) {
+                            1 -> stringResource(R.string.scope_cols_1)
+                            2 -> stringResource(R.string.scope_cols_2)
+                            3 -> stringResource(R.string.scope_cols_3)
+                            else -> stringResource(R.string.scope_cols_auto, columns)
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+
+                FilledIconButton(
+                    onClick = onTogglePlay,
+                    modifier = Modifier.size(40.dp),
+                    colors = IconButtonDefaults.filledIconButtonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                    ),
+                ) {
+                    Icon(
+                        imageVector = if (snapshot.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        contentDescription = stringResource(
+                            if (snapshot.isPlaying) R.string.cd_pause else R.string.cd_play,
+                        ),
+                    )
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+
+            // Multi-channel scope grid
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(columns),
+                contentPadding = PaddingValues(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+            ) {
+                items(displayCount) { idx ->
+                    val voice: VoiceInfo? = if (isPerChannel) snapshot.voices.getOrNull(idx) else null
+                    val title = if (isPerChannel) {
+                        val name = voice?.name?.ifBlank { "Channel ${idx + 1}" } ?: "Channel ${idx + 1}"
+                        "${idx + 1}. $name"
+                    } else {
+                        if (idx == 0) stringResource(R.string.scope_master_left) else stringResource(R.string.scope_master_right)
+                    }
+                    val color = scopeColorForChannel(idx)
+                    val isMuted = isPerChannel && voice != null && !voice.active
+
+                    ElevatedCard(
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.elevatedCardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(if (isMuted) color.copy(alpha = 0.3f) else color),
+                                )
+                                Text(
+                                    text = title,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (isMuted) {
+                                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+
+                                if (voice != null && idx < 32) {
+                                    ScopePillToggle(
+                                        label = "M",
+                                        active = voice.muted,
+                                        activeContainer = MaterialTheme.colorScheme.errorContainer,
+                                        activeContent = MaterialTheme.colorScheme.onErrorContainer,
+                                        onClick = { onToggleMute(voice.index) },
+                                    )
+                                    ScopePillToggle(
+                                        label = "S",
+                                        active = voice.solo,
+                                        activeContainer = MaterialTheme.colorScheme.tertiaryContainer,
+                                        activeContent = MaterialTheme.colorScheme.onTertiaryContainer,
+                                        onClick = { onToggleSolo(voice.index) },
+                                    )
+                                }
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(cellHeight)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceContainerLowest),
+                            ) {
+                                ChannelWaveCanvas(
+                                    samples = channelWaveforms.data,
+                                    offset = idx * spc,
+                                    count = spc,
+                                    color = color,
+                                    isPlaying = snapshot.isPlaying,
+                                    isMuted = isMuted,
+                                    showGrid = true,
+                                    strokeWidth = if (columns >= 3) 2.6f else 3.4f,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(horizontal = 6.dp, vertical = 8.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (!isPerChannel) {
+                    item(span = { GridItemSpan(columns) }) {
+                        ElevatedCard(
+                            shape = RoundedCornerShape(16.dp),
+                            colors = CardDefaults.elevatedCardColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                            ),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.scope_master_fallback_note),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                if (snapshot.voices.isNotEmpty()) {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        snapshot.voices.forEach { voice ->
+                                            Surface(
+                                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                shape = RoundedCornerShape(12.dp),
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                ) {
+                                                    Text(
+                                                        text = voice.name,
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.widthIn(max = 120.dp),
+                                                    )
+                                                    ScopePillToggle(
+                                                        label = "M",
+                                                        active = voice.muted,
+                                                        activeContainer = MaterialTheme.colorScheme.errorContainer,
+                                                        activeContent = MaterialTheme.colorScheme.onErrorContainer,
+                                                        onClick = { onToggleMute(voice.index) },
+                                                    )
+                                                    ScopePillToggle(
+                                                        label = "S",
+                                                        active = voice.solo,
+                                                        activeContainer = MaterialTheme.colorScheme.tertiaryContainer,
+                                                        activeContent = MaterialTheme.colorScheme.onTertiaryContainer,
+                                                        onClick = { onToggleSolo(voice.index) },
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+
+            // Compact bottom transport + mixer reset strip
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    IconButton(onClick = onPrevious) {
+                        Icon(Icons.Rounded.SkipPrevious, contentDescription = stringResource(R.string.cd_previous))
+                    }
+                    FilledTonalIconButton(onClick = onTogglePlay) {
+                        Icon(
+                            imageVector = if (snapshot.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = stringResource(
+                                if (snapshot.isPlaying) R.string.cd_pause else R.string.cd_play,
+                            ),
+                        )
+                    }
+                    IconButton(onClick = onNext) {
+                        Icon(Icons.Rounded.SkipNext, contentDescription = stringResource(R.string.cd_next))
+                    }
+                }
+
+                TextButton(
+                    onClick = onResetMixer,
+                    enabled = anyFiltered,
+                ) {
+                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.size(4.dp))
+                    Text(stringResource(R.string.btn_reset))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ScopePillToggle(
+    label: String,
+    active: Boolean,
+    activeContainer: Color,
+    activeContent: Color,
+    onClick: () -> Unit,
+) {
+    Surface(
+        color = if (active) activeContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
+        shape = RoundedCornerShape(6.dp),
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .clickable(onClick = onClick),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
+            color = if (active) activeContent else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+        )
+    }
+}

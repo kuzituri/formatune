@@ -201,6 +201,8 @@ pub struct EngineSnapshot {
     pub is_fading: bool,
     pub metadata: TrackMetadata,
     pub voices: Vec<VoiceInfo>,
+    #[serde(default)]
+    pub has_per_channel_waveforms: bool,
     pub config: PlaybackConfig,
     pub subtracks: Vec<SubtrackSummary>,
     pub psf_bios_loaded: bool,

@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use formatune_vgmstream_sys as sys;
 
-use crate::decoder::AudioDecoder;
+use crate::decoder::{capture_triggered_wave, AudioDecoder, CHANNEL_WAVE_SAMPLES, MAX_SCOPE_CHANNELS};
 use crate::metadata::{DecoderSettings, TrackMetadata};
 
 struct MemSfData {
@@ -121,6 +121,8 @@ pub struct VgmstreamDecoder {
     resample_buf: Vec<[f32; 2]>,
     resample_phase: f64,
     raw_scratch: Vec<i16>,
+    channel_mono_scratch: Vec<f32>,
+    channel_waves: Vec<[f32; CHANNEL_WAVE_SAMPLES]>,
 }
 
 // Safety: VgmstreamDecoder owns its libvgmstream_t exclusively and is accessed via &mut self.
@@ -182,6 +184,8 @@ impl VgmstreamDecoder {
             resample_buf: Vec::with_capacity(2048),
             resample_phase: 0.0,
             raw_scratch: Vec::new(),
+            channel_mono_scratch: Vec::new(),
+            channel_waves: Vec::new(),
         };
 
         dec.open_subsong_internal(0)?;
@@ -234,6 +238,13 @@ impl VgmstreamDecoder {
 
         self.resample_buf.clear();
         self.resample_phase = 0.0;
+        let scope_ch = self.src_channels.min(MAX_SCOPE_CHANNELS);
+        self.channel_waves
+            .resize(scope_ch, [0.0; CHANNEL_WAVE_SAMPLES]);
+        for w in &mut self.channel_waves {
+            w.fill(0.0);
+        }
+
         Ok(())
     }
 
@@ -320,6 +331,25 @@ impl VgmstreamDecoder {
             };
             self.resample_buf.push([l, r]);
         }
+        let scope_ch = ch.min(MAX_SCOPE_CHANNELS);
+        if self.channel_waves.len() != scope_ch {
+            self.channel_waves.resize(scope_ch, [0.0; CHANNEL_WAVE_SAMPLES]);
+        }
+        if self.channel_mono_scratch.len() != count {
+            self.channel_mono_scratch.resize(count, 0.0);
+        }
+        for c in 0..scope_ch {
+            if c < 32 && ((mask >> c) & 1) != 0 {
+                self.channel_waves[c].fill(0.0);
+            } else {
+                for f in 0..count {
+                    self.channel_mono_scratch[f] =
+                        (self.raw_scratch[f * ch + c] as f32 / 32768.0).clamp(-1.0, 1.0);
+                }
+                capture_triggered_wave(&self.channel_mono_scratch[..count], &mut self.channel_waves[c]);
+            }
+        }
+
         Ok(())
     }
 }
@@ -411,6 +441,18 @@ impl AudioDecoder for VgmstreamDecoder {
         }
     }
 
+    fn channel_waveforms(&self, out: &mut Vec<f32>) -> usize {
+        let count = self.channel_waves.len().min(MAX_SCOPE_CHANNELS);
+        if count == 0 {
+            return 0;
+        }
+        out.clear();
+        for ch in &self.channel_waves[..count] {
+            out.extend_from_slice(ch);
+        }
+        count
+    }
+
     fn set_mute_mask(&mut self, mask: u32) {
         self.mute_mask = mask;
     }
@@ -439,6 +481,13 @@ impl AudioDecoder for VgmstreamDecoder {
         }
         self.resample_buf.clear();
         self.resample_phase = 0.0;
+        let scope_ch = self.src_channels.min(MAX_SCOPE_CHANNELS);
+        self.channel_waves
+            .resize(scope_ch, [0.0; CHANNEL_WAVE_SAMPLES]);
+        for w in &mut self.channel_waves {
+            w.fill(0.0);
+        }
+
         Ok(())
     }
 

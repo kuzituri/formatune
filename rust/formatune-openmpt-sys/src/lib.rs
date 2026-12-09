@@ -33,4 +33,9 @@ extern "C" {
         out_stereo: *mut i16,
         frames: usize,
     ) -> usize;
+    pub fn fm_openmpt_get_channel_vu(
+        h: *mut c_void,
+        out_vu: *mut f32,
+        max_channels: i32,
+    ) -> i32;
 }

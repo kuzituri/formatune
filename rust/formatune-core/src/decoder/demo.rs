@@ -1,4 +1,4 @@
-use crate::decoder::AudioDecoder;
+use crate::decoder::{capture_triggered_wave, AudioDecoder, CHANNEL_WAVE_SAMPLES};
 use crate::metadata::TrackMetadata;
 
 /// Built-in 4-channel Pure Rust 8-bit chiptune synthesizer (NES APU-inspired).
@@ -17,6 +17,8 @@ pub struct DemoChiptuneDecoder {
     lfsr: u16,
     noise_accum: f64,
     noise_sample: f32,
+    channel_waves: [[f32; CHANNEL_WAVE_SAMPLES]; 4],
+    ch_scratch: [Vec<f32>; 4],
 }
 
 struct DemoTrack {
@@ -139,6 +141,8 @@ impl DemoChiptuneDecoder {
             lfsr: 0xACE1,
             noise_accum: 0.0,
             noise_sample: 0.0,
+            channel_waves: [[0.0; CHANNEL_WAVE_SAMPLES]; 4],
+            ch_scratch: [Vec::new(), Vec::new(), Vec::new(), Vec::new()],
         }
     }
 
@@ -173,6 +177,7 @@ impl AudioDecoder for DemoChiptuneDecoder {
         self.phase_p2 = 0.0;
         self.phase_tri = 0.0;
         self.lfsr = 0xACE1;
+        self.channel_waves = [[0.0; CHANNEL_WAVE_SAMPLES]; 4];
         Ok(())
     }
 
@@ -207,6 +212,14 @@ impl AudioDecoder for DemoChiptuneDecoder {
         ]
     }
 
+    fn channel_waveforms(&self, out: &mut Vec<f32>) -> usize {
+        out.clear();
+        for ch in &self.channel_waves {
+            out.extend_from_slice(ch);
+        }
+        4
+    }
+
     fn set_mute_mask(&mut self, mask: u32) {
         self.mute_mask = mask;
     }
@@ -237,6 +250,12 @@ impl AudioDecoder for DemoChiptuneDecoder {
         let mute_tri = (self.mute_mask & 4) != 0;
         let mute_noise = (self.mute_mask & 8) != 0;
         let pan = (0.15 + 0.35 * self.stereo_depth) as f32;
+
+        for buf in &mut self.ch_scratch {
+            if buf.len() != frames {
+                buf.resize(frames, 0.0);
+            }
+        }
 
         for i in 0..frames {
             let total_steps = (self.song_time_secs / step_dur).floor() as usize;
@@ -298,6 +317,11 @@ impl AudioDecoder for DemoChiptuneDecoder {
                 0.0
             };
 
+            self.ch_scratch[0][i] = (s_p1 * 2.8).clamp(-1.0, 1.0);
+            self.ch_scratch[1][i] = (s_p2 * 3.6).clamp(-1.0, 1.0);
+            self.ch_scratch[2][i] = (s_tri * 2.4).clamp(-1.0, 1.0);
+            self.ch_scratch[3][i] = (s_noise * 2.8).clamp(-1.0, 1.0);
+
             // Stereo panning for lively retro soundstage
             let left = s_p1 * (0.5 + pan) + s_p2 * (0.5 - pan) + s_tri * 0.5 + s_noise * 0.5;
             let right = s_p1 * (0.5 - pan) + s_p2 * (0.5 + pan) + s_tri * 0.5 + s_noise * 0.5;
@@ -306,6 +330,10 @@ impl AudioDecoder for DemoChiptuneDecoder {
             out[i * 2 + 1] = (right.clamp(-0.98, 0.98) * 32767.0) as i16;
 
             self.song_time_secs += dt_song;
+        }
+
+        for v in 0..4 {
+            capture_triggered_wave(&self.ch_scratch[v], &mut self.channel_waves[v]);
         }
 
         Ok(())

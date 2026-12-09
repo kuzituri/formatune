@@ -106,6 +106,8 @@ class NativeEngine(sampleRate: Int = 44_100) {
 
     fun getSpectrum(outBuf: FloatArray): Int = nativeGetSpectrum(handle, outBuf)
 
+    fun getChannelWaveforms(outBuf: FloatArray): Int = nativeGetChannelWaveforms(handle, outBuf)
+
     fun destroy() {
         if (handle != 0L) {
             nativeDestroy(handle)
@@ -173,5 +175,6 @@ class NativeEngine(sampleRate: Int = 44_100) {
         @JvmStatic private external fun nativeGetSnapshotJson(handle: Long): String
         @JvmStatic private external fun nativeGetWaveform(handle: Long, outBuf: FloatArray): Int
         @JvmStatic private external fun nativeGetSpectrum(handle: Long, outBuf: FloatArray): Int
+        @JvmStatic private external fun nativeGetChannelWaveforms(handle: Long, outBuf: FloatArray): Int
     }
 }

@@ -14,7 +14,7 @@ use crate::decoder::twosf::TwoSfDecoder;
 use crate::decoder::usf::UsfDecoder;
 use crate::decoder::vgmstream::VgmstreamDecoder;
 use crate::decoder::xmp::XmpDecoder;
-use crate::decoder::AudioDecoder;
+use crate::decoder::{capture_triggered_wave, AudioDecoder, CHANNEL_WAVE_SAMPLES};
 use crate::dsp::loop_fade::LoopFadeController;
 use crate::dsp::mixer::ChannelMixer;
 use crate::dsp::pitch::PitchResampler;
@@ -46,6 +46,12 @@ pub struct FormatuneEngine {
     waveform_preview: Vec<f32>,
     /// 24-band smoothed magnitude spectrum (0.0..1.0) for real-time spectrum visualizer.
     spectrum_preview: Vec<f32>,
+    /// Row-major per-channel waveforms (`channel_wave_count * CHANNEL_WAVE_SAMPLES`).
+    channel_waveforms: Vec<f32>,
+    channel_wave_count: usize,
+    has_per_channel_waveforms: bool,
+    master_lr_scratch_l: Vec<f32>,
+    master_lr_scratch_r: Vec<f32>,
 }
 
 impl FormatuneEngine {
@@ -63,6 +69,11 @@ impl FormatuneEngine {
             subtracks: Vec::new(),
             waveform_preview: vec![0.0; 64],
             spectrum_preview: vec![0.0; 24],
+            channel_waveforms: Vec::new(),
+            channel_wave_count: 0,
+            has_per_channel_waveforms: false,
+            master_lr_scratch_l: Vec::new(),
+            master_lr_scratch_r: Vec::new(),
         }
     }
 
@@ -270,6 +281,16 @@ impl FormatuneEngine {
         self.current_metadata = current_meta;
         self.subtracks = subtracks;
         self.file_name = file_name;
+        let ch_count = decoder.channel_waveforms(&mut self.channel_waveforms);
+        if ch_count > 0 && self.channel_waveforms.len() >= ch_count * CHANNEL_WAVE_SAMPLES {
+            self.channel_wave_count = ch_count;
+            self.has_per_channel_waveforms = true;
+        } else {
+            self.channel_wave_count = 2;
+            self.channel_waveforms.clear();
+            self.channel_waveforms.resize(2 * CHANNEL_WAVE_SAMPLES, 0.0);
+            self.has_per_channel_waveforms = false;
+        }
         self.decoder = Some(decoder);
 
         self.resampler.reset();
@@ -296,6 +317,16 @@ impl FormatuneEngine {
         dec.set_mute_mask(mute_mask);
 
         self.current_metadata = dec.track_metadata(dec.current_track());
+        let ch_count = dec.channel_waveforms(&mut self.channel_waveforms);
+        if ch_count > 0 && self.channel_waveforms.len() >= ch_count * CHANNEL_WAVE_SAMPLES {
+            self.channel_wave_count = ch_count;
+            self.has_per_channel_waveforms = true;
+        } else {
+            self.channel_wave_count = 2;
+            self.channel_waveforms.clear();
+            self.channel_waveforms.resize(2 * CHANNEL_WAVE_SAMPLES, 0.0);
+            self.has_per_channel_waveforms = false;
+        }
         self.resampler.reset();
         self.loop_fade.reset();
         self.loop_fade
@@ -342,15 +373,15 @@ impl FormatuneEngine {
         {
             Box::new(FtmDecoder::open_bytes(data, 44_100, file_name)?)
         } else if is_gme {
-            match GmeDecoder::open_bytes_with_m3u(data, 44_100, file_name, m3u_data) {
+            match GmeDecoder::open_bytes_with_m3u_opts(data, 44_100, file_name, m3u_data, false) {
                 Ok(d) => Box::new(d),
                 Err(_) => Box::new(VgmstreamDecoder::open_bytes(data, 44_100, file_name)?),
             }
         } else {
             match VgmstreamDecoder::open_bytes(data, 44_100, file_name) {
                 Ok(d) => Box::new(d),
-                Err(_) => Box::new(GmeDecoder::open_bytes_with_m3u(
-                    data, 44_100, file_name, m3u_data,
+                Err(_) => Box::new(GmeDecoder::open_bytes_with_m3u_opts(
+                    data, 44_100, file_name, m3u_data, false,
                 )?),
             }
         };
@@ -565,6 +596,33 @@ impl FormatuneEngine {
 
         let ended = self.loop_fade.process_in_place(out, musical_speed);
 
+        let dec_ch = dec.channel_waveforms(&mut self.channel_waveforms);
+        if dec_ch > 0 && self.channel_waveforms.len() >= dec_ch * CHANNEL_WAVE_SAMPLES {
+            self.channel_wave_count = dec_ch;
+            self.has_per_channel_waveforms = true;
+        } else {
+            let frames = out.len() / 2;
+            if self.master_lr_scratch_l.len() != frames {
+                self.master_lr_scratch_l.resize(frames, 0.0);
+                self.master_lr_scratch_r.resize(frames, 0.0);
+            }
+            for f in 0..frames {
+                self.master_lr_scratch_l[f] = out[f * 2] as f32 / 32768.0;
+                self.master_lr_scratch_r[f] = out[f * 2 + 1] as f32 / 32768.0;
+            }
+            self.channel_waveforms.resize(2 * CHANNEL_WAVE_SAMPLES, 0.0);
+            capture_triggered_wave(
+                &self.master_lr_scratch_l[..frames],
+                &mut self.channel_waveforms[0..CHANNEL_WAVE_SAMPLES],
+            );
+            capture_triggered_wave(
+                &self.master_lr_scratch_r[..frames],
+                &mut self.channel_waveforms[CHANNEL_WAVE_SAMPLES..2 * CHANNEL_WAVE_SAMPLES],
+            );
+            self.channel_wave_count = 2;
+            self.has_per_channel_waveforms = false;
+        }
+
         // Capture lightweight 64-point mono oscilloscope + 24-band smoothed spectrum
         let frames = out.len() / 2;
         if frames > 0 {
@@ -617,6 +675,15 @@ impl FormatuneEngine {
         &self.spectrum_preview
     }
 
+    pub fn channel_waveforms(&self) -> (usize, &[f32]) {
+        let len = self.channel_wave_count * CHANNEL_WAVE_SAMPLES;
+        if self.channel_wave_count == 0 || self.channel_waveforms.len() < len {
+            (0, &[])
+        } else {
+            (self.channel_wave_count, &self.channel_waveforms[..len])
+        }
+    }
+
     pub fn snapshot(&self) -> EngineSnapshot {
         EngineSnapshot {
             loaded: self.decoder.is_some(),
@@ -630,6 +697,7 @@ impl FormatuneEngine {
             is_fading: self.loop_fade.is_fading(),
             metadata: self.current_metadata.clone(),
             voices: self.mixer.voices(),
+            has_per_channel_waveforms: self.has_per_channel_waveforms,
             config: self.config.clone(),
             subtracks: self.subtracks.clone(),
             psf_bios_loaded: has_psf_bios(),
@@ -703,5 +771,32 @@ mod tests {
         engine.set_pitch_semitones(4.0);
         let mut shifted = vec![0i16; 2048];
         assert_eq!(engine.render_pcm(&mut shifted), RenderStatus::Playing);
+    }
+
+    #[test]
+    fn demo_engine_exposes_per_channel_waveforms() {
+        let mut engine = FormatuneEngine::new(44_100);
+        let snap = engine.load_demo().unwrap();
+        assert!(snap.has_per_channel_waveforms);
+
+        let mut pcm = vec![0i16; 2048];
+        engine.render_pcm(&mut pcm);
+        let (ch_count, waves) = engine.channel_waveforms();
+        assert_eq!(ch_count, 4);
+        assert_eq!(waves.len(), 4 * CHANNEL_WAVE_SAMPLES);
+        assert!(
+            waves[0..CHANNEL_WAVE_SAMPLES].iter().any(|&v| v.abs() > 0.05),
+            "Channel 0 (Pulse 1) waveform should be active before mute"
+        );
+
+        // Muting ch 0 flattens ch 0's waveform to 0.0 while keeping ch 2 alive
+        engine.toggle_voice_mute(0);
+        engine.render_pcm(&mut pcm);
+        let (ch_count_after, waves_after) = engine.channel_waveforms();
+        assert_eq!(ch_count_after, 4);
+        assert!(
+            waves_after[0..CHANNEL_WAVE_SAMPLES].iter().all(|&v| v == 0.0),
+            "Muted channel 0 waveform should be flat zero"
+        );
     }
 }

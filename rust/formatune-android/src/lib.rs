@@ -430,6 +430,29 @@ pub extern "system" fn Java_com_formatune_app_audio_NativeEngine_nativeGetWavefo
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_formatune_app_audio_NativeEngine_nativeGetChannelWaveforms(
+    env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    out_buf: JFloatArray,
+) -> jint {
+    let out_len = match env.get_array_length(&out_buf) {
+        Ok(l) if l > 0 => l as usize,
+        _ => return 0,
+    };
+    let (ch_count, samples) = with_engine(handle, |eng| {
+        let (c, s) = eng.channel_waveforms();
+        (c, s.to_vec())
+    })
+    .unwrap_or((0, Vec::new()));
+    let copy_len = out_len.min(samples.len());
+    if copy_len > 0 {
+        let _ = env.set_float_array_region(&out_buf, 0, &samples[..copy_len]);
+    }
+    ch_count as jint
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_formatune_app_audio_NativeEngine_nativeSetDecoderSettings(
     mut env: JNIEnv,
     _class: JClass,

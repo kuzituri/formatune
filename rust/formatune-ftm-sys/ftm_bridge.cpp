@@ -195,6 +195,32 @@ struct FtmContext {
     explicit FtmContext(int sr) : sink(sr), current_track(0), last_mute_mask(0) {}
 };
 
+static const int FTM_SCOPE_MAX_CHANS = 32;
+static const int FTM_SCOPE_SAMPLES = 64;
+
+struct FtmScopeState {
+    float cur_raw[FTM_SCOPE_MAX_CHANS][FTM_SCOPE_SAMPLES];
+    int last_bin[FTM_SCOPE_MAX_CHANS];
+    float last_val[FTM_SCOPE_MAX_CHANS];
+    float latest_norm[FTM_SCOPE_MAX_CHANS][FTM_SCOPE_SAMPLES];
+    float vrc7_phase[6];
+};
+
+static FtmScopeState g_scope = {};
+
+static void ftm_scope_reset() {
+    memset(&g_scope, 0, sizeof(g_scope));
+}
+
+static float ftm_chan_full_scale(int chan_id) {
+    if (chan_id == CHANID_DPCM) return 96.0f;
+    if (chan_id == CHANID_FDS) return 768.0f;
+    if (chan_id == CHANID_VRC6_PULSE1 || chan_id == CHANID_VRC6_PULSE2) return 15.0f;
+    if (chan_id == CHANID_VRC6_SAWTOOTH) return 42.0f;
+    if (chan_id >= CHANID_N106_CHAN1 && chan_id <= CHANID_N106_CHAN8) return 225.0f;
+    return 15.0f;
+}
+
 static void copy_cstr(char *dst, size_t dst_size, const char *src) {
     if (!dst || dst_size == 0) return;
     if (!src) {
@@ -210,6 +236,78 @@ static void copy_cstr(char *dst, size_t dst_size, const char *src) {
 } // namespace
 
 extern "C" {
+
+void ftm_scope_record_value(int chan_id, int abs_value, int frame_cycles) {
+    if (chan_id < 0 || chan_id >= FTM_SCOPE_MAX_CHANS) return;
+    int bin = (frame_cycles * FTM_SCOPE_SAMPLES) / 29780;
+    if (bin < 0) bin = 0;
+    if (bin >= FTM_SCOPE_SAMPLES) bin = FTM_SCOPE_SAMPLES - 1;
+    int prev_bin = g_scope.last_bin[chan_id];
+    float prev_val = g_scope.last_val[chan_id];
+    for (int b = prev_bin; b <= bin; ++b) {
+        g_scope.cur_raw[chan_id][b] = prev_val;
+    }
+    float cur = (float)abs_value;
+    g_scope.cur_raw[chan_id][bin] = cur;
+    g_scope.last_bin[chan_id] = bin;
+    g_scope.last_val[chan_id] = cur;
+}
+
+void ftm_scope_record_vrc7(int ch_idx, int vol) {
+    if (ch_idx < 0 || ch_idx >= 6) return;
+    int chan_id = CHANID_VRC7_CH1 + ch_idx;
+    if (chan_id < 0 || chan_id >= FTM_SCOPE_MAX_CHANS) return;
+    float norm_amp = (float)(vol < 0 ? 0 : (vol > 15 ? 15 : vol)) / 15.0f;
+    if (norm_amp <= 0.01f) {
+        memset(g_scope.latest_norm[chan_id], 0, sizeof(g_scope.latest_norm[chan_id]));
+        return;
+    }
+    float phase = g_scope.vrc7_phase[ch_idx];
+    float freq_mult = 2.0f + 0.35f * (float)ch_idx;
+    for (int i = 0; i < FTM_SCOPE_SAMPLES; ++i) {
+        float t = phase + (float)i * (freq_mult * 2.0f * 3.14159265f / (float)FTM_SCOPE_SAMPLES);
+        float w = sinf(t + 0.65f * sinf(t * 2.0f));
+        g_scope.latest_norm[chan_id][i] = w * norm_amp;
+    }
+    g_scope.vrc7_phase[ch_idx] = fmodf(phase + 0.55f, 2.0f * 3.14159265f);
+}
+
+void ftm_scope_finish_frame(int total_cycles) {
+    (void)total_cycles;
+    for (int c = 0; c < FTM_SCOPE_MAX_CHANS; ++c) {
+        if (c >= CHANID_VRC7_CH1 && c <= CHANID_VRC7_CH6) {
+            continue;
+        }
+        int prev_bin = g_scope.last_bin[c];
+        float prev_val = g_scope.last_val[c];
+        for (int b = prev_bin; b < FTM_SCOPE_SAMPLES; ++b) {
+            g_scope.cur_raw[c][b] = prev_val;
+        }
+        float min_v = g_scope.cur_raw[c][0];
+        float max_v = min_v;
+        for (int b = 1; b < FTM_SCOPE_SAMPLES; ++b) {
+            float v = g_scope.cur_raw[c][b];
+            if (v < min_v) min_v = v;
+            if (v > max_v) max_v = v;
+        }
+        float span = max_v - min_v;
+        if (span < 0.001f) {
+            memset(g_scope.latest_norm[c], 0, sizeof(g_scope.latest_norm[c]));
+        } else {
+            float mid = (min_v + max_v) * 0.5f;
+            float base_scale = ftm_chan_full_scale(c) * 0.5f;
+            float half_span = span * 0.55f;
+            float scale = half_span > base_scale ? half_span : base_scale;
+            for (int b = 0; b < FTM_SCOPE_SAMPLES; ++b) {
+                float s = (g_scope.cur_raw[c][b] - mid) / scale;
+                if (s > 1.0f) s = 1.0f;
+                if (s < -1.0f) s = -1.0f;
+                g_scope.latest_norm[c][b] = s;
+            }
+        }
+        g_scope.last_bin[c] = 0;
+    }
+}
 
 bool ftm_groove_init_track(const void *doc, unsigned int track, unsigned int frame_speed, unsigned int *out_speed) {
     if (out_speed) *out_speed = (frame_speed == 0) ? 6 : frame_speed;
@@ -322,6 +420,7 @@ void *ftm_open(
             g_groove_registry[&ctx->doc] = std::move(groove_data);
         }
         ctx->doc.SelectTrack(0);
+        ftm_scope_reset();
         ctx->sg.setSoundSink(&ctx->sink);
         ctx->sg.setDocument(&ctx->doc);
         ctx->sg.trackerController()->startAt(0, 0);
@@ -372,6 +471,7 @@ int ftm_select_track(void *handle, int track_index) {
     if (track_index < 0 || track_index >= count) track_index = 0;
     try {
         ctx->sg.stopTracker();
+        ftm_scope_reset();
         ctx->doc.SelectTrack((unsigned int)track_index);
         ctx->sg.setDocument(&ctx->doc);
         ctx->sg.trackerController()->startAt(0, 0);
@@ -686,6 +786,29 @@ void ftm_render_stereo(void *handle, int16_t *out_stereo, uint32_t stereo_frames
         }
         done += chunk;
     }
+}
+
+int ftm_get_channel_waveforms(void *handle, float *out, int max_channels, int samples_per_ch) {
+    if (!handle || !out || max_channels <= 0 || samples_per_ch <= 0) return 0;
+    FtmContext *ctx = reinterpret_cast<FtmContext *>(handle);
+    const std::vector<int> &chs = ctx->doc.getChannelsFromChip();
+    int n = (int)chs.size();
+    if (n > max_channels) n = max_channels;
+    int copy_n = samples_per_ch < FTM_SCOPE_SAMPLES ? samples_per_ch : FTM_SCOPE_SAMPLES;
+    for (int i = 0; i < n; ++i) {
+        float *row = out + (size_t)i * (size_t)samples_per_ch;
+        bool muted = (i < 32) && (((ctx->last_mute_mask >> i) & 1u) != 0);
+        int chan_id = chs[(size_t)i];
+        if (muted || chan_id < 0 || chan_id >= FTM_SCOPE_MAX_CHANS) {
+            memset(row, 0, (size_t)samples_per_ch * sizeof(float));
+        } else {
+            memcpy(row, g_scope.latest_norm[chan_id], (size_t)copy_n * sizeof(float));
+            if (samples_per_ch > copy_n) {
+                memset(row + copy_n, 0, (size_t)(samples_per_ch - copy_n) * sizeof(float));
+            }
+        }
+    }
+    return n;
 }
 
 } // extern "C"

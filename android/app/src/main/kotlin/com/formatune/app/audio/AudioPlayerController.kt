@@ -89,6 +89,15 @@ object AudioPlayerController {
     private val _spectrum = MutableStateFlow(FloatArray(24))
     val spectrum: StateFlow<FloatArray> = _spectrum.asStateFlow()
 
+    private val _channelWaveforms = MutableStateFlow(ChannelWaveformsState())
+    val channelWaveforms: StateFlow<ChannelWaveformsState> = _channelWaveforms.asStateFlow()
+
+    private val channelScopeActive = AtomicBoolean(false)
+
+    fun setChannelScopeActive(active: Boolean) {
+        channelScopeActive.set(active)
+    }
+
     private val _library = MutableStateFlow<List<LibraryItem>>(MusicLibrary.BUNDLED_ITEMS)
     val library: StateFlow<List<LibraryItem>> = _library.asStateFlow()
 
@@ -867,9 +876,12 @@ object AudioPlayerController {
         tickerJob = scope.launch {
             val waveBuf = FloatArray(64)
             val specBuf = FloatArray(24)
-            var tickCount = 0
+            val chWaveBuf = FloatArray(32 * 64)
+            var elapsedSincePersistMs = 0L
             while (true) {
-                delay(65)
+                val activeChScope = channelScopeActive.get()
+                val intervalMs = if (activeChScope) 33L else 65L
+                delay(intervalMs)
                 if (!::engine.isInitialized) continue
                 val snap = engine.getSnapshot()
                 _snapshot.value = snap
@@ -878,11 +890,28 @@ object AudioPlayerController {
                     _waveform.value = waveBuf.copyOf()
                     engine.getSpectrum(specBuf)
                     _spectrum.value = specBuf.copyOf()
-                    tickCount++
-                    if (tickCount >= 46) { // ~every 3s
-                        tickCount = 0
+                    if (activeChScope) {
+                        val chCount = engine.getChannelWaveforms(chWaveBuf).coerceIn(0, 32)
+                        val copyLen = chCount * 64
+                        _channelWaveforms.value = ChannelWaveformsState(
+                            channelCount = chCount,
+                            samplesPerChannel = 64,
+                            data = chWaveBuf.copyOf(copyLen),
+                        )
+                    }
+                    elapsedSincePersistMs += intervalMs
+                    if (elapsedSincePersistMs >= 3000L) {
+                        elapsedSincePersistMs = 0L
                         persistPlaybackState()
                     }
+                } else if (activeChScope && snap.loaded) {
+                    val chCount = engine.getChannelWaveforms(chWaveBuf).coerceIn(0, 32)
+                    val copyLen = chCount * 64
+                    _channelWaveforms.value = ChannelWaveformsState(
+                        channelCount = chCount,
+                        samplesPerChannel = 64,
+                        data = chWaveBuf.copyOf(copyLen),
+                    )
                 }
             }
         }

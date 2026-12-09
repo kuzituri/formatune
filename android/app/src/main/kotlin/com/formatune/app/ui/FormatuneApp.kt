@@ -67,6 +67,7 @@ import com.formatune.app.audio.AudioPlayerController
 import com.formatune.app.audio.EngineSnapshot
 import com.formatune.app.ui.controls.ControlsScreen
 import com.formatune.app.ui.library.LibraryScreen
+import com.formatune.app.ui.player.FullscreenChannelScopeOverlay
 import com.formatune.app.ui.player.PlayerScreen
 import com.formatune.app.ui.player.computeSeekTimeline
 
@@ -81,9 +82,12 @@ enum class FormatuneTab(val labelRes: Int) {
 fun FormatuneApp() {
     var selectedTab by rememberSaveable { mutableStateOf(FormatuneTab.PLAYER) }
     var showEngineSettings by rememberSaveable { mutableStateOf(false) }
+    var showFullscreenScopes by rememberSaveable { mutableStateOf(false) }
+    var inlineChannelsVisible by remember { mutableStateOf(false) }
     val snapshot by AudioPlayerController.snapshot.collectAsStateWithLifecycle()
     val waveform by AudioPlayerController.waveform.collectAsStateWithLifecycle()
     val spectrum by AudioPlayerController.spectrum.collectAsStateWithLifecycle()
+    val channelWaveforms by AudioPlayerController.channelWaveforms.collectAsStateWithLifecycle()
     val browserStack by AudioPlayerController.browserStack.collectAsStateWithLifecycle()
     val browserEntries by AudioPlayerController.browserEntries.collectAsStateWithLifecycle()
     val showAllFiles by AudioPlayerController.showAllFiles.collectAsStateWithLifecycle()
@@ -92,7 +96,17 @@ fun FormatuneApp() {
     val activeLibraryId by AudioPlayerController.activeLibraryId.collectAsStateWithLifecycle()
     val statusMessage by AudioPlayerController.statusMessage.collectAsStateWithLifecycle()
 
-    BackHandler(enabled = selectedTab == FormatuneTab.LIBRARY && browserStack.isNotEmpty()) {
+    LaunchedEffect(showFullscreenScopes, inlineChannelsVisible, selectedTab) {
+        AudioPlayerController.setChannelScopeActive(
+            showFullscreenScopes || (selectedTab == FormatuneTab.PLAYER && inlineChannelsVisible),
+        )
+    }
+
+    BackHandler(enabled = showFullscreenScopes) {
+        showFullscreenScopes = false
+    }
+
+    BackHandler(enabled = !showFullscreenScopes && selectedTab == FormatuneTab.LIBRARY && browserStack.isNotEmpty()) {
         AudioPlayerController.navigateUp()
     }
 
@@ -223,6 +237,7 @@ fun FormatuneApp() {
                     snapshot = snapshot,
                     waveform = waveform,
                     spectrum = spectrum,
+                    channelWaveforms = channelWaveforms,
                     isFavorite = activeLibraryId != null && activeLibraryId in favoriteIds,
                     onToggleFavorite = {
                         activeLibraryId?.let { AudioPlayerController.toggleFavorite(it) }
@@ -237,6 +252,8 @@ fun FormatuneApp() {
                         AudioPlayerController.setLoopMode(!isInf)
                     },
                     onOpenControls = { selectedTab = FormatuneTab.CONTROLS },
+                    onOpenFullscreenScopes = { showFullscreenScopes = true },
+                    onChannelScopeVisibleChanged = { inlineChannelsVisible = it },
                 )
 
                 FormatuneTab.CONTROLS -> ControlsScreen(
@@ -254,6 +271,7 @@ fun FormatuneApp() {
                     onFadeSecsChange = { AudioPlayerController.setFadeSecs(it) },
                     onStereoDepthChange = { AudioPlayerController.setStereoDepth(it) },
                     onEchoEnabledChange = { AudioPlayerController.setEchoEnabled(it) },
+                    onOpenFullscreenScopes = { showFullscreenScopes = true },
                 )
 
                 FormatuneTab.LIBRARY -> LibraryScreen(
@@ -279,6 +297,20 @@ fun FormatuneApp() {
                 )
             }
         }
+    }
+
+    if (showFullscreenScopes) {
+        FullscreenChannelScopeOverlay(
+            snapshot = snapshot,
+            channelWaveforms = channelWaveforms,
+            onClose = { showFullscreenScopes = false },
+            onTogglePlay = { AudioPlayerController.togglePlayPause() },
+            onNext = { AudioPlayerController.nextTrack() },
+            onPrevious = { AudioPlayerController.previousTrack() },
+            onToggleMute = { AudioPlayerController.toggleVoiceMute(it) },
+            onToggleSolo = { AudioPlayerController.toggleVoiceSolo(it) },
+            onResetMixer = { AudioPlayerController.resetMixer() },
+        )
     }
 
     if (showEngineSettings) {

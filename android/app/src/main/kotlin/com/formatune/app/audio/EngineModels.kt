@@ -87,6 +87,7 @@ data class EngineSnapshot(
     val isFading: Boolean = false,
     val metadata: TrackMetadata = TrackMetadata(),
     val voices: List<VoiceInfo> = emptyList(),
+    val hasPerChannelWaveforms: Boolean = false,
     val config: PlaybackConfig = PlaybackConfig(),
     val subtracks: List<SubtrackSummary> = emptyList(),
     val psfBiosLoaded: Boolean = false,
@@ -94,3 +95,24 @@ data class EngineSnapshot(
     val soundfontName: String = "",
     val error: String? = null,
 )
+
+data class ChannelWaveformsState(
+    val channelCount: Int = 0,
+    val samplesPerChannel: Int = 64,
+    val data: FloatArray = FloatArray(0),
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is ChannelWaveformsState) return false
+        return channelCount == other.channelCount &&
+            samplesPerChannel == other.samplesPerChannel &&
+            data.contentEquals(other.data)
+    }
+
+    override fun hashCode(): Int {
+        var result = channelCount
+        result = 31 * result + samplesPerChannel
+        result = 31 * result + data.contentHashCode()
+        return result
+    }
+}

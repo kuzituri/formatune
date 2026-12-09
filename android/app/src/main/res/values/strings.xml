@@ -33,6 +33,17 @@
     <string name="player_chip_infinite">Infinite Loop</string>
     <string name="player_chip_finite">%1$dx • %2$ds fade</string>
     <string name="player_subtracks_title">Subtracks (%1$d)</string>
+    <string name="player_scope_fullscreen_short">Full</string>
+    <string name="cd_fullscreen_scopes">Fullscreen channel oscilloscopes</string>
+    <string name="cd_exit_fullscreen_scopes">Exit fullscreen scopes</string>
+    <string name="scope_inline_more">+%1$d more ch (tap Full)</string>
+    <string name="scope_cols_auto">Auto (%1$d)</string>
+    <string name="scope_cols_1">1 Col</string>
+    <string name="scope_cols_2">2 Cols</string>
+    <string name="scope_cols_3">3 Cols</string>
+    <string name="scope_master_left">Master Left (L)</string>
+    <string name="scope_master_right">Master Right (R)</string>
+    <string name="scope_master_fallback_note">This sound engine mixes voices internally, so Left/Right master waveforms are shown. You can still Mute/Solo channels below.</string>
     <string name="player_track_details_title">Track Details</string>
     <string name="detail_file">File</string>
     <string name="detail_format">Format</string>

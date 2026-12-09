@@ -1,3 +1,4 @@
+#include <math.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
@@ -46,4 +47,84 @@ int xmp_bridge_get_seq_entry(xmp_context ctx, int seq_index) {
         return mi.seq_data[seq_index].entry_point;
     }
     return 0;
+}
+
+int xmp_bridge_get_channel_waveforms(xmp_context ctx, float *out, int max_channels, int samples_per_ch) {
+    if (!ctx || !out || max_channels <= 0 || samples_per_ch <= 0) return 0;
+    struct xmp_module_info mi;
+    struct xmp_frame_info fi;
+    memset(&mi, 0, sizeof(mi));
+    memset(&fi, 0, sizeof(fi));
+    xmp_get_module_info(ctx, &mi);
+    xmp_get_frame_info(ctx, &fi);
+    if (!mi.mod || !mi.mod->xxs) return 0;
+
+    int ch_count = mi.mod->chn;
+    if (ch_count < 0) ch_count = 0;
+    if (ch_count > max_channels) ch_count = max_channels;
+    if (ch_count > XMP_MAX_CHANNELS) ch_count = XMP_MAX_CHANNELS;
+
+    for (int ch = 0; ch < ch_count; ++ch) {
+        float *row = out + (size_t)ch * (size_t)samples_per_ch;
+        const struct xmp_channel_info *ci = &fi.channel_info[ch];
+        if (ci->volume == 0 || ci->period == 0 || ci->sample >= (unsigned int)mi.mod->smp) {
+            memset(row, 0, (size_t)samples_per_ch * sizeof(float));
+            continue;
+        }
+        const struct xmp_sample *smp = &mi.mod->xxs[ci->sample];
+        if (!smp->data || smp->len <= 0) {
+            memset(row, 0, (size_t)samples_per_ch * sizeof(float));
+            continue;
+        }
+
+        double period = (double)ci->period / 4096.0;
+        if (period < 1.0) period = 1.0;
+        double step = ((3546895.0 / period) / 44100.0) * 2.0;
+        if (step < 0.25) step = 0.25;
+        if (step > 8.0) step = 8.0;
+
+        float vol_scale = ((float)ci->volume / 64.0f) * 1.3f;
+        if (vol_scale > 1.3f) vol_scale = 1.3f;
+
+        int is_16bit = (smp->flg & XMP_SAMPLE_16BIT) != 0;
+        int has_loop = (smp->flg & XMP_SAMPLE_LOOP) != 0 && smp->lpe > smp->lps && smp->lpe <= smp->len;
+        double pos = (double)ci->position;
+        if (pos >= (double)smp->len) {
+            if (has_loop) {
+                int loop_len = smp->lpe - smp->lps;
+                pos = (double)smp->lps + fmod(pos - (double)smp->lps, (double)loop_len);
+            } else {
+                memset(row, 0, (size_t)samples_per_ch * sizeof(float));
+                continue;
+            }
+        }
+
+        for (int i = 0; i < samples_per_ch; ++i) {
+            int idx = (int)pos;
+            if (idx >= smp->len) {
+                if (has_loop) {
+                    int loop_len = smp->lpe - smp->lps;
+                    idx = smp->lps + ((idx - smp->lps) % loop_len);
+                } else {
+                    row[i] = 0.0f;
+                    continue;
+                }
+            }
+            if (idx < 0) idx = 0;
+            float norm = 0.0f;
+            if (is_16bit) {
+                const int16_t *p16 = (const int16_t *)smp->data;
+                norm = (float)p16[idx] / 32768.0f;
+            } else {
+                const int8_t *p8 = (const int8_t *)smp->data;
+                norm = (float)p8[idx] / 128.0f;
+            }
+            float val = norm * vol_scale;
+            if (val > 1.0f) val = 1.0f;
+            if (val < -1.0f) val = -1.0f;
+            row[i] = val;
+            pos += step;
+        }
+    }
+    return ch_count;
 }

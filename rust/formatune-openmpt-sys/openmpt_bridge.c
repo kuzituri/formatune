@@ -214,3 +214,14 @@ size_t fm_openmpt_render_i16(void *h, int32_t sample_rate, int16_t *out_stereo, 
     fm_openmpt_t *ctx = (fm_openmpt_t *)h;
     return openmpt_module_read_interleaved_stereo(ctx->mod, sample_rate, frames, out_stereo);
 }
+
+int32_t fm_openmpt_get_channel_vu(void *h, float *out_vu, int32_t max_channels) {
+    if (!h || !out_vu || max_channels <= 0) return 0;
+    fm_openmpt_t *ctx = (fm_openmpt_t *)h;
+    int32_t n = openmpt_module_get_num_channels(ctx->mod);
+    if (n > max_channels) n = max_channels;
+    for (int32_t ch = 0; ch < n; ++ch) {
+        out_vu[ch] = openmpt_module_get_current_channel_vu_mono(ctx->mod, ch);
+    }
+    return n;
+}

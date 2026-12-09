@@ -15,6 +15,45 @@ pub mod xmp;
 
 use crate::metadata::{DecoderSettings, TrackMetadata};
 
+pub const CHANNEL_WAVE_SAMPLES: usize = 64;
+pub const MAX_SCOPE_CHANNELS: usize = 32;
+
+/// Extracts `dst.len()` points from `src` (mono float samples in -1..=1),
+/// aligning the start to the first rising zero-crossing in the search window
+/// when possible for a rock-steady oscilloscope trace.
+pub fn capture_triggered_wave(src: &[f32], dst: &mut [f32]) {
+    let out_len = dst.len();
+    if out_len == 0 {
+        return;
+    }
+    if src.is_empty() {
+        dst.fill(0.0);
+        return;
+    }
+    // Target ~256..512 sample window (stride up to 4) for crisp chiptune cycles
+    let stride = (src.len() / (out_len * 2)).clamp(1, 4);
+    let window = out_len * stride;
+    let search_end = src.len().saturating_sub(window);
+    let mut trigger = 0usize;
+    if search_end > 1 {
+        let mut mean = 0.0f32;
+        for &v in &src[..search_end] {
+            mean += v;
+        }
+        mean /= search_end as f32;
+        for i in 1..search_end {
+            if src[i - 1] <= mean && src[i] > mean {
+                trigger = i;
+                break;
+            }
+        }
+    }
+    for (i, slot) in dst.iter_mut().enumerate() {
+        let idx = (trigger + i * stride).min(src.len() - 1);
+        *slot = src[idx].clamp(-1.0, 1.0);
+    }
+}
+
 /// Common decoder interface for all retro game music and tracker formats.
 /// Designed so additional backends (SID, libvgm, OpenMPT, etc.) can plug in cleanly.
 pub trait AudioDecoder: Send {
@@ -24,6 +63,12 @@ pub trait AudioDecoder: Send {
     fn start_track(&mut self, index: usize) -> Result<(), String>;
     fn track_metadata(&self, index: usize) -> TrackMetadata;
     fn voice_names(&self) -> Vec<String>;
+    /// Writes packed row-major per-channel waveforms (`count * CHANNEL_WAVE_SAMPLES` floats
+    /// in `[-1.0, 1.0]`) into `out` and returns `count` (`0` if per-channel scopes are
+    /// unsupported by this decoder).
+    fn channel_waveforms(&self, _out: &mut Vec<f32>) -> usize {
+        0
+    }
     fn set_mute_mask(&mut self, mask: u32);
     fn set_tempo(&mut self, tempo: f64);
     fn set_stereo_depth(&mut self, depth: f64);

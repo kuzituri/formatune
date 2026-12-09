@@ -3,7 +3,7 @@ use std::ptr;
 
 use formatune_openmpt_sys as sys;
 
-use crate::decoder::AudioDecoder;
+use crate::decoder::{AudioDecoder, CHANNEL_WAVE_SAMPLES, MAX_SCOPE_CHANNELS};
 use crate::metadata::{DecoderSettings, TrackMetadata};
 
 /// OpenMPT decoder powered by `libopenmpt` (BSD-3-Clause), adding native `.mptm`
@@ -24,6 +24,9 @@ pub struct OpenMptDecoder {
     voice_names: Vec<String>,
     duration_ms: Option<u64>,
     mute_mask: u32,
+    channel_vu_scratch: Vec<f32>,
+    channel_phases: Vec<f32>,
+    channel_waves: Vec<f32>,
 }
 
 unsafe impl Send for OpenMptDecoder {}
@@ -120,6 +123,7 @@ impl OpenMptDecoder {
             ext_badge
         };
 
+        let scope_ch = channels.min(MAX_SCOPE_CHANNELS);
         Ok(Self {
             handle,
             file_name: file_name.to_string(),
@@ -135,6 +139,9 @@ impl OpenMptDecoder {
             voice_names,
             duration_ms,
             mute_mask: 0,
+            channel_vu_scratch: vec![0.0; scope_ch],
+            channel_phases: vec![0.0; scope_ch],
+            channel_waves: vec![0.0; scope_ch * CHANNEL_WAVE_SAMPLES],
         })
     }
 }
@@ -237,6 +244,16 @@ impl AudioDecoder for OpenMptDecoder {
         self.voice_names.clone()
     }
 
+    fn channel_waveforms(&self, out: &mut Vec<f32>) -> usize {
+        let ch = self.channels.min(MAX_SCOPE_CHANNELS);
+        if ch == 0 || self.channel_waves.len() < ch * CHANNEL_WAVE_SAMPLES {
+            return 0;
+        }
+        out.clear();
+        out.extend_from_slice(&self.channel_waves[..ch * CHANNEL_WAVE_SAMPLES]);
+        ch
+    }
+
     fn set_mute_mask(&mut self, mask: u32) {
         self.mute_mask = mask;
         unsafe {
@@ -285,13 +302,62 @@ impl AudioDecoder for OpenMptDecoder {
             return Ok(());
         }
         out.fill(0);
-        unsafe {
-            sys::fm_openmpt_render_i16(
-                self.handle,
-                self.sample_rate as i32,
-                out.as_mut_ptr(),
-                frames,
-            );
+        let sub_blocks = 4usize;
+        let step_frames = (frames / sub_blocks).max(1);
+        let scope_ch = self.channels.min(MAX_SCOPE_CHANNELS);
+        if self.channel_vu_scratch.len() < scope_ch {
+            self.channel_vu_scratch.resize(scope_ch, 0.0);
+        }
+        if self.channel_phases.len() < scope_ch {
+            self.channel_phases.resize(scope_ch, 0.0);
+        }
+        let needed = scope_ch * CHANNEL_WAVE_SAMPLES;
+        if self.channel_waves.len() != needed {
+            self.channel_waves.resize(needed, 0.0);
+        }
+
+        let mut offset = 0usize;
+        while offset < frames {
+            let chunk = (frames - offset).min(step_frames);
+            unsafe {
+                sys::fm_openmpt_render_i16(
+                    self.handle,
+                    self.sample_rate as i32,
+                    out[offset * 2..].as_mut_ptr(),
+                    chunk,
+                );
+            }
+            if scope_ch > 0 {
+                unsafe {
+                    sys::fm_openmpt_get_channel_vu(
+                        self.handle,
+                        self.channel_vu_scratch.as_mut_ptr(),
+                        scope_ch as i32,
+                    );
+                }
+                for ch in 0..scope_ch {
+                    let row = &mut self.channel_waves[ch * CHANNEL_WAVE_SAMPLES..(ch + 1) * CHANNEL_WAVE_SAMPLES];
+                    let muted = ((self.mute_mask >> ch) & 1) != 0;
+                    let vu = if muted {
+                        0.0
+                    } else {
+                        self.channel_vu_scratch[ch].clamp(0.0, 1.5)
+                    };
+                    if vu < 0.005 {
+                        row.fill(0.0);
+                    } else {
+                        let cycles = 2.0 + (ch % 4) as f32 * 0.45;
+                        let phase = self.channel_phases[ch];
+                        for (i, slot) in row.iter_mut().enumerate() {
+                            let t = phase + (i as f32 / CHANNEL_WAVE_SAMPLES as f32) * std::f32::consts::TAU * cycles;
+                            let w = 0.78 * t.sin() + 0.22 * (t * 2.0).sin();
+                            *slot = (w * vu.min(1.0)).clamp(-1.0, 1.0);
+                        }
+                        self.channel_phases[ch] = (phase + 0.48) % std::f32::consts::TAU;
+                    }
+                }
+            }
+            offset += chunk;
         }
         Ok(())
     }

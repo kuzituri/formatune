@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AllInclusive
+import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Refresh
@@ -32,6 +33,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SegmentedButton
@@ -74,6 +76,7 @@ fun ControlsScreen(
     onFadeSecsChange: (Int) -> Unit,
     onStereoDepthChange: (Double) -> Unit,
     onEchoEnabledChange: (Boolean) -> Unit,
+    onOpenFullscreenScopes: () -> Unit,
 ) {
     val cfg = snapshot.config
     val anySolo = snapshot.voices.any { it.solo }
@@ -134,10 +137,25 @@ fun ControlsScreen(
                             }
                         }
 
-                        TextButton(onClick = onResetMixer) {
-                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.size(4.dp))
-                            Text(stringResource(R.string.btn_reset))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            IconButton(
+                                onClick = onOpenFullscreenScopes,
+                                modifier = Modifier.size(36.dp),
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Fullscreen,
+                                    contentDescription = stringResource(R.string.cd_fullscreen_scopes),
+                                    tint = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                            TextButton(onClick = onResetMixer) {
+                                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.size(4.dp))
+                                Text(stringResource(R.string.btn_reset))
+                            }
                         }
                     }
 

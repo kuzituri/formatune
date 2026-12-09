@@ -5,7 +5,7 @@ use std::ptr;
 use flate2::read::GzDecoder;
 use formatune_gme_sys as sys;
 
-use crate::decoder::AudioDecoder;
+use crate::decoder::{capture_triggered_wave, AudioDecoder, CHANNEL_WAVE_SAMPLES};
 use crate::metadata::{DecoderSettings, TrackMetadata};
 
 pub struct GmeDecoder {
@@ -19,6 +19,10 @@ pub struct GmeDecoder {
     file_fallback_title: String,
     has_m3u: bool,
     nsf2_meta: Option<Nsf2Metadata>,
+    multi_channel: bool,
+    multi_scratch: Vec<i16>,
+    channel_mono_scratch: Vec<Vec<f32>>,
+    channel_waves: Vec<[f32; CHANNEL_WAVE_SAMPLES]>,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -50,7 +54,7 @@ impl Drop for GmeDecoder {
 
 impl GmeDecoder {
     pub fn open_bytes(data: &[u8], sample_rate: u32, file_name: &str) -> Result<Self, String> {
-        Self::open_bytes_with_m3u(data, sample_rate, file_name, None)
+        Self::open_bytes_with_m3u_opts(data, sample_rate, file_name, None, true)
     }
 
     pub fn open_bytes_with_m3u(
@@ -58,6 +62,16 @@ impl GmeDecoder {
         sample_rate: u32,
         file_name: &str,
         m3u_data: Option<&[u8]>,
+    ) -> Result<Self, String> {
+        Self::open_bytes_with_m3u_opts(data, sample_rate, file_name, m3u_data, true)
+    }
+
+    pub fn open_bytes_with_m3u_opts(
+        data: &[u8],
+        sample_rate: u32,
+        file_name: &str,
+        m3u_data: Option<&[u8]>,
+        try_multi_channel: bool,
     ) -> Result<Self, String> {
         if data.len() < 4 {
             return Err("File is too small to be a valid game music file".to_string());
@@ -77,22 +91,54 @@ impl GmeDecoder {
         };
 
         let mut emu: *mut sys::Music_Emu = ptr::null_mut();
-        let err = unsafe {
-            sys::gme_open_data(
-                payload.as_ptr() as *const c_void,
-                payload.len() as c_long,
-                &mut emu,
-                sample_rate as c_int,
-            )
-        };
+        if try_multi_channel {
+            let hdr_ext = unsafe { sys::gme_identify_header(payload.as_ptr() as *const c_void) };
+            if !hdr_ext.is_null() {
+                let first_byte = unsafe { *hdr_ext };
+                if first_byte != 0 {
+                    let gme_t = unsafe { sys::gme_identify_extension(hdr_ext) };
+                    if !gme_t.is_null() {
+                        let mc_emu =
+                            unsafe { sys::gme_new_emu_multi_channel(gme_t, sample_rate as c_int) };
+                        if !mc_emu.is_null() {
+                            let load_err = unsafe {
+                                sys::gme_load_data(
+                                    mc_emu,
+                                    payload.as_ptr() as *const c_void,
+                                    payload.len() as c_long,
+                                )
+                            };
+                            if load_err.is_null() {
+                                emu = mc_emu;
+                            } else {
+                                unsafe { sys::gme_delete(mc_emu) };
+                            }
+                        }
+                    }
+                }
+            }
+        }
 
-        if !err.is_null() {
-            let msg = unsafe { cstr_to_string(err) };
-            return Err(format!("GME open failed: {msg}"));
-        }
         if emu.is_null() {
-            return Err("GME returned null emulator handle".to_string());
+            let err = unsafe {
+                sys::gme_open_data(
+                    payload.as_ptr() as *const c_void,
+                    payload.len() as c_long,
+                    &mut emu,
+                    sample_rate as c_int,
+                )
+            };
+
+            if !err.is_null() {
+                let msg = unsafe { cstr_to_string(err) };
+                return Err(format!("GME open failed: {msg}"));
+            }
+            if emu.is_null() {
+                return Err("GME returned null emulator handle".to_string());
+            }
         }
+
+        let multi_channel = unsafe { sys::gme_multi_channel(emu) != 0 };
 
         unsafe {
             // Let Formatune's LoopFadeController govern loop counts, infinite loops, and fades.
@@ -161,6 +207,12 @@ impl GmeDecoder {
             .unwrap_or("Untitled")
             .to_string();
 
+        let scope_channels = if multi_channel {
+            voice_names.len().clamp(1, 8)
+        } else {
+            0
+        };
+
         let mut decoder = Self {
             emu,
             sample_rate,
@@ -172,6 +224,10 @@ impl GmeDecoder {
             file_fallback_title,
             has_m3u,
             nsf2_meta,
+            multi_channel,
+            multi_scratch: Vec::new(),
+            channel_mono_scratch: vec![Vec::new(); scope_channels],
+            channel_waves: vec![[0.0; CHANNEL_WAVE_SAMPLES]; scope_channels],
         };
         decoder.start_track(0)?;
         Ok(decoder)
@@ -219,6 +275,9 @@ impl AudioDecoder for GmeDecoder {
             sys::gme_set_fade(self.emu, -1);
         }
         self.current_track = clamped;
+        for row in &mut self.channel_waves {
+            row.fill(0.0);
+        }
         Ok(())
     }
 
@@ -370,6 +429,17 @@ impl AudioDecoder for GmeDecoder {
         self.voice_names.clone()
     }
 
+    fn channel_waveforms(&self, out: &mut Vec<f32>) -> usize {
+        if !self.multi_channel || self.channel_waves.is_empty() {
+            return 0;
+        }
+        out.clear();
+        for ch in &self.channel_waves {
+            out.extend_from_slice(ch);
+        }
+        self.channel_waves.len()
+    }
+
     fn set_mute_mask(&mut self, mask: u32) {
         unsafe {
             sys::gme_mute_voices(self.emu, mask as c_int);
@@ -411,11 +481,64 @@ impl AudioDecoder for GmeDecoder {
     }
 
     fn render_i16(&mut self, out: &mut [i16]) -> Result<(), String> {
-        let err = unsafe { sys::gme_play(self.emu, out.len() as c_int, out.as_mut_ptr()) };
+        if !self.multi_channel {
+            let err = unsafe { sys::gme_play(self.emu, out.len() as c_int, out.as_mut_ptr()) };
+            if !err.is_null() {
+                let msg = unsafe { cstr_to_string(err) };
+                return Err(format!("GME play failed: {msg}"));
+            }
+            return Ok(());
+        }
+
+        let frames = out.len() / 2;
+        if frames == 0 {
+            return Ok(());
+        }
+        let multi_len = frames * 16;
+        if self.multi_scratch.len() < multi_len {
+            self.multi_scratch.resize(multi_len, 0);
+        }
+        let err = unsafe {
+            sys::gme_play(
+                self.emu,
+                multi_len as c_int,
+                self.multi_scratch.as_mut_ptr(),
+            )
+        };
         if !err.is_null() {
             let msg = unsafe { cstr_to_string(err) };
             return Err(format!("GME play failed: {msg}"));
         }
+
+        let scope_ch = self.channel_waves.len().min(8);
+        for buf in &mut self.channel_mono_scratch[..scope_ch] {
+            if buf.len() != frames {
+                buf.resize(frames, 0.0);
+            }
+        }
+
+        for f in 0..frames {
+            let base = f * 16;
+            let mut sum_l: i32 = 0;
+            let mut sum_r: i32 = 0;
+            for v in 0..8 {
+                sum_l += self.multi_scratch[base + v * 2] as i32;
+                sum_r += self.multi_scratch[base + v * 2 + 1] as i32;
+            }
+            out[f * 2] = sum_l.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+            out[f * 2 + 1] = sum_r.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+
+            for v in 0..scope_ch {
+                let l = self.multi_scratch[base + v * 2] as f32;
+                let r = self.multi_scratch[base + v * 2 + 1] as f32;
+                self.channel_mono_scratch[v][f] = (((l + r) * 0.5) / 32768.0 * 1.8).clamp(-1.0, 1.0);
+            }
+        }
+
+        for v in 0..scope_ch {
+            capture_triggered_wave(&self.channel_mono_scratch[v][..frames], &mut self.channel_waves[v]);
+        }
+
         Ok(())
     }
 }
@@ -831,5 +954,44 @@ mod tests {
         assert_eq!(m1.song, "Title Screen");
         assert_eq!(m1.length_ms, Some(60_000));
         assert_eq!(m1.fade_length_ms, Some(5_000));
+    }
+
+    #[test]
+    fn gme_multi_channel_nsf_captures_per_channel_waveforms() {
+        let mut prg = vec![0x60u8; 0x30];
+        // Init at $8000: enable Pulse 1 ($4015 = $01), duty 50% vol 15 ($4000 = $BF), period $00FD ($4002/$4003)
+        let init_code = [
+            0xA9, 0x01, 0x8D, 0x15, 0x40, // LDA #$01; STA $4015
+            0xA9, 0xBF, 0x8D, 0x00, 0x40, // LDA #$BF; STA $4000
+            0xA9, 0xFD, 0x8D, 0x02, 0x40, // LDA #$FD; STA $4002
+            0xA9, 0x00, 0x8D, 0x03, 0x40, // LDA #$00; STA $4003
+            0x60,                         // RTS
+        ];
+        prg[..init_code.len()].copy_from_slice(&init_code);
+
+        let mut nsf = build_minimal_nsf(1, 1, 0, &prg);
+        // Set play address to $8020 (contains RTS)
+        nsf[12..14].copy_from_slice(&0x8020u16.to_le_bytes());
+
+        let mut dec = GmeDecoder::open_bytes(&nsf, 44_100, "pulse_test.nsf").unwrap();
+        assert!(dec.multi_channel, "NSF should open in multi-channel mode");
+        assert_eq!(dec.voice_names().len(), 5);
+
+        let mut pcm = vec![0i16; 2048];
+        dec.render_i16(&mut pcm).unwrap();
+        dec.render_i16(&mut pcm).unwrap();
+
+        let mut ch_waves = Vec::new();
+        let ch_count = dec.channel_waveforms(&mut ch_waves);
+        assert_eq!(ch_count, 5);
+        assert_eq!(ch_waves.len(), 5 * CHANNEL_WAVE_SAMPLES);
+        let ch0_peak = ch_waves[0..CHANNEL_WAVE_SAMPLES]
+            .iter()
+            .fold(0.0f32, |m, &v| m.max(v.abs()));
+        assert!(ch0_peak > 0.05, "Pulse 1 waveform should be active, got peak {ch0_peak}");
+        let ch2_peak = ch_waves[2 * CHANNEL_WAVE_SAMPLES..3 * CHANNEL_WAVE_SAMPLES]
+            .iter()
+            .fold(0.0f32, |m, &v| m.max(v.abs()));
+        assert!(ch2_peak < 0.01, "Inactive Triangle channel should stay silent, got {ch2_peak}");
     }
 }

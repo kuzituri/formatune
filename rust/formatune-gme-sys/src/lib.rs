@@ -81,6 +81,10 @@ extern "C" {
         data: *const c_void,
         size: c_long,
     ) -> gme_err_t;
+    pub fn gme_identify_extension(path_or_extension: *const c_char) -> gme_type_t;
+    pub fn gme_new_emu_multi_channel(music_type: gme_type_t, sample_rate: c_int) -> *mut Music_Emu;
+    pub fn gme_load_data(emu: *mut Music_Emu, data: *const c_void, size: c_long) -> gme_err_t;
+    pub fn gme_multi_channel(emu: *const Music_Emu) -> c_int;
 
     pub fn gme_track_count(emu: *const Music_Emu) -> c_int;
     pub fn gme_start_track(emu: *mut Music_Emu, index: c_int) -> gme_err_t;

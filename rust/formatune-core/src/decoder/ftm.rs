@@ -14,7 +14,7 @@ struct FtmTrackTiming {
     is_looping: bool,
 }
 
-use crate::decoder::AudioDecoder;
+use crate::decoder::{AudioDecoder, CHANNEL_WAVE_SAMPLES, MAX_SCOPE_CHANNELS};
 use crate::metadata::TrackMetadata;
 
 /// FamiTracker (.ftm) module decoder powered by open-source `famitracker-cx` (GPL-2.0).
@@ -37,6 +37,7 @@ pub struct FtmDecoder {
     resample_buf: Vec<[f32; 2]>,
     resample_phase: f64,
     raw_scratch: Vec<i16>,
+    channel_waves: Vec<f32>,
 }
 
 unsafe impl Send for FtmDecoder {}
@@ -192,7 +193,27 @@ impl FtmDecoder {
             resample_buf: Vec::with_capacity(2048),
             resample_phase: 0.0,
             raw_scratch: Vec::with_capacity(2048),
+            channel_waves: vec![0.0; ch_count.min(MAX_SCOPE_CHANNELS) * CHANNEL_WAVE_SAMPLES],
         })
+    }
+
+    fn refresh_channel_waves(&mut self) {
+        let max_ch = self.voice_names.len().min(MAX_SCOPE_CHANNELS);
+        if max_ch == 0 || self.handle.is_null() {
+            return;
+        }
+        let needed = max_ch * CHANNEL_WAVE_SAMPLES;
+        if self.channel_waves.len() != needed {
+            self.channel_waves.resize(needed, 0.0);
+        }
+        unsafe {
+            sys::ftm_get_channel_waveforms(
+                self.handle,
+                self.channel_waves.as_mut_ptr(),
+                max_ch as i32,
+                CHANNEL_WAVE_SAMPLES as i32,
+            );
+        }
     }
 
     fn pull_native(&mut self, frames: usize) {
@@ -305,6 +326,16 @@ impl AudioDecoder for FtmDecoder {
         self.voice_names.clone()
     }
 
+    fn channel_waveforms(&self, out: &mut Vec<f32>) -> usize {
+        let ch = self.voice_names.len().min(MAX_SCOPE_CHANNELS);
+        if ch == 0 || self.channel_waves.len() < ch * CHANNEL_WAVE_SAMPLES {
+            return 0;
+        }
+        out.clear();
+        out.extend_from_slice(&self.channel_waves[..ch * CHANNEL_WAVE_SAMPLES]);
+        ch
+    }
+
     fn set_mute_mask(&mut self, mask: u32) {
         self.mute_mask = mask;
         if !self.handle.is_null() {
@@ -347,9 +378,24 @@ impl AudioDecoder for FtmDecoder {
         }
         let step = self.tempo;
         if (step - 1.0).abs() < 1e-6 && self.resample_buf.is_empty() {
-            let _guard = FTM_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-            unsafe {
-                sys::ftm_render_stereo(self.handle, out.as_mut_ptr(), out_frames as u32);
+            {
+                let _guard = FTM_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                unsafe {
+                    sys::ftm_render_stereo(self.handle, out.as_mut_ptr(), out_frames as u32);
+                    let max_ch = self.voice_names.len().min(MAX_SCOPE_CHANNELS);
+                    if max_ch > 0 {
+                        let needed = max_ch * CHANNEL_WAVE_SAMPLES;
+                        if self.channel_waves.len() != needed {
+                            self.channel_waves.resize(needed, 0.0);
+                        }
+                        sys::ftm_get_channel_waveforms(
+                            self.handle,
+                            self.channel_waves.as_mut_ptr(),
+                            max_ch as i32,
+                            CHANNEL_WAVE_SAMPLES as i32,
+                        );
+                    }
+                }
             }
             return Ok(());
         }
@@ -358,6 +404,8 @@ impl AudioDecoder for FtmDecoder {
             let needed = (self.resample_phase.floor() as usize) + 2;
             while self.resample_buf.len() < needed {
                 self.pull_native(512);
+                let _guard = FTM_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                self.refresh_channel_waves();
             }
             let idx = self.resample_phase.floor() as usize;
             let frac = (self.resample_phase - idx as f64) as f32;
