@@ -44,7 +44,7 @@ fn main() {
     if is_msvc {
         codec_build.define("_CRT_SECURE_NO_WARNINGS", None);
     } else {
-        codec_build.flag("-std=c99");
+        codec_build.flag("-std=gnu99");
     }
 
     // ogg
@@ -94,7 +94,7 @@ fn main() {
     if is_msvc {
         build.define("_CRT_SECURE_NO_WARNINGS", None);
     } else {
-        build.flag("-std=c99");
+        build.flag("-std=gnu99");
     }
 
     for f in &c_files {

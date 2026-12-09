@@ -123,7 +123,7 @@ fn main() {
             .define("_CRT_SECURE_NO_WARNINGS", None)
             .define("_USE_MATH_DEFINES", None);
     } else {
-        build.define("_REENTRANT", None).flag("-std=c99");
+        build.define("_REENTRANT", None).flag("-std=gnu99");
     }
 
     for f in &sources {
