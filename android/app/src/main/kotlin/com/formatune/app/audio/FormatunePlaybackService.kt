@@ -14,6 +14,9 @@ import com.formatune.app.MainActivity
 
 class FormatunePlaybackService : Service() {
 
+    private var stoppedByUserAction = false
+    private var terminatedForTaskKill = false
+
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
@@ -22,10 +25,12 @@ class FormatunePlaybackService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
+                stoppedByUserAction = true
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
             }
             ACTION_START_OR_UPDATE -> {
+                stoppedByUserAction = false
                 val title = intent.getStringExtra(EXTRA_TITLE).orEmpty().ifBlank { "Formatune" }
                 val subtitle = intent.getStringExtra(EXTRA_SUBTITLE).orEmpty().ifBlank { "Retro Game Music" }
                 val notification = buildNotification(title, subtitle)
@@ -44,6 +49,31 @@ class FormatunePlaybackService : Service() {
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+        terminateAppForTaskKill()
+    }
+
+    override fun onDestroy() {
+        if (!stoppedByUserAction) {
+            terminateAppForTaskKill()
+        }
+        super.onDestroy()
+    }
+
+    private fun terminateAppForTaskKill() {
+        if (terminatedForTaskKill) return
+        terminatedForTaskKill = true
+        runCatching { AudioPlayerController.shutdownForTaskKill(applicationContext) }
+        runCatching {
+            val manager = getSystemService(NotificationManager::class.java)
+            manager?.cancel(NOTIFICATION_ID)
+        }
+        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+        runCatching { stopSelf() }
+        android.os.Process.killProcess(android.os.Process.myPid())
+    }
 
     private fun buildNotification(title: String, subtitle: String): Notification {
         val openIntent = PendingIntent.getActivity(

@@ -5,27 +5,68 @@ import android.content.Intent
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
+import android.net.Uri
 import android.os.Process
 import androidx.core.content.ContextCompat
 import com.formatune.app.data.BrowserEntry
 import com.formatune.app.data.BrowserLocation
 import com.formatune.app.data.LibraryItem
 import com.formatune.app.data.MusicLibrary
-import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import java.util.concurrent.atomic.AtomicBoolean
 
 object AudioPlayerController {
     private const val SAMPLE_RATE = 44_100
     private const val CHUNK_FRAMES = 1024 // ~23ms stereo buffer per render
+    private const val PLAYER_PREFS_NAME = "formatune_player_prefs"
+    private const val KEY_PLAYER_SETTINGS = "player_settings_json"
+    private const val KEY_LAST_TRACK = "last_track_json"
+
+    @Serializable
+    private data class PersistedPlayerSettings(
+        val tempo: Double = 1.0,
+        val pitchSemitones: Double = 0.0,
+        val linkTempoPitch: Boolean = false,
+        val loopInfinite: Boolean = false,
+        val loopCount: Int = 2,
+        val defaultLengthSecs: Int = 150,
+        val fadeSecs: Int = 8,
+        val stereoDepth: Double = 0.2,
+        val echoEnabled: Boolean = true,
+        val showAllFiles: Boolean = false,
+    )
+
+    @Serializable
+    private data class PersistedTrackState(
+        val id: String,
+        val title: String,
+        val subtitle: String,
+        val fileName: String,
+        val formatBadge: String,
+        val sourceType: String,
+        val assetPath: String? = null,
+        val uri: String? = null,
+        val treeUri: String? = null,
+        val parentDocumentId: String? = null,
+        val subtrackIndex: Int? = null,
+        val positionMs: Long = 0L,
+    )
+
+    private val persistJson = Json {
+        ignoreUnknownKeys = true
+        coerceInputValues = true
+    }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val initialized = AtomicBoolean(false)
@@ -35,6 +76,9 @@ object AudioPlayerController {
     private lateinit var engine: NativeEngine
     private var audioTrack: AudioTrack? = null
     private var audioThread: Thread? = null
+    private var tickerJob: Job? = null
+    @Volatile
+    private var currentItem: LibraryItem? = null
 
     private val _snapshot = MutableStateFlow(EngineSnapshot())
     val snapshot: StateFlow<EngineSnapshot> = _snapshot.asStateFlow()
@@ -74,18 +118,19 @@ object AudioPlayerController {
         appContext = context.applicationContext
         engine = NativeEngine(SAMPLE_RATE)
 
-        // Load persisted PSF BIOS (hebios.bin), SoundFont (.sf2), and per-decoder settings
+        // Load persisted PSF BIOS (hebios.bin), SoundFont (.sf2), decoder settings, and player settings
         loadPersistedPsfBios()
         loadPersistedSoundFont()
         loadPersistedDecoderSettings()
+        loadPersistedPlaybackSettings()
         _favoriteIds.value = MusicLibrary.getFavoriteIds(appContext)
 
         refreshCurrentFolder()
         startAudioThread()
         startUiTicker()
 
-        // Load the built-in showcase demo paused initially so Now Playing is immediately rich & ready
-        loadLibraryItem(MusicLibrary.BUILTIN_DEMO_ITEM, autoPlay = false)
+        // Restore last played track & position (paused), or fall back to built-in showcase demo
+        restoreLastTrackOrDemo()
     }
 
     fun refreshCurrentFolder() {
@@ -222,6 +267,7 @@ object AudioPlayerController {
 
     fun setShowAllFiles(show: Boolean) {
         _showAllFiles.value = show
+        persistPlaybackSettings()
         refreshCurrentFolder()
     }
 
@@ -366,9 +412,161 @@ object AudioPlayerController {
     fun setEchoEnabled(enabled: Boolean) {
         engine.setEchoEnabled(enabled)
         _snapshot.value = engine.getSnapshot()
+        persistPlaybackSettings()
     }
 
-    fun loadLibraryItem(item: LibraryItem, autoPlay: Boolean = true) {
+    private fun persistPlaybackSettings(sync: Boolean = false) {
+        if (!::appContext.isInitialized || !::engine.isInitialized) return
+        val cfg = engine.getSnapshot().config
+        val settings = PersistedPlayerSettings(
+            tempo = cfg.tempo,
+            pitchSemitones = cfg.pitchSemitones,
+            linkTempoPitch = cfg.linkTempoPitch,
+            loopInfinite = cfg.loopMode == LoopMode.INFINITE,
+            loopCount = cfg.loopCount,
+            defaultLengthSecs = cfg.defaultLengthSecs,
+            fadeSecs = cfg.fadeSecs,
+            stereoDepth = cfg.stereoDepth,
+            echoEnabled = cfg.echoEnabled,
+            showAllFiles = _showAllFiles.value,
+        )
+        runCatching {
+            val encoded = persistJson.encodeToString(settings)
+            val editor = appContext.getSharedPreferences(PLAYER_PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_PLAYER_SETTINGS, encoded)
+            if (sync) editor.commit() else editor.apply()
+        }
+    }
+
+    private fun loadPersistedPlaybackSettings() {
+        val raw = appContext.getSharedPreferences(PLAYER_PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_PLAYER_SETTINGS, null) ?: return
+        runCatching {
+            val settings = persistJson.decodeFromString<PersistedPlayerSettings>(raw)
+            _showAllFiles.value = settings.showAllFiles
+            engine.setLinkTempoPitch(settings.linkTempoPitch)
+            if (settings.linkTempoPitch) {
+                engine.setTempo(settings.tempo)
+            } else {
+                engine.setTempo(settings.tempo)
+                engine.setPitchSemitones(settings.pitchSemitones)
+            }
+            engine.setLoopMode(settings.loopInfinite)
+            engine.setLoopCount(settings.loopCount)
+            engine.setDefaultLengthSecs(settings.defaultLengthSecs)
+            engine.setFadeSecs(settings.fadeSecs)
+            engine.setStereoDepth(settings.stereoDepth)
+            engine.setEchoEnabled(settings.echoEnabled)
+            _snapshot.value = engine.getSnapshot()
+        }
+    }
+
+    fun persistPlaybackState(sync: Boolean = false) {
+        if (!::appContext.isInitialized || !::engine.isInitialized) return
+        val item = currentItem ?: return
+        val snap = engine.getSnapshot()
+        if (!snap.loaded) return
+        val subIdx = snap.metadata.trackIndex
+        val state = when (val src = item.source) {
+            is LibraryItem.Source.BuiltinDemo -> PersistedTrackState(
+                id = item.id,
+                title = item.title,
+                subtitle = item.subtitle,
+                fileName = item.fileName,
+                formatBadge = item.formatBadge,
+                sourceType = "demo",
+                subtrackIndex = subIdx,
+                positionMs = snap.positionMs,
+            )
+            is LibraryItem.Source.AssetSample -> PersistedTrackState(
+                id = item.id,
+                title = item.title,
+                subtitle = item.subtitle,
+                fileName = item.fileName,
+                formatBadge = item.formatBadge,
+                sourceType = "asset",
+                assetPath = src.assetPath,
+                subtrackIndex = subIdx,
+                positionMs = snap.positionMs,
+            )
+            is LibraryItem.Source.ContentUri -> PersistedTrackState(
+                id = item.id,
+                title = item.title,
+                subtitle = item.subtitle,
+                fileName = item.fileName,
+                formatBadge = item.formatBadge,
+                sourceType = "content",
+                uri = src.uri.toString(),
+                treeUri = src.treeUri?.toString(),
+                parentDocumentId = src.parentDocumentId,
+                subtrackIndex = subIdx,
+                positionMs = snap.positionMs,
+            )
+        }
+        runCatching {
+            val encoded = persistJson.encodeToString(state)
+            val editor = appContext.getSharedPreferences(PLAYER_PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_LAST_TRACK, encoded)
+            if (sync) editor.commit() else editor.apply()
+        }
+        persistPlaybackSettings(sync = sync)
+    }
+
+    private fun restoreLastTrackOrDemo() {
+        val raw = appContext.getSharedPreferences(PLAYER_PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_LAST_TRACK, null)
+        if (raw == null) {
+            loadLibraryItem(MusicLibrary.BUILTIN_DEMO_ITEM, autoPlay = false)
+            return
+        }
+        val state = runCatching {
+            persistJson.decodeFromString<PersistedTrackState>(raw)
+        }.getOrNull()
+        val item = state?.let { s ->
+            val src: LibraryItem.Source? = when (s.sourceType) {
+                "demo" -> LibraryItem.Source.BuiltinDemo
+                "asset" -> s.assetPath?.let { LibraryItem.Source.AssetSample(it) }
+                "content" -> s.uri?.let { u ->
+                    LibraryItem.Source.ContentUri(
+                        uri = Uri.parse(u),
+                        treeUri = s.treeUri?.let { Uri.parse(it) },
+                        parentDocumentId = s.parentDocumentId,
+                    )
+                }
+                else -> null
+            }
+            src?.let {
+                LibraryItem(
+                    id = s.id,
+                    title = s.title,
+                    subtitle = s.subtitle,
+                    fileName = s.fileName,
+                    formatBadge = s.formatBadge,
+                    source = it,
+                    subtrackIndex = s.subtrackIndex,
+                )
+            }
+        }
+        if (item == null) {
+            loadLibraryItem(MusicLibrary.BUILTIN_DEMO_ITEM, autoPlay = false)
+            return
+        }
+        loadLibraryItem(
+            item = item,
+            autoPlay = false,
+            initialPositionMs = state.positionMs.coerceAtLeast(0L),
+            fallbackToDemoOnFailure = true,
+        )
+    }
+
+    fun loadLibraryItem(
+        item: LibraryItem,
+        autoPlay: Boolean = true,
+        initialPositionMs: Long = 0L,
+        fallbackToDemoOnFailure: Boolean = false,
+    ) {
         scope.launch(Dispatchers.IO) {
             val result = when (item.source) {
                 is LibraryItem.Source.BuiltinDemo -> engine.loadDemo()
@@ -407,16 +605,25 @@ object AudioPlayerController {
                     if (targetSub != null && targetSub > 0) {
                         engine.selectTrack(targetSub)
                     }
+                    if (initialPositionMs > 0L) {
+                        engine.seekMs(initialPositionMs)
+                    }
+                    currentItem = item
                     _activeLibraryId.value = item.id
                     engine.setPlaying(autoPlay)
                     val snap = engine.getSnapshot()
                     _snapshot.value = snap
                     _statusMessage.value = null
                     updateForegroundService(snap)
+                    persistPlaybackState()
                 },
                 onFailure = { err ->
                     android.util.Log.e("FormatuneNative", "Failed to load ${item.fileName}: ${err.message}", err)
-                    _statusMessage.value = err.message ?: "Failed to decode file"
+                    if (fallbackToDemoOnFailure && item.source !is LibraryItem.Source.BuiltinDemo) {
+                        loadLibraryItem(MusicLibrary.BUILTIN_DEMO_ITEM, autoPlay = false)
+                    } else {
+                        _statusMessage.value = err.message ?: "Failed to decode file"
+                    }
                 },
             )
         }
@@ -433,12 +640,14 @@ object AudioPlayerController {
         val snap = engine.getSnapshot()
         _snapshot.value = snap
         updateForegroundService(snap)
+        persistPlaybackState()
     }
 
     fun selectSubtrack(index: Int) {
         engine.selectTrack(index).onSuccess { snap ->
             _snapshot.value = snap
             updateForegroundService(snap)
+            persistPlaybackState()
         }
     }
 
@@ -477,6 +686,7 @@ object AudioPlayerController {
     fun seekMs(ms: Long) {
         engine.seekMs(ms.coerceAtLeast(0L))
         _snapshot.value = engine.getSnapshot()
+        persistPlaybackState()
     }
 
     fun toggleVoiceMute(index: Int) {
@@ -497,46 +707,55 @@ object AudioPlayerController {
     fun setTempo(tempo: Double) {
         engine.setTempo(tempo)
         _snapshot.value = engine.getSnapshot()
+        persistPlaybackSettings()
     }
 
     fun setPitchSemitones(semitones: Double) {
         engine.setPitchSemitones(semitones)
         _snapshot.value = engine.getSnapshot()
+        persistPlaybackSettings()
     }
 
     fun setLinkTempoPitch(linked: Boolean) {
         engine.setLinkTempoPitch(linked)
         _snapshot.value = engine.getSnapshot()
+        persistPlaybackSettings()
     }
 
     fun resetTempoPitch() {
         engine.resetTempoPitch()
         _snapshot.value = engine.getSnapshot()
+        persistPlaybackSettings()
     }
 
     fun setLoopMode(infinite: Boolean) {
         engine.setLoopMode(infinite)
         _snapshot.value = engine.getSnapshot()
+        persistPlaybackSettings()
     }
 
     fun setLoopCount(count: Int) {
         engine.setLoopCount(count)
         _snapshot.value = engine.getSnapshot()
+        persistPlaybackSettings()
     }
 
     fun setDefaultLengthSecs(secs: Int) {
         engine.setDefaultLengthSecs(secs)
         _snapshot.value = engine.getSnapshot()
+        persistPlaybackSettings()
     }
 
     fun setFadeSecs(secs: Int) {
         engine.setFadeSecs(secs)
         _snapshot.value = engine.getSnapshot()
+        persistPlaybackSettings()
     }
 
     fun setStereoDepth(depth: Double) {
         engine.setStereoDepth(depth)
         _snapshot.value = engine.getSnapshot()
+        persistPlaybackSettings()
     }
 
     fun clearStatusMessage() {
@@ -609,6 +828,7 @@ object AudioPlayerController {
             val updated = engine.getSnapshot()
             _snapshot.value = updated
             updateForegroundService(updated)
+            persistPlaybackState()
         } else {
             val items = _library.value
             if (items.size > 1) {
@@ -619,16 +839,20 @@ object AudioPlayerController {
                 engine.selectTrack(0)
                 val updated = engine.getSnapshot()
                 _snapshot.value = updated
+                persistPlaybackState()
             }
         }
     }
 
     private fun startUiTicker() {
-        scope.launch {
+        tickerJob?.cancel()
+        tickerJob = scope.launch {
             val waveBuf = FloatArray(64)
             val specBuf = FloatArray(24)
+            var tickCount = 0
             while (true) {
                 delay(65)
+                if (!::engine.isInitialized) continue
                 val snap = engine.getSnapshot()
                 _snapshot.value = snap
                 if (snap.isPlaying) {
@@ -636,9 +860,37 @@ object AudioPlayerController {
                     _waveform.value = waveBuf.copyOf()
                     engine.getSpectrum(specBuf)
                     _spectrum.value = specBuf.copyOf()
+                    tickCount++
+                    if (tickCount >= 46) { // ~every 3s
+                        tickCount = 0
+                        persistPlaybackState()
+                    }
                 }
             }
         }
+    }
+
+    fun shutdownForTaskKill(context: Context) {
+        if (!::appContext.isInitialized) {
+            appContext = context.applicationContext
+        }
+        persistPlaybackState(sync = true)
+        running.set(false)
+        if (::engine.isInitialized) {
+            runCatching { engine.setPlaying(false) }
+        }
+        tickerJob?.cancel()
+        tickerJob = null
+        audioThread?.interrupt()
+        audioThread = null
+        audioTrack?.let { trk ->
+            runCatching { trk.pause() }
+            runCatching { trk.flush() }
+            runCatching { trk.stop() }
+            runCatching { trk.release() }
+        }
+        audioTrack = null
+        initialized.set(false)
     }
 
     private fun updateForegroundService(snap: EngineSnapshot) {
