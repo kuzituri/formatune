@@ -1,8 +1,10 @@
 package com.formatune.app.ui.player
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -69,6 +71,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -92,7 +96,7 @@ private enum class VisualizerMode(val badge: String) {
     SPECTRUM("SPEC"),
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun PlayerScreen(
     snapshot: EngineSnapshot,
@@ -107,6 +111,7 @@ fun PlayerScreen(
     shuffleEnabled: Boolean = false,
     onToggleShuffle: () -> Unit = {},
     onOpenActivePlaylist: () -> Unit = {},
+    onLongPressTitle: (title: String, subtitle: String?, formatBadge: String?) -> Unit = { _, _, _ -> },
     onTogglePlay: () -> Unit,
     onNext: () -> Unit,
     onPrevious: () -> Unit,
@@ -117,6 +122,7 @@ fun PlayerScreen(
     onOpenFullscreenScopes: () -> Unit,
     onChannelScopeVisibleChanged: (Boolean) -> Unit,
 ) {
+    val haptics = LocalHapticFeedback.current
     var showSubtracksSheet by remember { mutableStateOf(false) }
     var showTrackInfoSheet by remember { mutableStateOf(false) }
     var vizMode by rememberSaveable { mutableStateOf(VisualizerMode.OSCILLOSCOPE) }
@@ -352,6 +358,19 @@ fun PlayerScreen(
                         fontWeight = FontWeight.Bold,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .combinedClickable(
+                                onClick = {},
+                                onLongClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    onLongPressTitle(
+                                        snapshot.metadata.song,
+                                        snapshot.metadata.game.takeIf { it.isNotBlank() && it != snapshot.metadata.song } ?: snapshot.fileName,
+                                        snapshot.metadata.format,
+                                    )
+                                },
+                            ),
                     )
                     val subline = listOfNotNull(
                         snapshot.metadata.game.takeIf { it.isNotBlank() && it != snapshot.metadata.song },
@@ -663,10 +682,20 @@ fun PlayerScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             },
-                            modifier = Modifier.clickable {
-                                onSelectSubtrack(sub.index)
-                                showSubtracksSheet = false
-                            },
+                            modifier = Modifier.combinedClickable(
+                                onClick = {
+                                    onSelectSubtrack(sub.index)
+                                    showSubtracksSheet = false
+                                },
+                                onLongClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    onLongPressTitle(
+                                        "${sub.index + 1}. ${sub.title}",
+                                        snapshot.metadata.game.takeIf { it.isNotBlank() } ?: snapshot.fileName,
+                                        snapshot.metadata.format,
+                                    )
+                                },
+                            ),
                         )
                     }
                 }

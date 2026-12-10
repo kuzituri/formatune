@@ -24,10 +24,13 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 object AudioPlayerController {
     private const val SAMPLE_RATE = 44_100
@@ -77,6 +80,9 @@ object AudioPlayerController {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val initialized = AtomicBoolean(false)
     private val running = AtomicBoolean(false)
+    private val trackEndTransitioning = AtomicBoolean(false)
+    private val loadGeneration = AtomicLong(0L)
+    private val loadMutex = Mutex()
 
     private lateinit var appContext: Context
     private lateinit var engine: NativeEngine
@@ -633,78 +639,117 @@ object AudioPlayerController {
         fallbackToDemoOnFailure: Boolean = false,
         preservePlaylistContext: Boolean = false,
     ) {
+        val gen = loadGeneration.incrementAndGet()
+        val prevLibraryId = _activeLibraryId.value
+        _activeLibraryId.value = item.id
         scope.launch(Dispatchers.IO) {
-            val result = when (item.source) {
-                is LibraryItem.Source.BuiltinDemo -> engine.loadDemo()
-                is LibraryItem.Source.AssetSample -> {
-                    runCatching {
-                        appContext.assets.open(item.source.assetPath).use { it.readBytes() }
-                    }.fold(
-                        onSuccess = { bytes -> engine.loadBytes(bytes, item.fileName) },
-                        onFailure = { err -> Result.failure(err) },
-                    )
-                }
-                is LibraryItem.Source.ContentUri -> {
-                    runCatching {
-                        val bytes = appContext.contentResolver.openInputStream(item.source.uri)?.use { it.readBytes() }
-                            ?: throw IllegalStateException("Cannot read file stream")
-                        val ext = item.fileName.substringAfterLast('.', "").lowercase()
-                        if (ext == "minipsf" || ext == "minipsf2" || ext == "psf" || ext == "psf2" ||
-                            ext == "minigsf" || ext == "gsf" || ext == "mini2sf" || ext == "2sf" || ext == "usf" || ext == "miniusf"
-                        ) {
-                            val libs = MusicLibrary.loadSiblingPsfLibs(
-                                appContext,
-                                item.source.treeUri,
-                                item.source.parentDocumentId,
-                            )
-                            engine.loadBytesWithLibs(bytes, item.fileName, libs).getOrThrow()
-                        } else if (MusicLibrary.isGmeM3uCapable(item.fileName)) {
-                            val m3uLibs = MusicLibrary.loadCompanionM3u(
-                                appContext,
-                                item.source.treeUri,
-                                item.source.parentDocumentId,
-                                item.fileName,
-                            )
-                            engine.loadBytesWithLibs(bytes, item.fileName, m3uLibs).getOrThrow()
-                        } else {
-                            engine.loadBytes(bytes, item.fileName).getOrThrow()
+            try {
+                if (loadGeneration.get() != gen) return@launch
+
+                val prefetched: Any? = when (val src = item.source) {
+                    is LibraryItem.Source.BuiltinDemo -> Unit
+                    is LibraryItem.Source.AssetSample -> {
+                        runCatching {
+                            appContext.assets.open(src.assetPath).use { it.readBytes() }
+                        }
+                    }
+                    is LibraryItem.Source.ContentUri -> {
+                        runCatching {
+                            val bytes = appContext.contentResolver.openInputStream(src.uri)?.use { it.readBytes() }
+                                ?: throw IllegalStateException("Cannot read file stream")
+                            val ext = item.fileName.substringAfterLast('.', "").lowercase()
+                            val libs: Map<String, ByteArray>? = if (ext == "minipsf" || ext == "minipsf2" || ext == "psf" || ext == "psf2" ||
+                                ext == "minigsf" || ext == "gsf" || ext == "mini2sf" || ext == "2sf" || ext == "usf" || ext == "miniusf"
+                            ) {
+                                MusicLibrary.loadSiblingPsfLibs(
+                                    appContext,
+                                    src.treeUri,
+                                    src.parentDocumentId,
+                                )
+                            } else if (MusicLibrary.isGmeM3uCapable(item.fileName)) {
+                                MusicLibrary.loadCompanionM3u(
+                                    appContext,
+                                    src.treeUri,
+                                    src.parentDocumentId,
+                                    item.fileName,
+                                )
+                            } else {
+                                null
+                            }
+                            bytes to libs
                         }
                     }
                 }
-            }
 
-            result.fold(
-                onSuccess = {
-                    val targetSub = item.subtrackIndex
-                    if (targetSub != null && targetSub > 0) {
-                        engine.selectTrack(targetSub)
+                if (loadGeneration.get() != gen) return@launch
+
+                loadMutex.withLock {
+                    if (loadGeneration.get() != gen) return@withLock
+                    val result: Result<EngineSnapshot> = when (item.source) {
+                        is LibraryItem.Source.BuiltinDemo -> engine.loadDemo()
+                        is LibraryItem.Source.AssetSample -> {
+                            @Suppress("UNCHECKED_CAST")
+                            val byteRes = prefetched as Result<ByteArray>
+                            byteRes.fold(
+                                onSuccess = { bytes -> engine.loadBytes(bytes, item.fileName) },
+                                onFailure = { err -> Result.failure(err) },
+                            )
+                        }
+                        is LibraryItem.Source.ContentUri -> {
+                            @Suppress("UNCHECKED_CAST")
+                            val pairRes = prefetched as Result<Pair<ByteArray, Map<String, ByteArray>?>>
+                            pairRes.fold(
+                                onSuccess = { (bytes, libs) ->
+                                    if (libs != null) {
+                                        engine.loadBytesWithLibs(bytes, item.fileName, libs)
+                                    } else {
+                                        engine.loadBytes(bytes, item.fileName)
+                                    }
+                                },
+                                onFailure = { err -> Result.failure(err) },
+                            )
+                        }
                     }
-                    if (initialPositionMs > 0L) {
-                        engine.seekMs(initialPositionMs)
-                    }
-                    currentItem = item
-                    _activeLibraryId.value = item.id
-                    if (!preservePlaylistContext) {
-                        _activePlaylistId.value = null
-                        _activePlaylistEntryId.value = null
-                        shuffledEntryIds = emptyList()
-                    }
-                    engine.setPlaying(autoPlay)
-                    val snap = engine.getSnapshot()
-                    _snapshot.value = snap
-                    _statusMessage.value = null
-                    updateForegroundService(snap)
-                    persistPlaybackState()
-                },
-                onFailure = { err ->
-                    android.util.Log.e("FormatuneNative", "Failed to load ${item.fileName}: ${err.message}", err)
-                    if (fallbackToDemoOnFailure && item.source !is LibraryItem.Source.BuiltinDemo) {
-                        loadLibraryItem(MusicLibrary.BUILTIN_DEMO_ITEM, autoPlay = false)
-                    } else {
-                        _statusMessage.value = err.message ?: "Failed to decode file"
-                    }
-                },
-            )
+
+                    result.fold(
+                        onSuccess = {
+                            val targetSub = item.subtrackIndex
+                            if (targetSub != null && targetSub > 0) {
+                                engine.selectTrack(targetSub)
+                            }
+                            if (initialPositionMs > 0L) {
+                                engine.seekMs(initialPositionMs)
+                            }
+                            currentItem = item
+                            _activeLibraryId.value = item.id
+                            if (!preservePlaylistContext) {
+                                _activePlaylistId.value = null
+                                _activePlaylistEntryId.value = null
+                                shuffledEntryIds = emptyList()
+                            }
+                            engine.setPlaying(autoPlay)
+                            val snap = engine.getSnapshot()
+                            _snapshot.value = snap
+                            _statusMessage.value = null
+                            updateForegroundService(snap)
+                            persistPlaybackState()
+                        },
+                        onFailure = { err ->
+                            android.util.Log.e("FormatuneNative", "Failed to load ${item.fileName}: ${err.message}", err)
+                            _activeLibraryId.value = prevLibraryId
+                            if (fallbackToDemoOnFailure && item.source !is LibraryItem.Source.BuiltinDemo) {
+                                loadLibraryItem(MusicLibrary.BUILTIN_DEMO_ITEM, autoPlay = false)
+                            } else {
+                                _statusMessage.value = err.message ?: "Failed to decode file"
+                            }
+                        },
+                    )
+                }
+            } finally {
+                if (loadGeneration.get() == gen) {
+                    trackEndTransitioning.set(false)
+                }
+            }
         }
     }
 
@@ -1052,6 +1097,9 @@ object AudioPlayerController {
                         track.write(pcm, 0, pcm.size, AudioTrack.WRITE_BLOCKING)
                     }
                     NativeEngine.STATUS_TRACK_ENDED -> {
+                        // Immediately pause engine so the audio thread won't re-emit STATUS_TRACK_ENDED
+                        // while the next file/track loads asynchronously on Dispatchers.IO.
+                        engine.setPlaying(false)
                         track.write(pcm, 0, pcm.size, AudioTrack.WRITE_BLOCKING)
                         onTrackEnded()
                     }
@@ -1071,10 +1119,13 @@ object AudioPlayerController {
     }
 
     private fun onTrackEnded() {
+        if (!trackEndTransitioning.compareAndSet(false, true)) return
         if (advancePlaylist(+1)) return
         val snap = engine.getSnapshot()
         if (snap.metadata.trackIndex + 1 < snap.metadata.trackCount) {
             engine.selectTrack(snap.metadata.trackIndex + 1)
+            engine.setPlaying(true)
+            trackEndTransitioning.set(false)
             val updated = engine.getSnapshot()
             _snapshot.value = updated
             updateForegroundService(updated)
@@ -1087,6 +1138,8 @@ object AudioPlayerController {
                 loadLibraryItem(items[nextIdx], autoPlay = true)
             } else {
                 engine.selectTrack(0)
+                engine.setPlaying(true)
+                trackEndTransitioning.set(false)
                 val updated = engine.getSnapshot()
                 _snapshot.value = updated
                 persistPlaybackState()

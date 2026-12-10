@@ -4,21 +4,26 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Memory
@@ -28,6 +33,8 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
@@ -58,10 +65,15 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
+import kotlinx.coroutines.delay
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.formatune.app.R
 import com.formatune.app.audio.AudioPlayerController
@@ -92,6 +104,7 @@ fun FormatuneApp() {
     var selectedPlaylistId by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingPlaylistItems by remember { mutableStateOf<List<LibraryItem>?>(null) }
     var pendingAddCurrentTrack by remember { mutableStateOf(false) }
+    var fullTitlePreview by remember { mutableStateOf<TrackTitlePreview?>(null) }
     val snapshot by AudioPlayerController.snapshot.collectAsStateWithLifecycle()
     val waveform by AudioPlayerController.waveform.collectAsStateWithLifecycle()
     val spectrum by AudioPlayerController.spectrum.collectAsStateWithLifecycle()
@@ -141,6 +154,13 @@ fun FormatuneApp() {
         val msg = statusMessage ?: return@LaunchedEffect
         snackbarHostState.showSnackbar(msg)
         AudioPlayerController.clearStatusMessage()
+    }
+
+    LaunchedEffect(fullTitlePreview?.token) {
+        if (fullTitlePreview != null) {
+            delay(5_000L)
+            fullTitlePreview = null
+        }
     }
 
     val openFileLauncher = rememberLauncherForActivityResult(
@@ -225,6 +245,13 @@ fun FormatuneApp() {
                     MiniPlayerBar(
                         snapshot = snapshot,
                         onOpenPlayer = { selectedTab = FormatuneTab.PLAYER },
+                        onLongPress = {
+                            fullTitlePreview = TrackTitlePreview(
+                                title = snapshot.metadata.song,
+                                subtitle = snapshot.metadata.game.takeIf { it.isNotBlank() && it != snapshot.metadata.song } ?: snapshot.fileName,
+                                formatBadge = snapshot.metadata.format,
+                            )
+                        },
                         onTogglePlay = { AudioPlayerController.togglePlayPause() },
                         onNext = { AudioPlayerController.nextTrack() },
                     )
@@ -285,6 +312,13 @@ fun FormatuneApp() {
                         selectedPlaylistId = activePlaylist?.id
                         selectedTab = FormatuneTab.PLAYLISTS
                     },
+                    onLongPressTitle = { title, subtitle, badge ->
+                        fullTitlePreview = TrackTitlePreview(
+                            title = title,
+                            subtitle = subtitle,
+                            formatBadge = badge,
+                        )
+                    },
                     onTogglePlay = { AudioPlayerController.togglePlayPause() },
                     onNext = { AudioPlayerController.nextTrack() },
                     onPrevious = { AudioPlayerController.previousTrack() },
@@ -339,6 +373,13 @@ fun FormatuneApp() {
                     },
                     onRemoveEntry = { plId, entryId -> AudioPlayerController.removePlaylistEntry(plId, entryId) },
                     onMoveEntry = { plId, fromIdx, toIdx -> AudioPlayerController.movePlaylistEntry(plId, fromIdx, toIdx) },
+                    onLongPressEntry = { entry ->
+                        fullTitlePreview = TrackTitlePreview(
+                            title = entry.title,
+                            subtitle = entry.fileName,
+                            formatBadge = entry.formatBadge,
+                        )
+                    },
                 )
 
                 FormatuneTab.LIBRARY -> LibraryScreen(
@@ -366,6 +407,13 @@ fun FormatuneApp() {
                     onAddAllToPlaylist = { items ->
                         pendingAddCurrentTrack = false
                         pendingPlaylistItems = items
+                    },
+                    onLongPressItem = { item ->
+                        fullTitlePreview = TrackTitlePreview(
+                            title = item.title,
+                            subtitle = item.fileName,
+                            formatBadge = item.formatBadge,
+                        )
                     },
                     onOpenFile = { openFileLauncher.launch(arrayOf("*/*")) },
                     onAddFolder = { openFolderLauncher.launch(null) },
@@ -432,6 +480,13 @@ fun FormatuneApp() {
                 pendingAddCurrentTrack = false
                 pendingPlaylistItems = null
             },
+        )
+    }
+
+    fullTitlePreview?.let { preview ->
+        FullTitleTopBanner(
+            preview = preview,
+            onDismiss = { fullTitlePreview = null },
         )
     }
 
@@ -773,13 +828,103 @@ fun FormatuneApp() {
     }
 }
 
+private data class TrackTitlePreview(
+    val title: String,
+    val subtitle: String? = null,
+    val formatBadge: String? = null,
+    val token: Long = System.nanoTime(),
+)
+
+@Composable
+private fun FullTitleTopBanner(
+    preview: TrackTitlePreview,
+    onDismiss: () -> Unit,
+) {
+    Popup(
+        alignment = Alignment.TopCenter,
+        onDismissRequest = onDismiss,
+        properties = PopupProperties(focusable = false),
+    ) {
+        ElevatedCard(
+            shape = RoundedCornerShape(18.dp),
+            elevation = CardDefaults.elevatedCardElevation(defaultElevation = 8.dp),
+            colors = CardDefaults.elevatedCardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(horizontal = 12.dp, vertical = 8.dp)
+                .clickable(onClick = onDismiss),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (!preview.formatBadge.isNullOrBlank()) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.padding(top = 2.dp),
+                    ) {
+                        Text(
+                            text = preview.formatBadge.take(5),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Text(
+                        text = preview.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    if (!preview.subtitle.isNullOrBlank() && preview.subtitle != preview.title) {
+                        Text(
+                            text = preview.subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.size(28.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = stringResource(R.string.cd_dismiss_title_preview),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun MiniPlayerBar(
     snapshot: EngineSnapshot,
     onOpenPlayer: () -> Unit,
+    onLongPress: () -> Unit,
     onTogglePlay: () -> Unit,
     onNext: () -> Unit,
 ) {
+    val haptics = LocalHapticFeedback.current
     val (posMs, durMs) = computeSeekTimeline(snapshot)
     val progress = (posMs.toFloat() / durMs.toFloat()).coerceIn(0f, 1f)
 
@@ -787,7 +932,13 @@ private fun MiniPlayerBar(
         tonalElevation = 4.dp,
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onOpenPlayer),
+            .combinedClickable(
+                onClick = onOpenPlayer,
+                onLongClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onLongPress()
+                },
+            ),
     ) {
         Column {
             LinearProgressIndicator(

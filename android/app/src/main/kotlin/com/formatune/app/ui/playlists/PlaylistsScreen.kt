@@ -1,6 +1,8 @@
 package com.formatune.app.ui.playlists
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -55,6 +57,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -79,6 +83,7 @@ fun PlaylistsScreen(
     onPlayPlaylist: (String, Int, Boolean) -> Unit,
     onRemoveEntry: (String, String) -> Unit,
     onMoveEntry: (String, Int, Int) -> Unit,
+    onLongPressEntry: (PlaylistEntry) -> Unit = {},
 ) {
     var showCreateDialog by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<Playlist?>(null) }
@@ -113,6 +118,7 @@ fun PlaylistsScreen(
             onRequestDelete = { deleteTarget = selectedPlaylist },
             onRemoveEntry = { entryId -> onRemoveEntry(selectedPlaylist.id, entryId) },
             onMoveEntry = { from, to -> onMoveEntry(selectedPlaylist.id, from, to) },
+            onLongPressEntry = onLongPressEntry,
         )
     }
 
@@ -389,6 +395,7 @@ private fun PlaylistDetailView(
     onRequestDelete: () -> Unit,
     onRemoveEntry: (String) -> Unit,
     onMoveEntry: (Int, Int) -> Unit,
+    onLongPressEntry: (PlaylistEntry) -> Unit,
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -514,12 +521,14 @@ private fun PlaylistDetailView(
                     onMoveUp = { onMoveEntry(idx, idx - 1) },
                     onMoveDown = { onMoveEntry(idx, idx + 1) },
                     onRemove = { onRemoveEntry(entry.entryId) },
+                    onLongPress = { onLongPressEntry(entry) },
                 )
             }
         }
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun PlaylistEntryRowCard(
     entry: PlaylistEntry,
@@ -531,7 +540,9 @@ private fun PlaylistEntryRowCard(
     onMoveUp: () -> Unit,
     onMoveDown: () -> Unit,
     onRemove: () -> Unit,
+    onLongPress: () -> Unit,
 ) {
+    val haptics = LocalHapticFeedback.current
     ElevatedCard(
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.elevatedCardColors(
@@ -543,7 +554,13 @@ private fun PlaylistEntryRowCard(
         ),
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick),
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onLongPress()
+                },
+            ),
     ) {
         Row(
             modifier = Modifier

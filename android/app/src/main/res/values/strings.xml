@@ -171,4 +171,6 @@
     <string name="settings_midi_sf2_empty">No SoundFont loaded. Select a .sf2 file to play General MIDI tracks.</string>
     <string name="settings_midi_sf2_change">Change SoundFont (.sf2)</string>
     <string name="settings_midi_sf2_select">Select SoundFont (.sf2)</string>
+    <string name="cd_dismiss_title_preview">Dismiss full title</string>
+    <string name="title_preview_label">Track Title</string>
 </resources>
