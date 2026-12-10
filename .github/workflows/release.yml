@@ -39,7 +39,7 @@ jobs:
             exit 1
           fi
           VERSION_NAME="${TAG#v}"
-          VERSION_CODE=$((100 + GITHUB_RUN_NUMBER))
+          VERSION_CODE=$((1000 + GITHUB_RUN_NUMBER))
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
           echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
