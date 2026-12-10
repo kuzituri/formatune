@@ -75,6 +75,7 @@ import com.formatune.app.ui.player.PlayerScreen
 import com.formatune.app.ui.player.computeSeekTimeline
 import com.formatune.app.ui.playlists.AddToPlaylistSheet
 import com.formatune.app.ui.playlists.PlaylistsScreen
+import com.formatune.app.ui.theme.AppThemeMode
 
 enum class FormatuneTab(val labelRes: Int) {
     PLAYER(R.string.tab_player),
@@ -107,6 +108,7 @@ fun FormatuneApp() {
     val activePlaylistId by AudioPlayerController.activePlaylistId.collectAsStateWithLifecycle()
     val activePlaylistEntryId by AudioPlayerController.activePlaylistEntryId.collectAsStateWithLifecycle()
     val shuffleEnabled by AudioPlayerController.shuffleEnabled.collectAsStateWithLifecycle()
+    val themeMode by AudioPlayerController.themeMode.collectAsStateWithLifecycle()
     val statusMessage by AudioPlayerController.statusMessage.collectAsStateWithLifecycle()
 
     val activePlaylist = remember(playlists, activePlaylistId) {
@@ -452,6 +454,35 @@ fun FormatuneApp() {
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.SemiBold,
                 )
+
+                // 0. Appearance / Theme
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = stringResource(R.string.settings_appearance_header),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Text(
+                        text = stringResource(R.string.settings_theme_desc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(
+                            AppThemeMode.SYSTEM to R.string.settings_theme_system,
+                            AppThemeMode.LIGHT to R.string.settings_theme_light,
+                            AppThemeMode.DARK to R.string.settings_theme_dark,
+                        ).forEach { (mode, labelRes) ->
+                            FilterChip(
+                                selected = themeMode == mode,
+                                onClick = { AudioPlayerController.setThemeMode(mode) },
+                                label = { Text(stringResource(labelRes)) },
+                            )
+                        }
+                    }
+                }
+
+                HorizontalDivider()
 
                 // 1. GME (SPC / NSF / GBS / VGM)
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {

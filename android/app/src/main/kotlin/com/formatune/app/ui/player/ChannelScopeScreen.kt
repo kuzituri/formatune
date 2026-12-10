@@ -67,6 +67,7 @@ import com.formatune.app.R
 import com.formatune.app.audio.ChannelWaveformsState
 import com.formatune.app.audio.EngineSnapshot
 import com.formatune.app.audio.VoiceInfo
+import com.formatune.app.ui.theme.LocalDarkTheme
 
 val CHANNEL_SCOPE_COLORS: List<Color> = listOf(
     Color(0xFF4FC3F7), // Cyan / Pulse 1
@@ -79,8 +80,21 @@ val CHANNEL_SCOPE_COLORS: List<Color> = listOf(
     Color(0xFF64B5F6), // Sky / Expansion 3
 )
 
-fun scopeColorForChannel(index: Int): Color =
-    CHANNEL_SCOPE_COLORS[index % CHANNEL_SCOPE_COLORS.size]
+val CHANNEL_SCOPE_COLORS_LIGHT: List<Color> = listOf(
+    Color(0xFF0277BD), // Deep Cyan / Pulse 1
+    Color(0xFF2E7D32), // Forest Green / Pulse 2
+    Color(0xFFE65100), // Deep Orange / Triangle
+    Color(0xFFC62828), // Crimson / Noise
+    Color(0xFF7B1FA2), // Deep Purple / DPCM
+    Color(0xFF00695C), // Deep Teal / Expansion 1
+    Color(0xFFB26A00), // Ochre / Expansion 2
+    Color(0xFF1565C0), // Cobalt / Expansion 3
+)
+
+fun scopeColorForChannel(index: Int, darkTheme: Boolean = true): Color {
+    val palette = if (darkTheme) CHANNEL_SCOPE_COLORS else CHANNEL_SCOPE_COLORS_LIGHT
+    return palette[index % palette.size]
+}
 
 @Composable
 fun ChannelWaveCanvas(
@@ -178,6 +192,7 @@ fun InlineChannelScopesGrid(
     val spc = channelWaveforms.samplesPerChannel.coerceAtLeast(1)
     val cols = if (visibleCount <= 2) 1 else 2
     val rows = (visibleCount + cols - 1) / cols
+    val darkTheme = LocalDarkTheme.current
 
     Column(
         modifier = modifier,
@@ -200,7 +215,7 @@ fun InlineChannelScopesGrid(
                             if (idx == 0) "Master L" else "Master R"
                         }
                         val muted = isPerChannel && (voice != null && !voice.active)
-                        val color = scopeColorForChannel(idx)
+                        val color = scopeColorForChannel(idx, darkTheme)
 
                         Surface(
                             color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -308,14 +323,17 @@ fun FullscreenChannelScopeOverlay(
     val anyFiltered = snapshot.voices.any { it.muted || it.solo }
     val activeVoices = snapshot.voices.count { it.active }
     val totalVoices = snapshot.voices.size
+    val darkTheme = LocalDarkTheme.current
 
     Surface(
         color = MaterialTheme.colorScheme.background,
-        modifier = Modifier
-            .fillMaxSize()
-            .systemBarsPadding(),
+        modifier = Modifier.fillMaxSize(),
     ) {
-        Column(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .systemBarsPadding(),
+        ) {
             // Top bar
             Row(
                 modifier = Modifier
@@ -417,7 +435,7 @@ fun FullscreenChannelScopeOverlay(
                     } else {
                         if (idx == 0) stringResource(R.string.scope_master_left) else stringResource(R.string.scope_master_right)
                     }
-                    val color = scopeColorForChannel(idx)
+                    val color = scopeColorForChannel(idx, darkTheme)
                     val isMuted = isPerChannel && voice != null && !voice.active
 
                     ElevatedCard(

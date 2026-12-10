@@ -15,6 +15,7 @@ import com.formatune.app.data.MusicLibrary
 import com.formatune.app.data.Playlist
 import com.formatune.app.data.PlaylistEntry
 import com.formatune.app.data.PlaylistRepository
+import com.formatune.app.ui.theme.AppThemeMode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -53,6 +54,7 @@ object AudioPlayerController {
         val showAllFiles: Boolean = false,
         val shuffleEnabled: Boolean = false,
         val selectedPlaylistId: String? = null,
+        val themeMode: String = AppThemeMode.SYSTEM.prefValue,
     )
 
     @Serializable
@@ -149,6 +151,9 @@ object AudioPlayerController {
 
     private val _selectedPlaylistId = MutableStateFlow<String?>(null)
     val selectedPlaylistId: StateFlow<String?> = _selectedPlaylistId.asStateFlow()
+
+    private val _themeMode = MutableStateFlow(AppThemeMode.SYSTEM)
+    val themeMode: StateFlow<AppThemeMode> = _themeMode.asStateFlow()
 
     @Volatile
     private var shuffledEntryIds: List<String> = emptyList()
@@ -482,6 +487,7 @@ object AudioPlayerController {
             showAllFiles = _showAllFiles.value,
             shuffleEnabled = _shuffleEnabled.value,
             selectedPlaylistId = _selectedPlaylistId.value,
+            themeMode = _themeMode.value.prefValue,
         )
         runCatching {
             val encoded = persistJson.encodeToString(settings)
@@ -502,6 +508,7 @@ object AudioPlayerController {
             _selectedPlaylistId.value = settings.selectedPlaylistId?.takeIf { id ->
                 _playlists.value.any { it.id == id }
             }
+            _themeMode.value = AppThemeMode.fromPref(settings.themeMode)
             engine.setLinkTempoPitch(settings.linkTempoPitch)
             if (settings.linkTempoPitch) {
                 engine.setTempo(settings.tempo)
@@ -1094,6 +1101,13 @@ object AudioPlayerController {
         engine.setStereoDepth(depth)
         _snapshot.value = engine.getSnapshot()
         persistPlaybackSettings()
+    }
+
+    fun setThemeMode(mode: AppThemeMode) {
+        if (_themeMode.value != mode) {
+            _themeMode.value = mode
+            persistPlaybackSettings(sync = true)
+        }
     }
 
     fun clearStatusMessage() {

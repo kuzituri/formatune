@@ -129,6 +129,11 @@
 
     <!-- デコーダー・エンジン設定シート -->
     <string name="settings_title">デコーダー・エンジン設定</string>
+    <string name="settings_appearance_header">外観・テーマ</string>
+    <string name="settings_theme_desc">既定では端末のダークテーマとシステムカラーに自動追従します</string>
+    <string name="settings_theme_system">システム設定</string>
+    <string name="settings_theme_light">ライト</string>
+    <string name="settings_theme_dark">ダーク</string>
     <string name="settings_gme_header">GME (SPC / NSF / GBS / VGM)</string>
     <string name="settings_gme_accuracy">高精度エミュレーション</string>
     <string name="settings_gme_accuracy_desc">SPC700 / NES 音源をより高精度に合成します</string>
