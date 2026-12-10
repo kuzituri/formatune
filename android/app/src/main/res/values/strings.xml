@@ -176,4 +176,12 @@
     <string name="settings_midi_sf2_empty">No SoundFont loaded. Select a .sf2 file to play General MIDI tracks.</string>
     <string name="settings_midi_sf2_change">Change SoundFont (.sf2)</string>
     <string name="settings_midi_sf2_select">Select SoundFont (.sf2)</string>
+
+    <!-- Media Notification -->
+    <string name="notification_channel_name">Music Playback</string>
+    <string name="notification_channel_desc">Media controls and playback status</string>
+    <string name="notification_action_prev">Previous</string>
+    <string name="notification_action_play">Play</string>
+    <string name="notification_action_pause">Pause</string>
+    <string name="notification_action_next">Next</string>
 </resources>

@@ -797,12 +797,36 @@ object AudioPlayerController {
             loadLibraryItem(MusicLibrary.BUILTIN_DEMO_ITEM, autoPlay = true)
             return
         }
-        val next = !current.isPlaying
-        engine.setPlaying(next)
+        setPlaying(!current.isPlaying)
+    }
+
+    fun setPlaying(playing: Boolean) {
+        val current = engine.getSnapshot()
+        if (!current.loaded) {
+            if (playing) {
+                loadLibraryItem(MusicLibrary.BUILTIN_DEMO_ITEM, autoPlay = true)
+            }
+            return
+        }
+        if (current.isPlaying == playing) {
+            if (playing) {
+                updateForegroundService(current)
+            }
+            return
+        }
+        engine.setPlaying(playing)
         val snap = engine.getSnapshot()
         _snapshot.value = snap
         updateForegroundService(snap)
         persistPlaybackState()
+    }
+
+    fun stopPlaybackFromNotification() {
+        if (!::engine.isInitialized) return
+        engine.setPlaying(false)
+        val snap = engine.getSnapshot()
+        _snapshot.value = snap
+        persistPlaybackState(sync = true)
     }
 
     fun selectSubtrack(index: Int) {
@@ -1030,7 +1054,9 @@ object AudioPlayerController {
 
     fun seekMs(ms: Long) {
         engine.seekMs(ms.coerceAtLeast(0L))
-        _snapshot.value = engine.getSnapshot()
+        val snap = engine.getSnapshot()
+        _snapshot.value = snap
+        updateForegroundService(snap)
         persistPlaybackState()
     }
 
@@ -1051,7 +1077,9 @@ object AudioPlayerController {
 
     fun setTempo(tempo: Double) {
         engine.setTempo(tempo)
-        _snapshot.value = engine.getSnapshot()
+        val snap = engine.getSnapshot()
+        _snapshot.value = snap
+        updateForegroundService(snap)
         persistPlaybackSettings()
     }
 
@@ -1075,19 +1103,25 @@ object AudioPlayerController {
 
     fun setLoopMode(infinite: Boolean) {
         engine.setLoopMode(infinite)
-        _snapshot.value = engine.getSnapshot()
+        val snap = engine.getSnapshot()
+        _snapshot.value = snap
+        updateForegroundService(snap)
         persistPlaybackSettings()
     }
 
     fun setLoopCount(count: Int) {
         engine.setLoopCount(count)
-        _snapshot.value = engine.getSnapshot()
+        val snap = engine.getSnapshot()
+        _snapshot.value = snap
+        updateForegroundService(snap)
         persistPlaybackSettings()
     }
 
     fun setDefaultLengthSecs(secs: Int) {
         engine.setDefaultLengthSecs(secs)
-        _snapshot.value = engine.getSnapshot()
+        val snap = engine.getSnapshot()
+        _snapshot.value = snap
+        updateForegroundService(snap)
         persistPlaybackSettings()
     }
 
@@ -1200,6 +1234,7 @@ object AudioPlayerController {
                 trackEndTransitioning.set(false)
                 val updated = engine.getSnapshot()
                 _snapshot.value = updated
+                updateForegroundService(updated)
                 persistPlaybackState()
             }
         }
@@ -1276,27 +1311,19 @@ object AudioPlayerController {
 
     private fun updateForegroundService(snap: EngineSnapshot) {
         if (!::appContext.isInitialized) return
-        val intent = Intent(appContext, FormatunePlaybackService::class.java).apply {
-            action = if (snap.isPlaying) {
-                FormatunePlaybackService.ACTION_START_OR_UPDATE
+        val svc = FormatunePlaybackService.activeInstance
+        if (snap.isPlaying) {
+            if (svc != null && FormatunePlaybackService.isInForeground) {
+                svc.syncWithSnapshot(snap)
             } else {
-                FormatunePlaybackService.ACTION_STOP
+                val intent = Intent(appContext, FormatunePlaybackService::class.java).apply {
+                    action = FormatunePlaybackService.ACTION_SYNC
+                    putExtra(FormatunePlaybackService.EXTRA_STARTED_FOREGROUND, true)
+                }
+                runCatching { ContextCompat.startForegroundService(appContext, intent) }
             }
-            putExtra(FormatunePlaybackService.EXTRA_TITLE, snap.metadata.song)
-            putExtra(
-                FormatunePlaybackService.EXTRA_SUBTITLE,
-                listOfNotNull(
-                    snap.metadata.format.takeIf { it.isNotBlank() },
-                    snap.metadata.game.takeIf { it.isNotBlank() },
-                ).joinToString(" • "),
-            )
-        }
-        runCatching {
-            if (snap.isPlaying) {
-                ContextCompat.startForegroundService(appContext, intent)
-            } else {
-                appContext.startService(intent)
-            }
+        } else if (svc != null) {
+            svc.syncWithSnapshot(snap)
         }
     }
 }

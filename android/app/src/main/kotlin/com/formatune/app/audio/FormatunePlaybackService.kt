@@ -1,48 +1,130 @@
 package com.formatune.app.audio
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.drawable.Icon
+import android.media.AudioManager
+import android.media.MediaMetadata
+import android.media.session.MediaSession
+import android.media.session.PlaybackState
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
-import androidx.core.app.NotificationCompat
+import android.os.Looper
+import android.os.Process
+import androidx.core.content.ContextCompat
 import com.formatune.app.MainActivity
+import com.formatune.app.R
+import com.formatune.app.ui.player.computeSeekTimeline
 
 class FormatunePlaybackService : Service() {
 
     private var stoppedByUserAction = false
     private var terminatedForTaskKill = false
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private lateinit var mediaSession: MediaSession
+    private var artworkBitmap: Bitmap? = null
+    private var noisyReceiverRegistered = false
+
+    private val noisyReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
+                AudioPlayerController.setPlaying(false)
+            }
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
+        activeInstance = this
         createNotificationChannel()
+        artworkBitmap = renderAppArtworkBitmap()
+
+        mediaSession = MediaSession(this, "FormatuneMediaSession").apply {
+            setSessionActivity(openActivityPendingIntent())
+            setCallback(
+                object : MediaSession.Callback() {
+                    override fun onPlay() {
+                        AudioPlayerController.setPlaying(true)
+                    }
+
+                    override fun onPause() {
+                        AudioPlayerController.setPlaying(false)
+                    }
+
+                    override fun onSkipToNext() {
+                        AudioPlayerController.nextTrack()
+                    }
+
+                    override fun onSkipToPrevious() {
+                        AudioPlayerController.previousTrack()
+                    }
+
+                    override fun onSeekTo(pos: Long) {
+                        AudioPlayerController.seekMs(pos)
+                    }
+
+                    override fun onStop() {
+                        dismissFromUserAction()
+                    }
+                },
+            )
+            isActive = true
+        }
+
+        runCatching {
+            ContextCompat.registerReceiver(
+                this,
+                noisyReceiver,
+                IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+            noisyReceiverRegistered = true
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val startedFg = intent?.getBooleanExtra(EXTRA_STARTED_FOREGROUND, false) == true
         when (intent?.action) {
-            ACTION_STOP -> {
-                stoppedByUserAction = true
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
-            }
-            ACTION_START_OR_UPDATE -> {
-                stoppedByUserAction = false
-                val title = intent.getStringExtra(EXTRA_TITLE).orEmpty().ifBlank { "Formatune" }
-                val subtitle = intent.getStringExtra(EXTRA_SUBTITLE).orEmpty().ifBlank { "Retro Game Music" }
-                val notification = buildNotification(title, subtitle)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    startForeground(
-                        NOTIFICATION_ID,
-                        notification,
-                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
-                    )
-                } else {
-                    startForeground(NOTIFICATION_ID, notification)
+            ACTION_PLAY_PAUSE -> {
+                if (startedFg) {
+                    syncWithSnapshot(AudioPlayerController.snapshot.value, forceForegroundFirst = true)
                 }
+                AudioPlayerController.togglePlayPause()
+            }
+            ACTION_PREV -> {
+                if (startedFg) {
+                    syncWithSnapshot(AudioPlayerController.snapshot.value, forceForegroundFirst = true)
+                }
+                AudioPlayerController.previousTrack()
+            }
+            ACTION_NEXT -> {
+                if (startedFg) {
+                    syncWithSnapshot(AudioPlayerController.snapshot.value, forceForegroundFirst = true)
+                }
+                AudioPlayerController.nextTrack()
+            }
+            ACTION_DISMISS, ACTION_STOP -> {
+                if (startedFg) {
+                    startForegroundWithNotification(buildNotification(AudioPlayerController.snapshot.value))
+                }
+                dismissFromUserAction()
+            }
+            ACTION_SYNC, null -> {
+                syncWithSnapshot(AudioPlayerController.snapshot.value, forceForegroundFirst = startedFg)
             }
         }
         return START_NOT_STICKY
@@ -56,15 +138,136 @@ class FormatunePlaybackService : Service() {
     }
 
     override fun onDestroy() {
+        if (activeInstance === this) {
+            activeInstance = null
+        }
+        isInForeground = false
+        if (noisyReceiverRegistered) {
+            runCatching { unregisterReceiver(noisyReceiver) }
+            noisyReceiverRegistered = false
+        }
+        if (::mediaSession.isInitialized) {
+            runCatching {
+                mediaSession.isActive = false
+                mediaSession.release()
+            }
+        }
+        runCatching { artworkBitmap?.recycle() }
+        artworkBitmap = null
+
         if (!stoppedByUserAction) {
             terminateAppForTaskKill()
         }
         super.onDestroy()
     }
 
+    fun syncWithSnapshot(snap: EngineSnapshot, forceForegroundFirst: Boolean = false) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { syncWithSnapshot(snap, forceForegroundFirst) }
+            return
+        }
+        if (!::mediaSession.isInitialized) return
+
+        if (!snap.loaded) {
+            if (forceForegroundFirst) {
+                startForegroundWithNotification(buildNotification(snap))
+            }
+            dismissFromUserAction()
+            return
+        }
+
+        val (posMs, durationMs) = computeSeekTimeline(snap)
+        val title = snap.metadata.song.ifBlank { snap.fileName.ifBlank { "Formatune" } }
+        val artistLine = buildArtistSubtitle(snap)
+        val album = snap.metadata.game.ifBlank { snap.metadata.system }
+
+        val metadata = MediaMetadata.Builder()
+            .putString(MediaMetadata.METADATA_KEY_TITLE, title)
+            .putString(MediaMetadata.METADATA_KEY_ARTIST, artistLine)
+            .putString(MediaMetadata.METADATA_KEY_ALBUM, album)
+            .putLong(MediaMetadata.METADATA_KEY_DURATION, durationMs)
+            .apply {
+                artworkBitmap?.let { putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, it) }
+            }
+            .build()
+        mediaSession.setMetadata(metadata)
+
+        val state = if (snap.isPlaying) {
+            PlaybackState.STATE_PLAYING
+        } else {
+            PlaybackState.STATE_PAUSED
+        }
+        val speed = if (snap.isPlaying) {
+            snap.config.tempo.toFloat().coerceIn(0.25f, 4.0f)
+        } else {
+            0f
+        }
+        val playbackState = PlaybackState.Builder()
+            .setActions(
+                PlaybackState.ACTION_PLAY or
+                    PlaybackState.ACTION_PAUSE or
+                    PlaybackState.ACTION_PLAY_PAUSE or
+                    PlaybackState.ACTION_SKIP_TO_PREVIOUS or
+                    PlaybackState.ACTION_SKIP_TO_NEXT or
+                    PlaybackState.ACTION_SEEK_TO or
+                    PlaybackState.ACTION_STOP,
+            )
+            .setState(state, posMs, speed)
+            .build()
+        mediaSession.setPlaybackState(playbackState)
+        mediaSession.isActive = true
+
+        val notification = buildNotification(snap)
+        if (snap.isPlaying) {
+            stoppedByUserAction = false
+            startForegroundWithNotification(notification)
+            isInForeground = true
+        } else {
+            if (forceForegroundFirst) {
+                startForegroundWithNotification(notification)
+            }
+            stopForeground(STOP_FOREGROUND_DETACH)
+            isInForeground = false
+            if (canPostNotifications()) {
+                runCatching {
+                    val manager = getSystemService(NotificationManager::class.java)
+                    manager?.notify(NOTIFICATION_ID, notification)
+                }
+            }
+        }
+    }
+
+    private fun dismissFromUserAction() {
+        stoppedByUserAction = true
+        isInForeground = false
+        runCatching { AudioPlayerController.stopPlaybackFromNotification() }
+        if (::mediaSession.isInitialized) {
+            runCatching {
+                val stoppedState = PlaybackState.Builder()
+                    .setState(PlaybackState.STATE_STOPPED, 0L, 0f)
+                    .build()
+                mediaSession.setPlaybackState(stoppedState)
+                mediaSession.isActive = false
+            }
+        }
+        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+        runCatching {
+            val manager = getSystemService(NotificationManager::class.java)
+            manager?.cancel(NOTIFICATION_ID)
+        }
+        stopSelf()
+    }
+
     private fun terminateAppForTaskKill() {
         if (terminatedForTaskKill) return
         terminatedForTaskKill = true
+        isInForeground = false
+        if (::mediaSession.isInitialized) {
+            runCatching {
+                mediaSession.isActive = false
+                mediaSession.release()
+            }
+        }
         runCatching { AudioPlayerController.shutdownForTaskKill(applicationContext) }
         runCatching {
             val manager = getSystemService(NotificationManager::class.java)
@@ -72,48 +275,147 @@ class FormatunePlaybackService : Service() {
         }
         runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
         runCatching { stopSelf() }
-        android.os.Process.killProcess(android.os.Process.myPid())
+        Process.killProcess(Process.myPid())
     }
 
-    private fun buildNotification(title: String, subtitle: String): Notification {
-        val openIntent = PendingIntent.getActivity(
-            this,
-            0,
-            Intent(this, MainActivity::class.java),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
+    private fun startForegroundWithNotification(notification: Notification) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
+            )
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+    }
 
-        return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_media_play)
+    private fun buildNotification(snap: EngineSnapshot): Notification {
+        val title = snap.metadata.song.ifBlank { snap.fileName.ifBlank { "Formatune" } }
+        val artistLine = buildArtistSubtitle(snap)
+
+        val prevAction = Notification.Action.Builder(
+            Icon.createWithResource(this, android.R.drawable.ic_media_previous),
+            getString(R.string.notification_action_prev),
+            servicePendingIntent(ACTION_PREV, 101),
+        ).build()
+
+        val playPauseAction = Notification.Action.Builder(
+            Icon.createWithResource(
+                this,
+                if (snap.isPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
+            ),
+            getString(
+                if (snap.isPlaying) R.string.notification_action_pause else R.string.notification_action_play,
+            ),
+            servicePendingIntent(ACTION_PLAY_PAUSE, 102),
+        ).build()
+
+        val nextAction = Notification.Action.Builder(
+            Icon.createWithResource(this, android.R.drawable.ic_media_next),
+            getString(R.string.notification_action_next),
+            servicePendingIntent(ACTION_NEXT, 103),
+        ).build()
+
+        val mediaStyle = Notification.MediaStyle()
+            .setMediaSession(mediaSession.sessionToken)
+            .setShowActionsInCompactView(0, 1, 2)
+
+        return Notification.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_notification_music)
+            .apply {
+                artworkBitmap?.let { setLargeIcon(it) }
+                snap.metadata.format.takeIf { it.isNotBlank() }?.let { setSubText(it) }
+            }
             .setContentTitle(title)
-            .setContentText(subtitle)
-            .setOngoing(true)
+            .setContentText(artistLine)
+            .setOngoing(snap.isPlaying)
             .setOnlyAlertOnce(true)
-            .setContentIntent(openIntent)
-            .setCategory(NotificationCompat.CATEGORY_TRANSPORT)
+            .setShowWhen(false)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setCategory(Notification.CATEGORY_TRANSPORT)
+            .setContentIntent(openActivityPendingIntent())
+            .setDeleteIntent(servicePendingIntent(ACTION_DISMISS, 104))
+            .addAction(prevAction)
+            .addAction(playPauseAction)
+            .addAction(nextAction)
+            .setStyle(mediaStyle)
             .build()
     }
 
-    private fun createNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                "Formatune Playback",
-                NotificationManager.IMPORTANCE_LOW,
-            ).apply {
-                description = "Background playback for retro game music"
-            }
-            val manager = getSystemService(NotificationManager::class.java)
-            manager?.createNotificationChannel(channel)
+    private fun buildArtistSubtitle(snap: EngineSnapshot): String =
+        listOfNotNull(
+            snap.metadata.author.takeIf { it.isNotBlank() },
+            snap.metadata.game.takeIf { it.isNotBlank() && it != snap.metadata.song },
+            snap.metadata.format.takeIf { it.isNotBlank() },
+        ).joinToString(" • ").ifBlank {
+            snap.metadata.system.ifBlank { "Retro Game Music" }
         }
+
+    private fun openActivityPendingIntent(): PendingIntent =
+        PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+    private fun servicePendingIntent(action: String, requestCode: Int): PendingIntent =
+        PendingIntent.getService(
+            this,
+            requestCode,
+            Intent(this, FormatunePlaybackService::class.java).setAction(action),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+    private fun renderAppArtworkBitmap(): Bitmap? = runCatching {
+        val drawable = ContextCompat.getDrawable(this, R.mipmap.ic_launcher) ?: return@runCatching null
+        val sizePx = 256
+        val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        drawable.setBounds(0, 0, sizePx, sizePx)
+        drawable.draw(canvas)
+        bmp
+    }.getOrNull()
+
+    private fun canPostNotifications(): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
+
+    private fun createNotificationChannel() {
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            getString(R.string.notification_channel_name),
+            NotificationManager.IMPORTANCE_LOW,
+        ).apply {
+            description = getString(R.string.notification_channel_desc)
+            setShowBadge(false)
+            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+        }
+        val manager = getSystemService(NotificationManager::class.java)
+        manager?.createNotificationChannel(channel)
     }
 
     companion object {
         const val CHANNEL_ID = "formatune_playback"
         const val NOTIFICATION_ID = 1001
-        const val ACTION_START_OR_UPDATE = "com.formatune.app.action.START_OR_UPDATE"
+        const val ACTION_SYNC = "com.formatune.app.action.SYNC"
+        const val ACTION_PLAY_PAUSE = "com.formatune.app.action.PLAY_PAUSE"
+        const val ACTION_PREV = "com.formatune.app.action.PREV"
+        const val ACTION_NEXT = "com.formatune.app.action.NEXT"
+        const val ACTION_DISMISS = "com.formatune.app.action.DISMISS"
         const val ACTION_STOP = "com.formatune.app.action.STOP"
-        const val EXTRA_TITLE = "extra_title"
-        const val EXTRA_SUBTITLE = "extra_subtitle"
+        const val EXTRA_STARTED_FOREGROUND = "extra_started_foreground"
+
+        @Volatile
+        var activeInstance: FormatunePlaybackService? = null
+            private set
+
+        @Volatile
+        var isInForeground: Boolean = false
+            private set
     }
 }

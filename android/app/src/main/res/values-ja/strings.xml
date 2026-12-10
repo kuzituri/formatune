@@ -176,4 +176,12 @@
     <string name="settings_midi_sf2_empty">SoundFont が未設定です。MIDI 再生には .sf2 ファイルを選択してください。</string>
     <string name="settings_midi_sf2_change">SoundFont (.sf2) を変更</string>
     <string name="settings_midi_sf2_select">SoundFont (.sf2) を選択</string>
+
+    <!-- メディア通知 -->
+    <string name="notification_channel_name">音楽再生</string>
+    <string name="notification_channel_desc">再生中の音楽コントロールとステータスを表示します</string>
+    <string name="notification_action_prev">前の曲</string>
+    <string name="notification_action_play">再生</string>
+    <string name="notification_action_pause">一時停止</string>
+    <string name="notification_action_next">次の曲</string>
 </resources>
