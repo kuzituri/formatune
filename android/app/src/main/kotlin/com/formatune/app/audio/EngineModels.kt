@@ -53,6 +53,17 @@ data class DecoderSettings(
     val gsfFiltering: Float = 0.5f,
     val twosfInterp: Int = 2,
     val usfHleAudio: Boolean = true,
+    val gmeVolume: Float = 1.0f,
+    val vgmstreamVolume: Float = 1.0f,
+    val xmpVolume: Float = 1.0f,
+    val openmptVolume: Float = 1.0f,
+    val ftmVolume: Float = 1.0f,
+    val gsfVolume: Float = 1.0f,
+    val twosfVolume: Float = 1.0f,
+    val usfVolume: Float = 1.0f,
+    val psfVolume: Float = 1.0f,
+    val midiVolume: Float = 1.0f,
+    val mp3Volume: Float = 1.0f,
 )
 
 @Serializable

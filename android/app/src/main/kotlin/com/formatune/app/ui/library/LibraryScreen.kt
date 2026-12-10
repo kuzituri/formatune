@@ -499,9 +499,14 @@ private fun TrackRowCard(
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.elevatedCardColors(
             containerColor = if (isActive) {
-                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                MaterialTheme.colorScheme.primaryContainer
             } else {
                 MaterialTheme.colorScheme.surfaceContainerLow
+            },
+            contentColor = if (isActive) {
+                MaterialTheme.colorScheme.onPrimaryContainer
+            } else {
+                MaterialTheme.colorScheme.onSurface
             },
         ),
         modifier = Modifier.fillMaxWidth(),
@@ -554,7 +559,11 @@ private fun TrackRowCard(
                 Text(
                     text = item.subtitle,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (isActive) {
+                        MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f)
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -567,10 +576,10 @@ private fun TrackRowCard(
                 Icon(
                     imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                     contentDescription = "Favorite",
-                    tint = if (isFavorite) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
+                    tint = when {
+                        isFavorite -> MaterialTheme.colorScheme.primary
+                        isActive -> MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f)
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
                     },
                     modifier = Modifier.size(18.dp),
                 )
@@ -583,7 +592,11 @@ private fun TrackRowCard(
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.PlaylistAdd,
                     contentDescription = stringResource(R.string.cd_add_to_playlist),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    tint = if (isActive) {
+                        MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f)
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
                     modifier = Modifier.size(18.dp),
                 )
             }
@@ -598,7 +611,7 @@ private fun TrackRowCard(
                 },
                 contentDescription = null,
                 tint = if (isActive) {
-                    MaterialTheme.colorScheme.primary
+                    MaterialTheme.colorScheme.onPrimaryContainer
                 } else {
                     MaterialTheme.colorScheme.onSurfaceVariant
                 },

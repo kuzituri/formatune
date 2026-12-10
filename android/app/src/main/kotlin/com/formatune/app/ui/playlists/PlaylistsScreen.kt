@@ -240,9 +240,14 @@ private fun PlaylistListView(
                     shape = RoundedCornerShape(16.dp),
                     colors = CardDefaults.elevatedCardColors(
                         containerColor = if (isActive) {
-                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
+                            MaterialTheme.colorScheme.primaryContainer
                         } else {
                             MaterialTheme.colorScheme.surfaceContainerLow
+                        },
+                        contentColor = if (isActive) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
                         },
                     ),
                     modifier = Modifier
@@ -296,8 +301,9 @@ private fun PlaylistListView(
                                     countText
                                 },
                                 style = MaterialTheme.typography.bodySmall,
+                                fontWeight = if (isActive) FontWeight.Medium else FontWeight.Normal,
                                 color = if (isActive) {
-                                    MaterialTheme.colorScheme.primary
+                                    MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
                                 } else {
                                     MaterialTheme.colorScheme.onSurfaceVariant
                                 },
@@ -367,7 +373,11 @@ private fun PlaylistListView(
                         Icon(
                             imageVector = Icons.Rounded.ChevronRight,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            tint = if (isActive) {
+                                MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
                             modifier = Modifier.size(20.dp),
                         )
                     }
@@ -538,9 +548,14 @@ private fun PlaylistEntryRowCard(
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.elevatedCardColors(
             containerColor = if (isActive) {
-                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                MaterialTheme.colorScheme.primaryContainer
             } else {
                 MaterialTheme.colorScheme.surfaceContainerLow
+            },
+            contentColor = if (isActive) {
+                MaterialTheme.colorScheme.onPrimaryContainer
+            } else {
+                MaterialTheme.colorScheme.onSurface
             },
         ),
         modifier = Modifier.fillMaxWidth(),
@@ -593,7 +608,11 @@ private fun PlaylistEntryRowCard(
                 Text(
                     text = entry.subtitle,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (isActive) {
+                        MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f)
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -603,7 +622,11 @@ private fun PlaylistEntryRowCard(
                 Icon(
                     imageVector = Icons.Rounded.GraphicEq,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
+                    tint = if (isActive) {
+                        MaterialTheme.colorScheme.onPrimaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.primary
+                    },
                     modifier = Modifier.size(18.dp),
                 )
             }
@@ -638,7 +661,11 @@ private fun PlaylistEntryRowCard(
                     Icon(
                         imageVector = Icons.Rounded.DeleteOutline,
                         contentDescription = stringResource(R.string.cd_remove_from_playlist),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        tint = if (isActive) {
+                            MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f)
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
                         modifier = Modifier.size(18.dp),
                     )
                 }

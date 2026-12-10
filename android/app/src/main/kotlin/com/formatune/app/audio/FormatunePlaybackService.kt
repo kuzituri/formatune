@@ -12,8 +12,8 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.content.res.Configuration
 import android.graphics.Bitmap
-import android.graphics.Canvas
 import android.graphics.drawable.Icon
 import android.media.AudioManager
 import android.media.MediaMetadata
@@ -36,7 +36,8 @@ class FormatunePlaybackService : Service() {
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private lateinit var mediaSession: MediaSession
-    private var artworkBitmap: Bitmap? = null
+    private var cachedThemeColorArgb: Int = 0
+    private var solidThemeBitmap: Bitmap? = null
     private var noisyReceiverRegistered = false
 
     private val noisyReceiver = object : BroadcastReceiver() {
@@ -51,7 +52,7 @@ class FormatunePlaybackService : Service() {
         super.onCreate()
         activeInstance = this
         createNotificationChannel()
-        artworkBitmap = renderAppArtworkBitmap()
+        resolveSolidThemeColorAndBitmap()
 
         mediaSession = MediaSession(this, "FormatuneMediaSession").apply {
             setSessionActivity(openActivityPendingIntent())
@@ -152,8 +153,9 @@ class FormatunePlaybackService : Service() {
                 mediaSession.release()
             }
         }
-        runCatching { artworkBitmap?.recycle() }
-        artworkBitmap = null
+        runCatching { solidThemeBitmap?.recycle() }
+        solidThemeBitmap = null
+        cachedThemeColorArgb = 0
 
         if (!stoppedByUserAction) {
             terminateAppForTaskKill()
@@ -180,15 +182,14 @@ class FormatunePlaybackService : Service() {
         val title = snap.metadata.song.ifBlank { snap.fileName.ifBlank { "Formatune" } }
         val artistLine = buildArtistSubtitle(snap)
         val album = snap.metadata.game.ifBlank { snap.metadata.system }
+        val (themeColorArgb, solidBmp) = resolveSolidThemeColorAndBitmap()
 
         val metadata = MediaMetadata.Builder()
             .putString(MediaMetadata.METADATA_KEY_TITLE, title)
             .putString(MediaMetadata.METADATA_KEY_ARTIST, artistLine)
             .putString(MediaMetadata.METADATA_KEY_ALBUM, album)
             .putLong(MediaMetadata.METADATA_KEY_DURATION, durationMs)
-            .apply {
-                artworkBitmap?.let { putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, it) }
-            }
+            .putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, solidBmp)
             .build()
         mediaSession.setMetadata(metadata)
 
@@ -320,11 +321,14 @@ class FormatunePlaybackService : Service() {
         val mediaStyle = Notification.MediaStyle()
             .setMediaSession(mediaSession.sessionToken)
             .setShowActionsInCompactView(0, 1, 2)
+        val (themeColorArgb, solidBmp) = resolveSolidThemeColorAndBitmap()
 
         return Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification_music)
+            .setLargeIcon(solidBmp)
+            .setColor(themeColorArgb)
+            .setColorized(true)
             .apply {
-                artworkBitmap?.let { setLargeIcon(it) }
                 snap.metadata.format.takeIf { it.isNotBlank() }?.let { setSubText(it) }
             }
             .setContentTitle(title)
@@ -370,15 +374,38 @@ class FormatunePlaybackService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-    private fun renderAppArtworkBitmap(): Bitmap? = runCatching {
-        val drawable = ContextCompat.getDrawable(this, R.mipmap.ic_launcher) ?: return@runCatching null
-        val sizePx = 256
-        val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bmp)
-        drawable.setBounds(0, 0, sizePx, sizePx)
-        drawable.draw(canvas)
-        bmp
-    }.getOrNull()
+    private fun resolveSolidThemeColorAndBitmap(): Pair<Int, Bitmap> {
+        val explicit = AudioPlayerController.getNotificationThemeColor()
+        val colorArgb = if (explicit != 0) {
+            explicit
+        } else {
+            val isNight = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+                Configuration.UI_MODE_NIGHT_YES
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val resId = if (isNight) {
+                    android.R.color.system_accent1_700
+                } else {
+                    android.R.color.system_accent1_100
+                }
+                ContextCompat.getColor(this, resId)
+            } else {
+                if (isNight) 0xFF2E3F9F.toInt() else 0xFFDEE1FF.toInt()
+            }
+        }
+        val existing = solidThemeBitmap
+        if (existing != null && !existing.isRecycled && cachedThemeColorArgb == colorArgb) {
+            return colorArgb to existing
+        }
+        val bmp = Bitmap.createBitmap(128, 128, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(colorArgb)
+        }
+        if (existing != null && !existing.isRecycled) {
+            runCatching { existing.recycle() }
+        }
+        cachedThemeColorArgb = colorArgb
+        solidThemeBitmap = bmp
+        return colorArgb to bmp
+    }
 
     private fun canPostNotifications(): Boolean =
         Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||

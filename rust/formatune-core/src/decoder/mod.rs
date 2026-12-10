@@ -19,8 +19,8 @@ pub const CHANNEL_WAVE_SAMPLES: usize = 64;
 pub const MAX_SCOPE_CHANNELS: usize = 48;
 
 /// Extracts `dst.len()` points from `src` (mono float samples in -1..=1),
-/// aligning the start to the first rising zero-crossing in the search window
-/// when possible for a rock-steady oscilloscope trace.
+/// aligning the start to the first rising zero-crossing with sub-sample fractional
+/// interpolation for a rock-steady oscilloscope trace.
 pub fn capture_triggered_wave(src: &[f32], dst: &mut [f32]) {
     let out_len = dst.len();
     if out_len == 0 {
@@ -34,7 +34,7 @@ pub fn capture_triggered_wave(src: &[f32], dst: &mut [f32]) {
     let stride = (src.len() / (out_len * 2)).clamp(1, 4);
     let window = out_len * stride;
     let search_end = src.len().saturating_sub(window);
-    let mut trigger = 0usize;
+    let mut trigger_pos = 0.0f32;
     if search_end > 1 {
         let mut mean = 0.0f32;
         for &v in &src[..search_end] {
@@ -42,15 +42,29 @@ pub fn capture_triggered_wave(src: &[f32], dst: &mut [f32]) {
         }
         mean /= search_end as f32;
         for i in 1..search_end {
-            if src[i - 1] <= mean && src[i] > mean {
-                trigger = i;
+            let prev = src[i - 1];
+            let curr = src[i];
+            if prev <= mean && curr > mean {
+                let denom = curr - prev;
+                let frac = if denom > 1e-6 {
+                    ((mean - prev) / denom).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                trigger_pos = (i - 1) as f32 + frac;
                 break;
             }
         }
     }
+    let last_idx = src.len() - 1;
+    let stride_f = stride as f32;
     for (i, slot) in dst.iter_mut().enumerate() {
-        let idx = (trigger + i * stride).min(src.len() - 1);
-        *slot = src[idx].clamp(-1.0, 1.0);
+        let pos = trigger_pos + i as f32 * stride_f;
+        let idx = (pos.floor() as usize).min(last_idx);
+        let next = (idx + 1).min(last_idx);
+        let t = (pos - idx as f32).clamp(0.0, 1.0);
+        let sample = src[idx] + (src[next] - src[idx]) * t;
+        *slot = sample.clamp(-1.0, 1.0);
     }
 }
 

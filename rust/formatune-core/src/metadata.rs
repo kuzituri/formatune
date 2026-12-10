@@ -101,6 +101,29 @@ pub struct DecoderSettings {
     /// lazyusf2 (N64): enable fast HLE RSP audio (true = fast HLE, false = accurate LLE).
     #[serde(default = "default_true")]
     pub usf_hle_audio: bool,
+    /// Per-decoder output gain multipliers (0.0..=2.0, default 1.0).
+    #[serde(default = "default_volume")]
+    pub gme_volume: f32,
+    #[serde(default = "default_volume")]
+    pub vgmstream_volume: f32,
+    #[serde(default = "default_volume")]
+    pub xmp_volume: f32,
+    #[serde(default = "default_volume")]
+    pub openmpt_volume: f32,
+    #[serde(default = "default_volume")]
+    pub ftm_volume: f32,
+    #[serde(default = "default_volume")]
+    pub gsf_volume: f32,
+    #[serde(default = "default_volume")]
+    pub twosf_volume: f32,
+    #[serde(default = "default_volume")]
+    pub usf_volume: f32,
+    #[serde(default = "default_volume")]
+    pub psf_volume: f32,
+    #[serde(default = "default_volume")]
+    pub midi_volume: f32,
+    #[serde(default = "default_volume")]
+    pub mp3_volume: f32,
 }
 
 fn default_true() -> bool {
@@ -118,6 +141,9 @@ fn default_gsf_filtering() -> f32 {
 fn default_twosf_interp() -> u32 {
     2
 }
+fn default_volume() -> f32 {
+    1.0
+}
 
 impl Default for DecoderSettings {
     fn default() -> Self {
@@ -134,6 +160,17 @@ impl Default for DecoderSettings {
             gsf_filtering: 0.5,
             twosf_interp: 2,
             usf_hle_audio: true,
+            gme_volume: 1.0,
+            vgmstream_volume: 1.0,
+            xmp_volume: 1.0,
+            openmpt_volume: 1.0,
+            ftm_volume: 1.0,
+            gsf_volume: 1.0,
+            twosf_volume: 1.0,
+            usf_volume: 1.0,
+            psf_volume: 1.0,
+            midi_volume: 1.0,
+            mp3_volume: 1.0,
         }
     }
 }

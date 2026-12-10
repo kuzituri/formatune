@@ -151,7 +151,11 @@ fun ChannelWaveCanvas(
         val stepX = size.width / (avail - 1).toFloat()
         val amp = if (isPlaying && !isMuted) size.height * 0.44f else 0f
 
-        for (i in 0 until avail) {
+        var prevX = 0f
+        var prevY = midY - (if (isPlaying && !isMuted) samples[offset].coerceIn(-1f, 1f) else 0f) * amp
+        path.moveTo(prevX, prevY)
+
+        for (i in 1 until avail) {
             val x = i * stepX
             val sample = if (isPlaying && !isMuted) {
                 samples[offset + i].coerceIn(-1f, 1f)
@@ -159,8 +163,13 @@ fun ChannelWaveCanvas(
                 0f
             }
             val y = midY - sample * amp
-            if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+            val midX = (prevX + x) * 0.5f
+            val ctrlMidY = (prevY + y) * 0.5f
+            path.quadraticTo(prevX, prevY, midX, ctrlMidY)
+            prevX = x
+            prevY = y
         }
+        path.lineTo(prevX, prevY)
 
         drawPath(
             path = path,

@@ -16,8 +16,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toArgb
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.formatune.app.audio.AudioPlayerController
 import com.formatune.app.ui.FormatuneApp
@@ -58,6 +60,10 @@ class MainActivity : ComponentActivity() {
             }
 
             FormatuneTheme(darkTheme = darkTheme) {
+                val notifThemeColor = MaterialTheme.colorScheme.primaryContainer.toArgb()
+                LaunchedEffect(notifThemeColor) {
+                    AudioPlayerController.setNotificationThemeColor(notifThemeColor)
+                }
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background,
@@ -68,7 +74,13 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        AudioPlayerController.setUiVisible(true)
+    }
+
     override fun onStop() {
+        AudioPlayerController.setUiVisible(false)
         super.onStop()
         AudioPlayerController.persistPlaybackState(sync = true)
     }

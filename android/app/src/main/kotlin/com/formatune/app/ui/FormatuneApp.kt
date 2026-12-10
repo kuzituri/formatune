@@ -47,6 +47,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -76,6 +77,7 @@ import com.formatune.app.ui.player.computeSeekTimeline
 import com.formatune.app.ui.playlists.AddToPlaylistSheet
 import com.formatune.app.ui.playlists.PlaylistsScreen
 import com.formatune.app.ui.theme.AppThemeMode
+import kotlin.math.roundToInt
 
 enum class FormatuneTab(val labelRes: Int) {
     PLAYER(R.string.tab_player),
@@ -505,6 +507,10 @@ fun FormatuneApp() {
                         checked = snapshot.config.echoEnabled,
                         onCheckedChange = { AudioPlayerController.setEchoEnabled(it) },
                     )
+                    DecoderVolumeSlider(
+                        volume = ds.gmeVolume,
+                        onVolumeChange = { AudioPlayerController.updateDecoderSettings(ds.copy(gmeVolume = it)) },
+                    )
                 }
 
                 HorizontalDivider()
@@ -541,6 +547,10 @@ fun FormatuneApp() {
                                 )
                             )
                         },
+                    )
+                    DecoderVolumeSlider(
+                        volume = ds.vgmstreamVolume,
+                        onVolumeChange = { AudioPlayerController.updateDecoderSettings(ds.copy(vgmstreamVolume = it)) },
                     )
                 }
 
@@ -606,6 +616,40 @@ fun FormatuneApp() {
                             valueRange = 0f..100f,
                         )
                     }
+                    DecoderVolumeSlider(
+                        volume = ds.xmpVolume,
+                        onVolumeChange = { AudioPlayerController.updateDecoderSettings(ds.copy(xmpVolume = it)) },
+                    )
+                }
+
+                HorizontalDivider()
+
+                // 3a. OpenMPT (MPTM & Fallback Modules)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = stringResource(R.string.settings_openmpt_header),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    DecoderVolumeSlider(
+                        volume = ds.openmptVolume,
+                        onVolumeChange = { AudioPlayerController.updateDecoderSettings(ds.copy(openmptVolume = it)) },
+                    )
+                }
+
+                HorizontalDivider()
+
+                // 3a2. FamiTracker (FTM / 0CC)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = stringResource(R.string.settings_ftm_header),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    DecoderVolumeSlider(
+                        volume = ds.ftmVolume,
+                        onVolumeChange = { AudioPlayerController.updateDecoderSettings(ds.copy(ftmVolume = it)) },
+                    )
                 }
 
                 HorizontalDivider()
@@ -658,6 +702,10 @@ fun FormatuneApp() {
                             valueRange = 0f..1f,
                         )
                     }
+                    DecoderVolumeSlider(
+                        volume = ds.gsfVolume,
+                        onVolumeChange = { AudioPlayerController.updateDecoderSettings(ds.copy(gsfVolume = it)) },
+                    )
                 }
 
                 HorizontalDivider()
@@ -689,6 +737,10 @@ fun FormatuneApp() {
                             )
                         }
                     }
+                    DecoderVolumeSlider(
+                        volume = ds.twosfVolume,
+                        onVolumeChange = { AudioPlayerController.updateDecoderSettings(ds.copy(twosfVolume = it)) },
+                    )
                 }
 
                 HorizontalDivider()
@@ -707,6 +759,10 @@ fun FormatuneApp() {
                         onCheckedChange = {
                             AudioPlayerController.updateDecoderSettings(ds.copy(usfHleAudio = it))
                         },
+                    )
+                    DecoderVolumeSlider(
+                        volume = ds.usfVolume,
+                        onVolumeChange = { AudioPlayerController.updateDecoderSettings(ds.copy(usfVolume = it)) },
                     )
                 }
 
@@ -757,6 +813,10 @@ fun FormatuneApp() {
                             )
                         )
                     }
+                    DecoderVolumeSlider(
+                        volume = ds.psfVolume,
+                        onVolumeChange = { AudioPlayerController.updateDecoderSettings(ds.copy(psfVolume = it)) },
+                    )
                 }
 
                 HorizontalDivider()
@@ -799,6 +859,25 @@ fun FormatuneApp() {
                             )
                         )
                     }
+                    DecoderVolumeSlider(
+                        volume = ds.midiVolume,
+                        onVolumeChange = { AudioPlayerController.updateDecoderSettings(ds.copy(midiVolume = it)) },
+                    )
+                }
+
+                HorizontalDivider()
+
+                // 6. MP3 Audio
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = stringResource(R.string.settings_mp3_header),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    DecoderVolumeSlider(
+                        volume = ds.mp3Volume,
+                        onVolumeChange = { AudioPlayerController.updateDecoderSettings(ds.copy(mp3Volume = it)) },
+                    )
                 }
             }
         }
@@ -899,5 +978,54 @@ private fun SettingsSwitchRow(
             )
         }
         Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+@Composable
+private fun DecoderVolumeSlider(
+    volume: Float,
+    onVolumeChange: (Float) -> Unit,
+) {
+    val clamped = volume.coerceIn(0f, 2f)
+    val percent = (clamped * 100f).roundToInt()
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = stringResource(R.string.settings_decoder_volume),
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                if (percent != 100) {
+                    TextButton(
+                        onClick = { onVolumeChange(1.0f) },
+                        modifier = Modifier.padding(0.dp),
+                    ) {
+                        Text("100%", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+                Text(
+                    text = "$percent%",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+        Slider(
+            value = clamped,
+            onValueChange = { raw ->
+                val snapped = ((raw * 20f).roundToInt() / 20f).coerceIn(0f, 2f)
+                onVolumeChange(snapped)
+            },
+            valueRange = 0f..2f,
+            steps = 39,
+        )
     }
 }

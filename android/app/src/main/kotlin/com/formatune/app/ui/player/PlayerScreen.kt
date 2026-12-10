@@ -53,6 +53,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
@@ -72,6 +73,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -663,12 +665,20 @@ fun PlayerScreen(
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             ListItem(
+                                modifier = Modifier.clip(RoundedCornerShape(12.dp)),
+                                colors = ListItemDefaults.colors(
+                                    containerColor = if (isCurrent) {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    } else {
+                                        Color.Transparent
+                                    },
+                                ),
                                 headlineContent = {
                                     Text(
                                         text = "${sub.index + 1}. ${sub.title}",
                                         fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
                                         color = if (isCurrent) {
-                                            MaterialTheme.colorScheme.primary
+                                            MaterialTheme.colorScheme.onPrimaryContainer
                                         } else {
                                             MaterialTheme.colorScheme.onSurface
                                         },
@@ -678,7 +688,11 @@ fun PlayerScreen(
                                     Text(
                                         text = formatTimeMs(sub.durationMs),
                                         style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        color = if (isCurrent) {
+                                            MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f)
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
                                     )
                                 },
                             )
@@ -768,12 +782,21 @@ private fun OscilloscopeCanvas(
         val stepX = size.width / (samples.size - 1).toFloat()
         val amp = if (isPlaying) size.height * 0.44f else size.height * 0.08f
 
-        for (i in samples.indices) {
+        var prevX = 0f
+        var prevY = midY - (if (isPlaying) samples[0].coerceIn(-1f, 1f) else 0f) * amp
+        path.moveTo(prevX, prevY)
+
+        for (i in 1 until samples.size) {
             val x = i * stepX
             val sample = if (isPlaying) samples[i].coerceIn(-1f, 1f) else 0f
             val y = midY - sample * amp
-            if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+            val midX = (prevX + x) * 0.5f
+            val ctrlMidY = (prevY + y) * 0.5f
+            path.quadraticTo(prevX, prevY, midX, ctrlMidY)
+            prevX = x
+            prevY = y
         }
+        path.lineTo(prevX, prevY)
 
         drawPath(
             path = path,

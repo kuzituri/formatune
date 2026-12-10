@@ -22,6 +22,25 @@ use crate::metadata::{
     DecoderSettings, EngineSnapshot, LoopMode, PlaybackConfig, SubtrackSummary, TrackMetadata,
 };
 
+const WAVEFORM_PREVIEW_LEN: usize = 128;
+const MASTER_RING_LEN: usize = 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DecoderKind {
+    Demo,
+    Gme,
+    Vgmstream,
+    Xmp,
+    OpenMpt,
+    Ftm,
+    Gsf,
+    TwoSf,
+    Usf,
+    Psf,
+    Midi,
+    Mp3,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RenderStatus {
     Playing,
@@ -34,6 +53,7 @@ pub enum RenderStatus {
 pub struct FormatuneEngine {
     sample_rate: u32,
     decoder: Option<Box<dyn AudioDecoder>>,
+    decoder_kind: DecoderKind,
     file_name: String,
     is_playing: bool,
     config: PlaybackConfig,
@@ -50,8 +70,9 @@ pub struct FormatuneEngine {
     channel_waveforms: Vec<f32>,
     channel_wave_count: usize,
     has_per_channel_waveforms: bool,
-    master_lr_scratch_l: Vec<f32>,
-    master_lr_scratch_r: Vec<f32>,
+    master_mono_ring: Vec<f32>,
+    master_l_ring: Vec<f32>,
+    master_r_ring: Vec<f32>,
 }
 
 impl FormatuneEngine {
@@ -59,6 +80,7 @@ impl FormatuneEngine {
         Self {
             sample_rate,
             decoder: None,
+            decoder_kind: DecoderKind::Demo,
             file_name: String::new(),
             is_playing: false,
             config: PlaybackConfig::default(),
@@ -67,19 +89,24 @@ impl FormatuneEngine {
             loop_fade: LoopFadeController::new(sample_rate),
             current_metadata: TrackMetadata::default(),
             subtracks: Vec::new(),
-            waveform_preview: vec![0.0; 64],
+            waveform_preview: vec![0.0; WAVEFORM_PREVIEW_LEN],
             spectrum_preview: vec![0.0; 24],
             channel_waveforms: Vec::new(),
             channel_wave_count: 0,
             has_per_channel_waveforms: false,
-            master_lr_scratch_l: Vec::new(),
-            master_lr_scratch_r: Vec::new(),
+            master_mono_ring: vec![0.0; MASTER_RING_LEN],
+            master_l_ring: vec![0.0; MASTER_RING_LEN],
+            master_r_ring: vec![0.0; MASTER_RING_LEN],
         }
     }
 
     pub fn load_demo(&mut self) -> Result<EngineSnapshot, String> {
         let dec = DemoChiptuneDecoder::new(self.sample_rate);
-        self.install_decoder(Box::new(dec), "Formatune Demo.chip".to_string())?;
+        self.install_decoder(
+            Box::new(dec),
+            DecoderKind::Demo,
+            "Formatune Demo.chip".to_string(),
+        )?;
         Ok(self.snapshot())
     }
 
@@ -114,36 +141,36 @@ impl FormatuneEngine {
                 0x01 => {
                     if has_psf_bios() && !self.config.decoder_settings.psf_prefer_hle {
                         let dec = PsfDecoder::open_bytes(data, self.sample_rate, file_name, lookup_lib)?;
-                        self.install_decoder(Box::new(dec), file_name.to_string())?;
+                        self.install_decoder(Box::new(dec), DecoderKind::Psf, file_name.to_string())?;
                     } else {
                         let dec = SexyPsfDecoder::open_bytes(data, self.sample_rate, file_name, lookup_lib)?;
-                        self.install_decoder(Box::new(dec), file_name.to_string())?;
+                        self.install_decoder(Box::new(dec), DecoderKind::Psf, file_name.to_string())?;
                     }
                     return Ok(self.snapshot());
                 }
                 0x02 => {
                     if has_psf_bios() && !self.config.decoder_settings.psf_prefer_hle {
                         let dec = PsfDecoder::open_bytes(data, self.sample_rate, file_name, lookup_lib)?;
-                        self.install_decoder(Box::new(dec), file_name.to_string())?;
+                        self.install_decoder(Box::new(dec), DecoderKind::Psf, file_name.to_string())?;
                     } else {
                         let dec = AoPsf2Decoder::open_bytes(data, self.sample_rate, file_name, lookup_lib)?;
-                        self.install_decoder(Box::new(dec), file_name.to_string())?;
+                        self.install_decoder(Box::new(dec), DecoderKind::Psf, file_name.to_string())?;
                     }
                     return Ok(self.snapshot());
                 }
                 0x21 => {
                     let dec = UsfDecoder::open_bytes(data, self.sample_rate, file_name, lookup_lib)?;
-                    self.install_decoder(Box::new(dec), file_name.to_string())?;
+                    self.install_decoder(Box::new(dec), DecoderKind::Usf, file_name.to_string())?;
                     return Ok(self.snapshot());
                 }
                 0x22 => {
                     let dec = GsfDecoder::open_bytes(data, self.sample_rate, file_name, lookup_lib)?;
-                    self.install_decoder(Box::new(dec), file_name.to_string())?;
+                    self.install_decoder(Box::new(dec), DecoderKind::Gsf, file_name.to_string())?;
                     return Ok(self.snapshot());
                 }
                 0x24 => {
                     let dec = TwoSfDecoder::open_bytes(data, self.sample_rate, file_name, lookup_lib)?;
-                    self.install_decoder(Box::new(dec), file_name.to_string())?;
+                    self.install_decoder(Box::new(dec), DecoderKind::TwoSf, file_name.to_string())?;
                     return Ok(self.snapshot());
                 }
                 _ => {}
@@ -161,21 +188,21 @@ impl FormatuneEngine {
             || matches!(ext.as_str(), "mid" | "midi" | "smf" | "rmi");
         if is_midi {
             let dec = MidiDecoder::open_bytes(data, self.sample_rate, file_name)?;
-            self.install_decoder(Box::new(dec), file_name.to_string())?;
+            self.install_decoder(Box::new(dec), DecoderKind::Midi, file_name.to_string())?;
             return Ok(self.snapshot());
         }
 
         // 2b. FamiTracker (.ftm)
         if matches!(ext.as_str(), "ftm" | "0cc" | "dnm") || crate::decoder::ftm::looks_like_ftm(data) {
             let dec = FtmDecoder::open_bytes(data, self.sample_rate, file_name)?;
-            self.install_decoder(Box::new(dec), file_name.to_string())?;
+            self.install_decoder(Box::new(dec), DecoderKind::Ftm, file_name.to_string())?;
             return Ok(self.snapshot());
         }
 
         // 2c. Standalone MP3 (.mp3)
         if ext == "mp3" {
             if let Ok(dec) = Mp3Decoder::open_bytes(data, self.sample_rate, file_name) {
-                self.install_decoder(Box::new(dec), file_name.to_string())?;
+                self.install_decoder(Box::new(dec), DecoderKind::Mp3, file_name.to_string())?;
                 return Ok(self.snapshot());
             }
         }
@@ -183,7 +210,7 @@ impl FormatuneEngine {
         // 3. OpenMPT (.mptm) & Tracker modules (libxmp -> fallback to libopenmpt)
         if ext == "mptm" {
             let dec = OpenMptDecoder::open_bytes(data, self.sample_rate, file_name)?;
-            self.install_decoder(Box::new(dec), file_name.to_string())?;
+            self.install_decoder(Box::new(dec), DecoderKind::OpenMpt, file_name.to_string())?;
             return Ok(self.snapshot());
         }
 
@@ -194,11 +221,11 @@ impl FormatuneEngine {
         );
         if prefer_xmp {
             if let Ok(dec) = XmpDecoder::open_bytes(data, self.sample_rate, file_name) {
-                self.install_decoder(Box::new(dec), file_name.to_string())?;
+                self.install_decoder(Box::new(dec), DecoderKind::Xmp, file_name.to_string())?;
                 return Ok(self.snapshot());
             }
             if let Ok(dec) = OpenMptDecoder::open_bytes(data, self.sample_rate, file_name) {
-                self.install_decoder(Box::new(dec), file_name.to_string())?;
+                self.install_decoder(Box::new(dec), DecoderKind::OpenMpt, file_name.to_string())?;
                 return Ok(self.snapshot());
             }
         }
@@ -213,14 +240,18 @@ impl FormatuneEngine {
         if prefer_gme {
             match GmeDecoder::open_bytes_with_m3u(data, self.sample_rate, file_name, m3u_data) {
                 Ok(dec) => {
-                    self.install_decoder(Box::new(dec), file_name.to_string())?;
+                    self.install_decoder(Box::new(dec), DecoderKind::Gme, file_name.to_string())?;
                     return Ok(self.snapshot());
                 }
                 Err(gme_err) => {
                     if let Ok(vgm_dec) =
                         VgmstreamDecoder::open_bytes(data, self.sample_rate, file_name)
                     {
-                        self.install_decoder(Box::new(vgm_dec), file_name.to_string())?;
+                        self.install_decoder(
+                            Box::new(vgm_dec),
+                            DecoderKind::Vgmstream,
+                            file_name.to_string(),
+                        )?;
                         return Ok(self.snapshot());
                     }
                     return Err(gme_err);
@@ -231,17 +262,21 @@ impl FormatuneEngine {
         // 5. VGMStream -> fallback to libxmp -> fallback to GME
         match VgmstreamDecoder::open_bytes(data, self.sample_rate, file_name) {
             Ok(dec) => {
-                self.install_decoder(Box::new(dec), file_name.to_string())?;
+                self.install_decoder(Box::new(dec), DecoderKind::Vgmstream, file_name.to_string())?;
                 Ok(self.snapshot())
             }
             Err(vgm_err) => {
                 if let Ok(xmp_dec) = XmpDecoder::open_bytes(data, self.sample_rate, file_name) {
-                    self.install_decoder(Box::new(xmp_dec), file_name.to_string())?;
+                    self.install_decoder(Box::new(xmp_dec), DecoderKind::Xmp, file_name.to_string())?;
                     return Ok(self.snapshot());
                 }
                 match GmeDecoder::open_bytes_with_m3u(data, self.sample_rate, file_name, m3u_data) {
                     Ok(gme_dec) => {
-                        self.install_decoder(Box::new(gme_dec), file_name.to_string())?;
+                        self.install_decoder(
+                            Box::new(gme_dec),
+                            DecoderKind::Gme,
+                            file_name.to_string(),
+                        )?;
                         Ok(self.snapshot())
                     }
                     Err(_) => Err(vgm_err),
@@ -253,8 +288,10 @@ impl FormatuneEngine {
     fn install_decoder(
         &mut self,
         mut decoder: Box<dyn AudioDecoder>,
+        decoder_kind: DecoderKind,
         file_name: String,
     ) -> Result<(), String> {
+        self.decoder_kind = decoder_kind;
         let voices = decoder.voice_names();
         self.mixer.set_voices(voices);
 
@@ -297,6 +334,11 @@ impl FormatuneEngine {
         self.loop_fade.reset();
         self.loop_fade
             .reconfigure(&self.current_metadata, &self.config);
+        self.master_mono_ring.fill(0.0);
+        self.master_l_ring.fill(0.0);
+        self.master_r_ring.fill(0.0);
+        self.waveform_preview.fill(0.0);
+        self.spectrum_preview.fill(0.0);
         self.is_playing = true;
         Ok(())
     }
@@ -331,6 +373,11 @@ impl FormatuneEngine {
         self.loop_fade.reset();
         self.loop_fade
             .reconfigure(&self.current_metadata, &self.config);
+        self.master_mono_ring.fill(0.0);
+        self.master_l_ring.fill(0.0);
+        self.master_r_ring.fill(0.0);
+        self.waveform_preview.fill(0.0);
+        self.spectrum_preview.fill(0.0);
         self.is_playing = true;
         Ok(self.snapshot())
     }
@@ -564,6 +611,29 @@ impl FormatuneEngine {
         }
     }
 
+    fn active_decoder_volume(&self) -> f32 {
+        let s = &self.config.decoder_settings;
+        let raw = match self.decoder_kind {
+            DecoderKind::Demo => 1.0,
+            DecoderKind::Gme => s.gme_volume,
+            DecoderKind::Vgmstream => s.vgmstream_volume,
+            DecoderKind::Xmp => s.xmp_volume,
+            DecoderKind::OpenMpt => s.openmpt_volume,
+            DecoderKind::Ftm => s.ftm_volume,
+            DecoderKind::Gsf => s.gsf_volume,
+            DecoderKind::TwoSf => s.twosf_volume,
+            DecoderKind::Usf => s.usf_volume,
+            DecoderKind::Psf => s.psf_volume,
+            DecoderKind::Midi => s.midi_volume,
+            DecoderKind::Mp3 => s.mp3_volume,
+        };
+        if raw.is_finite() {
+            raw.clamp(0.0, 2.0)
+        } else {
+            1.0
+        }
+    }
+
     // --- Audio Render ---
 
     /// Renders stereo interleaved 16-bit PCM into `out`.
@@ -573,6 +643,7 @@ impl FormatuneEngine {
             return RenderStatus::Paused;
         }
         let semitones = self.effective_semitones();
+        let decoder_gain = self.active_decoder_volume();
         let Some(dec) = self.decoder.as_mut() else {
             out.fill(0);
             return RenderStatus::Paused;
@@ -596,60 +667,75 @@ impl FormatuneEngine {
 
         let ended = self.loop_fade.process_in_place(out, musical_speed);
 
+        if (decoder_gain - 1.0).abs() > 0.0005 {
+            for sample in out.iter_mut() {
+                *sample = (*sample as f32 * decoder_gain)
+                    .round()
+                    .clamp(i16::MIN as f32, i16::MAX as f32) as i16;
+            }
+        }
+
+        let frames = out.len() / 2;
+        if frames > 0 {
+            let take = frames.min(MASTER_RING_LEN);
+            let start_frame = frames - take;
+            if take < MASTER_RING_LEN {
+                self.master_mono_ring.copy_within(take..MASTER_RING_LEN, 0);
+                self.master_l_ring.copy_within(take..MASTER_RING_LEN, 0);
+                self.master_r_ring.copy_within(take..MASTER_RING_LEN, 0);
+            }
+            let write_off = MASTER_RING_LEN - take;
+            for i in 0..take {
+                let f = start_frame + i;
+                let l = out[f * 2] as f32 / 32768.0;
+                let r = out[f * 2 + 1] as f32 / 32768.0;
+                self.master_l_ring[write_off + i] = l;
+                self.master_r_ring[write_off + i] = r;
+                self.master_mono_ring[write_off + i] = (l + r) * 0.5;
+            }
+        }
+
         let dec_ch = dec.channel_waveforms(&mut self.channel_waveforms);
         if dec_ch > 0 && self.channel_waveforms.len() >= dec_ch * CHANNEL_WAVE_SAMPLES {
             self.channel_wave_count = dec_ch;
             self.has_per_channel_waveforms = true;
         } else {
-            let frames = out.len() / 2;
-            if self.master_lr_scratch_l.len() != frames {
-                self.master_lr_scratch_l.resize(frames, 0.0);
-                self.master_lr_scratch_r.resize(frames, 0.0);
-            }
-            for f in 0..frames {
-                self.master_lr_scratch_l[f] = out[f * 2] as f32 / 32768.0;
-                self.master_lr_scratch_r[f] = out[f * 2 + 1] as f32 / 32768.0;
-            }
             self.channel_waveforms.resize(2 * CHANNEL_WAVE_SAMPLES, 0.0);
             capture_triggered_wave(
-                &self.master_lr_scratch_l[..frames],
+                &self.master_l_ring,
                 &mut self.channel_waveforms[0..CHANNEL_WAVE_SAMPLES],
             );
             capture_triggered_wave(
-                &self.master_lr_scratch_r[..frames],
+                &self.master_r_ring,
                 &mut self.channel_waveforms[CHANNEL_WAVE_SAMPLES..2 * CHANNEL_WAVE_SAMPLES],
             );
             self.channel_wave_count = 2;
             self.has_per_channel_waveforms = false;
         }
 
-        // Capture lightweight 64-point mono oscilloscope + 24-band smoothed spectrum
-        let frames = out.len() / 2;
+        // Capture smooth zero-crossing-triggered 128-point mono oscilloscope + 24-band spectrum
         if frames > 0 {
-            let n_wave = self.waveform_preview.len();
-            let stride = (frames / n_wave).max(1);
-            for (i, slot) in self.waveform_preview.iter_mut().enumerate() {
-                let frame_idx = (i * stride).min(frames - 1);
-                let l = out[frame_idx * 2] as f32;
-                let r = out[frame_idx * 2 + 1] as f32;
-                *slot = ((l + r) * 0.5) / 32768.0;
-            }
+            capture_triggered_wave(&self.master_mono_ring, &mut self.waveform_preview);
 
-            // Compute 24-band real-time DFT magnitude on 64-sample Hann-windowed frame
+            // Compute 24-band real-time DFT magnitude on 64 strided samples from recent mono audio
+            const SPEC_N: usize = 64;
+            const SPEC_STRIDE: usize = 4;
+            let tail_start = MASTER_RING_LEN - SPEC_N * SPEC_STRIDE;
             let bands = self.spectrum_preview.len();
             for b in 0..bands {
                 let k = (b + 1) as f32;
                 let mut re = 0.0f32;
                 let mut im = 0.0f32;
-                for (n, &s) in self.waveform_preview.iter().enumerate() {
+                for n in 0..SPEC_N {
+                    let s = self.master_mono_ring[tail_start + n * SPEC_STRIDE];
                     let nf = n as f32;
-                    let hann = 0.5 * (1.0 - (2.0 * std::f32::consts::PI * nf / (n_wave as f32)).cos());
-                    let angle = 2.0 * std::f32::consts::PI * k * nf / (n_wave as f32);
+                    let hann = 0.5 * (1.0 - (2.0 * std::f32::consts::PI * nf / (SPEC_N as f32)).cos());
+                    let angle = 2.0 * std::f32::consts::PI * k * nf / (SPEC_N as f32);
                     let ws = s * hann;
                     re += ws * angle.cos();
                     im -= ws * angle.sin();
                 }
-                let mag = ((re * re + im * im).sqrt() / (n_wave as f32 * 0.18)).clamp(0.0, 1.0);
+                let mag = ((re * re + im * im).sqrt() / (SPEC_N as f32 * 0.18)).clamp(0.0, 1.0);
                 let target = mag.sqrt();
                 let prev = self.spectrum_preview[b];
                 self.spectrum_preview[b] = if target > prev {
@@ -798,5 +884,32 @@ mod tests {
             waves_after[0..CHANNEL_WAVE_SAMPLES].iter().all(|&v| v == 0.0),
             "Muted channel 0 waveform should be flat zero"
         );
+    }
+
+    #[test]
+    fn decoder_volume_scales_and_mutes_output() {
+        let mut engine = FormatuneEngine::new(44_100);
+        engine.load_demo().unwrap();
+        engine.decoder_kind = DecoderKind::Gme;
+
+        let mut pcm_full = vec![0i16; 1024];
+        engine.render_pcm(&mut pcm_full);
+        let peak_full = pcm_full.iter().map(|&s| s.unsigned_abs()).max().unwrap_or(0);
+        assert!(peak_full > 100);
+
+        let mut half_settings = DecoderSettings::default();
+        half_settings.gme_volume = 0.5;
+        engine.set_decoder_settings(half_settings);
+        let mut pcm_half = vec![0i16; 1024];
+        engine.render_pcm(&mut pcm_half);
+        let peak_half = pcm_half.iter().map(|&s| s.unsigned_abs()).max().unwrap_or(0);
+        assert!(peak_half > 20 && peak_half < peak_full, "peak_half={peak_half} peak_full={peak_full}");
+
+        let mut zero_settings = DecoderSettings::default();
+        zero_settings.gme_volume = 0.0;
+        engine.set_decoder_settings(zero_settings);
+        let mut pcm_zero = vec![0i16; 1024];
+        engine.render_pcm(&mut pcm_zero);
+        assert!(pcm_zero.iter().all(|&s| s == 0), "0.0 volume should produce silence");
     }
 }

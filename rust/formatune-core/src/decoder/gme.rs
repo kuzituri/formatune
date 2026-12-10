@@ -154,7 +154,7 @@ impl GmeDecoder {
 
         let mut has_m3u = false;
         if let Some(raw_m3u) = m3u_data {
-            if let Some(utf8_m3u) = prepare_m3u_for_file(raw_m3u, file_name) {
+            if let Some(utf8_m3u) = prepare_m3u_for_file(raw_m3u, file_name, raw_track_count) {
                 let m3u_err = unsafe {
                     sys::gme_load_m3u_data(
                         emu,
@@ -715,7 +715,77 @@ fn extract_m3u_entry_basenames(line: &str) -> Vec<String> {
     out
 }
 
-fn prepare_m3u_for_file(raw: &[u8], file_name: &str) -> Option<Vec<u8>> {
+fn parse_m3u_track_token(line: &str) -> Option<(usize, usize, bool, usize, Option<&str>)> {
+    let bytes = line.as_bytes();
+    let skip_spaces = |mut pos: usize| -> usize {
+        while pos < bytes.len() && bytes[pos] == b' ' {
+            pos += 1;
+        }
+        pos
+    };
+
+    let mut i = 0;
+    let mut track_start: Option<usize> = None;
+    let mut type_tag: Option<&str> = None;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        i += 1;
+        if b == b',' {
+            let p = skip_spaces(i);
+            if p < bytes.len() && (bytes[p] == b'$' || bytes[p].is_ascii_digit()) {
+                track_start = Some(p);
+                break;
+            }
+        }
+        if b == b':' && i + 1 < bytes.len() && bytes[i] == b':' {
+            // Match GME M3u_Playlist::parse_filename ::type delimiter
+            if i + 2 >= bytes.len() || bytes[i + 2] != b',' {
+                let tag_start = i + 1;
+                let mut j = tag_start;
+                while j < bytes.len() && bytes[j] != b',' {
+                    j += 1;
+                }
+                type_tag = Some(&line[tag_start..j]);
+                if j < bytes.len() && bytes[j] == b',' {
+                    track_start = Some(skip_spaces(j + 1));
+                }
+                break;
+            }
+        }
+        if b == b'\\' && i < bytes.len() {
+            i += 1;
+        }
+    }
+
+    let start = track_start?;
+    if start >= bytes.len() {
+        return None;
+    }
+
+    if bytes[start] == b'$' {
+        let mut end = start + 1;
+        while end < bytes.len() && bytes[end].is_ascii_hexdigit() {
+            end += 1;
+        }
+        if end == start + 1 {
+            return None;
+        }
+        let val = usize::from_str_radix(&line[start + 1..end], 16).ok()?;
+        Some((start, end, true, val, type_tag))
+    } else if bytes[start].is_ascii_digit() {
+        let mut end = start;
+        while end < bytes.len() && bytes[end].is_ascii_digit() {
+            end += 1;
+        }
+        let val = line[start..end].parse::<usize>().ok()?;
+        Some((start, end, false, val, type_tag))
+    } else {
+        None
+    }
+}
+
+fn prepare_m3u_for_file(raw: &[u8], file_name: &str, raw_track_count: usize) -> Option<Vec<u8>> {
     let utf8_text = decode_m3u_to_utf8(raw);
     let target_basename = file_name
         .rsplit(['/', '\\'])
@@ -735,16 +805,20 @@ fn prepare_m3u_for_file(raw: &[u8], file_name: &str) -> Option<Vec<u8>> {
                     .any(|b| b == &target_basename)
         });
 
-    let mut out = String::with_capacity(utf8_text.len() + 1);
+    let mut kept_lines: Vec<&str> = Vec::with_capacity(lines.len());
     let mut entry_count = 0usize;
+    let mut is_gbs = target_basename.ends_with(".gbs");
+    let mut has_decimal = false;
+    let mut has_zero_decimal = false;
+    let mut max_decimal = 0usize;
+
     for line in lines {
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
         }
         if trimmed.starts_with('#') {
-            out.push_str(trimmed);
-            out.push('\n');
+            kept_lines.push(trimmed);
             continue;
         }
         if has_target_match
@@ -754,16 +828,53 @@ fn prepare_m3u_for_file(raw: &[u8], file_name: &str) -> Option<Vec<u8>> {
         {
             continue;
         }
-        out.push_str(trimmed);
-        out.push('\n');
+        if let Some((_, _, is_hex, val, tag)) = parse_m3u_track_token(trimmed) {
+            if tag.is_some_and(|t| t.eq_ignore_ascii_case("GBS")) {
+                is_gbs = true;
+            }
+            if !is_hex {
+                has_decimal = true;
+                if val == 0 {
+                    has_zero_decimal = true;
+                }
+                max_decimal = max_decimal.max(val);
+            }
+        }
+        kept_lines.push(trimmed);
         entry_count += 1;
     }
 
     if entry_count == 0 {
-        None
-    } else {
-        Some(out.into_bytes())
+        return None;
     }
+
+    // GME's M3U parser treats decimal track numbers as 1-based for formats without the
+    // 0-based flag (including GBS), whereas standard NEZplug GBS M3U files are 0-based.
+    // Rewriting 0-based decimal tokens as `$HEX` keeps GME's 0-based track index intact.
+    let rewrite_decimal_to_zero_based_hex = if is_gbs {
+        has_decimal && (has_zero_decimal || max_decimal < raw_track_count)
+    } else {
+        has_decimal && has_zero_decimal
+    };
+
+    let mut out = String::with_capacity(utf8_text.len() + 16);
+    for trimmed in kept_lines {
+        if !trimmed.starts_with('#') && rewrite_decimal_to_zero_based_hex {
+            if let Some((start, end, is_hex, val, _)) = parse_m3u_track_token(trimmed) {
+                if !is_hex {
+                    out.push_str(&trimmed[..start]);
+                    out.push_str(&format!("${val:X}"));
+                    out.push_str(&trimmed[end..]);
+                    out.push('\n');
+                    continue;
+                }
+            }
+        }
+        out.push_str(trimmed);
+        out.push('\n');
+    }
+
+    Some(out.into_bytes())
 }
 
 fn split_nul_strings(body: &[u8]) -> Vec<String> {
@@ -1070,5 +1181,80 @@ mod tests {
             .iter()
             .fold(0.0f32, |m, &v| m.max(v.abs()));
         assert!(ch2_peak < 0.01, "Inactive Triangle channel should stay silent, got {ch2_peak}");
+    }
+
+    fn build_minimal_gbs(track_count: u8) -> Vec<u8> {
+        let mut gbs = vec![0u8; 0x70];
+        gbs[0..3].copy_from_slice(b"GBS");
+        gbs[3] = 1; // version
+        gbs[4] = track_count.max(1);
+        gbs[5] = 1; // first song
+        // load = 0x0400, init = 0x0400, play = 0x0400, sp = 0xFFFE
+        gbs[6..8].copy_from_slice(&0x0400u16.to_le_bytes());
+        gbs[8..10].copy_from_slice(&0x0400u16.to_le_bytes());
+        gbs[10..12].copy_from_slice(&0x0400u16.to_le_bytes());
+        gbs[12..14].copy_from_slice(&0xFFFEu16.to_le_bytes());
+        gbs[0x10..0x18].copy_from_slice(b"Test GBS");
+        // Single `RET` ($C9) instruction at load_addr
+        gbs.push(0xC9);
+        gbs
+    }
+
+    #[test]
+    fn gbs_m3u_zero_based_indices_do_not_shift() {
+        let gbs = build_minimal_gbs(3);
+        let m3u = concat!(
+            "# @TITLE Pocket Sample\n",
+            "game.gbs::GBS,0,Title Track,1:00,,5\n",
+            "game.gbs::GBS,1,Stage One,1:30,,5\n",
+            "game.gbs::GBS,2,Ending,2:00,,5\n",
+        );
+        let dec =
+            GmeDecoder::open_bytes_with_m3u(&gbs, 44_100, "game.gbs", Some(m3u.as_bytes()))
+                .unwrap();
+        assert_eq!(dec.track_count(), 3);
+        assert_eq!(dec.track_metadata(0).song, "Title Track");
+        assert_eq!(dec.track_metadata(1).song, "Stage One");
+        assert_eq!(dec.track_metadata(2).song, "Ending");
+    }
+
+    #[test]
+    fn gbs_m3u_skipping_zero_with_max_below_count_uses_zero_based_index() {
+        let prepared = prepare_m3u_for_file(
+            b"game.gbs::GBS,1,Second Song,1:00\ngame.gbs::GBS,2,Third Song,1:00\n",
+            "game.gbs",
+            10,
+        )
+        .unwrap();
+        let text = String::from_utf8(prepared).unwrap();
+        assert!(text.contains("::GBS,$1,Second Song"));
+        assert!(text.contains("::GBS,$2,Third Song"));
+    }
+
+    #[test]
+    fn gbs_m3u_explicit_one_based_stays_one_based() {
+        let m3u = concat!(
+            "game.gbs::GBS,1,First Song,1:00\n",
+            "game.gbs::GBS,10,Tenth Song,1:00\n",
+        );
+        let prepared = prepare_m3u_for_file(m3u.as_bytes(), "game.gbs", 10).unwrap();
+        let text = String::from_utf8(prepared).unwrap();
+        assert!(text.contains("::GBS,1,First Song"));
+        assert!(text.contains("::GBS,10,Tenth Song"));
+    }
+
+    #[test]
+    fn gbs_m3u_hex_and_nsf_one_based_preserved() {
+        let gbs_hex = "game.gbs::GBS,$00,Track Zero,1:00\ngame.gbs::GBS,$01,Track One,1:00\n";
+        let prepared_gbs = prepare_m3u_for_file(gbs_hex.as_bytes(), "game.gbs", 10).unwrap();
+        let gbs_out = String::from_utf8(prepared_gbs).unwrap();
+        assert!(gbs_out.contains("::GBS,$00,Track Zero"));
+        assert!(gbs_out.contains("::GBS,$01,Track One"));
+
+        let nsf_one = "game.nsf::NSF,1,First Track,1:00\ngame.nsf::NSF,2,Second Track,1:00\n";
+        let prepared_nsf = prepare_m3u_for_file(nsf_one.as_bytes(), "game.nsf", 10).unwrap();
+        let nsf_out = String::from_utf8(prepared_nsf).unwrap();
+        assert!(nsf_out.contains("::NSF,1,First Track"));
+        assert!(nsf_out.contains("::NSF,2,Second Track"));
     }
 }
