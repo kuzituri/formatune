@@ -283,9 +283,11 @@ fun PlayerScreen(
                             }
                         },
                 ) {
+                    val trackKey = "${snapshot.fileName}#${snapshot.metadata.trackIndex}"
                     when (vizMode) {
                         VisualizerMode.OSCILLOSCOPE -> OscilloscopeCanvas(
                             isPlaying = snapshot.isPlaying,
+                            trackKey = trackKey,
                             modifier = Modifier
                                 .fillMaxSize()
                                 .padding(horizontal = 10.dp, vertical = 6.dp),
@@ -765,24 +767,33 @@ fun PlayerScreen(
 @Composable
 private fun OscilloscopeCanvas(
     isPlaying: Boolean,
+    trackKey: String,
     modifier: Modifier = Modifier,
 ) {
     val lineColor = MaterialTheme.colorScheme.primary
     val guideColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
     val samples = remember { FloatArray(256) }
+    val envPeaks = remember { FloatArray(1) { ScopeAutoGain.MAIN_REST_ENV } }
+    val gains = remember { FloatArray(1) { ScopeAutoGain.MAIN_DEFAULT_GAIN } }
     val path = remember { Path() }
     var frameTick by remember { mutableLongStateOf(0L) }
+
+    LaunchedEffect(trackKey) {
+        ScopeAutoGain.resetMain(envPeaks, gains)
+    }
 
     LaunchedEffect(isPlaying) {
         if (isPlaying) {
             while (true) {
                 withFrameNanos {
                     AudioPlayerController.fillWaveform(samples)
+                    ScopeAutoGain.updateMain(samples, samples.size, true, envPeaks, gains)
                     frameTick++
                 }
             }
         } else {
             samples.fill(0f)
+            ScopeAutoGain.updateMain(samples, 0, false, envPeaks, gains)
             frameTick++
         }
     }
@@ -801,14 +812,15 @@ private fun OscilloscopeCanvas(
         path.rewind()
         val stepX = size.width / (samples.size - 1).toFloat()
         val amp = if (isPlaying) size.height * 0.47f else size.height * 0.06f
+        val gain = gains[0]
 
         var prevX = 0f
-        var prevY = midY - (if (isPlaying) (samples[0] * 1.85f).coerceIn(-1f, 1f) else 0f) * amp
+        var prevY = midY - (if (isPlaying) (samples[0] * gain).coerceIn(-1f, 1f) else 0f) * amp
         path.moveTo(prevX, prevY)
 
         for (i in 1 until samples.size) {
             val x = i * stepX
-            val sample = if (isPlaying) (samples[i] * 1.85f).coerceIn(-1f, 1f) else 0f
+            val sample = if (isPlaying) (samples[i] * gain).coerceIn(-1f, 1f) else 0f
             val y = midY - sample * amp
             val midX = (prevX + x) * 0.5f
             val ctrlMidY = (prevY + y) * 0.5f

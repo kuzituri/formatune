@@ -50,6 +50,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -100,6 +101,18 @@ fun scopeColorForChannel(index: Int, darkTheme: Boolean = true): Color {
     return palette[index % palette.size]
 }
 
+private fun buildMutedMask(snapshot: EngineSnapshot): Long {
+    if (!snapshot.hasPerChannelWaveforms) return 0L
+    var mask = 0L
+    val count = minOf(snapshot.voices.size, ScopeAutoGain.MAX_CHANNELS)
+    for (i in 0 until count) {
+        if (!snapshot.voices[i].active) {
+            mask = mask or (1L shl i)
+        }
+    }
+    return mask
+}
+
 @Composable
 fun ChannelWaveCanvas(
     samples: FloatArray,
@@ -110,6 +123,8 @@ fun ChannelWaveCanvas(
     isMuted: Boolean,
     showGrid: Boolean,
     drawTick: () -> Long,
+    gains: FloatArray,
+    channelIndex: Int,
     strokeWidth: Float = 3.2f,
     modifier: Modifier = Modifier,
 ) {
@@ -157,15 +172,16 @@ fun ChannelWaveCanvas(
         path.rewind()
         val stepX = size.width / (avail - 1).toFloat()
         val amp = if (isPlaying && !isMuted) size.height * 0.47f else 0f
+        val gain = if (channelIndex in gains.indices) gains[channelIndex] else ScopeAutoGain.CH_DEFAULT_GAIN
 
         var prevX = 0f
-        var prevY = midY - (if (isPlaying && !isMuted) (samples[offset] * 1.45f).coerceIn(-1f, 1f) else 0f) * amp
+        var prevY = midY - (if (isPlaying && !isMuted) (samples[offset] * gain).coerceIn(-1f, 1f) else 0f) * amp
         path.moveTo(prevX, prevY)
 
         for (i in 1 until avail) {
             val x = i * stepX
             val sample = if (isPlaying && !isMuted) {
-                (samples[offset + i] * 1.45f).coerceIn(-1f, 1f)
+                (samples[offset + i] * gain).coerceIn(-1f, 1f)
             } else {
                 0f
             }
@@ -195,22 +211,53 @@ fun InlineChannelScopesGrid(
     snapshot: EngineSnapshot,
     modifier: Modifier = Modifier,
 ) {
-    val chWaveBuf = remember { FloatArray(48 * 64) }
+    val spc = 64
+    val chWaveBuf = remember { FloatArray(ScopeAutoGain.MAX_CHANNELS * spc) }
+    val chEnvPeaks = remember { FloatArray(ScopeAutoGain.MAX_CHANNELS) { ScopeAutoGain.CH_REST_ENV } }
+    val chGains = remember { FloatArray(ScopeAutoGain.MAX_CHANNELS) { ScopeAutoGain.CH_DEFAULT_GAIN } }
     var channelCount by remember { mutableIntStateOf(0) }
     var frameTick by remember { mutableLongStateOf(0L) }
+    val trackKey = "${snapshot.fileName}#${snapshot.metadata.trackIndex}"
+    val latestMutedMask = rememberUpdatedState(buildMutedMask(snapshot))
+
+    LaunchedEffect(trackKey) {
+        ScopeAutoGain.resetChannels(chEnvPeaks, chGains)
+    }
 
     LaunchedEffect(snapshot.isPlaying, snapshot.loaded) {
         if (snapshot.isPlaying) {
             while (true) {
                 withFrameNanos {
-                    val cnt = AudioPlayerController.fillChannelWaveforms(chWaveBuf).coerceIn(0, 48)
+                    val cnt = AudioPlayerController.fillChannelWaveforms(chWaveBuf)
+                        .coerceIn(0, ScopeAutoGain.MAX_CHANNELS)
+                    val effectiveCnt = if (snapshot.hasPerChannelWaveforms) cnt else maxOf(cnt, 2)
                     if (cnt != channelCount) channelCount = cnt
+                    ScopeAutoGain.updateChannels(
+                        samples = chWaveBuf,
+                        channelCount = effectiveCnt,
+                        samplesPerChannel = spc,
+                        mutedMask = latestMutedMask.value,
+                        isPlaying = true,
+                        envPeaks = chEnvPeaks,
+                        gains = chGains,
+                    )
                     frameTick++
                 }
             }
         } else if (snapshot.loaded) {
-            val cnt = AudioPlayerController.fillChannelWaveforms(chWaveBuf).coerceIn(0, 48)
+            val cnt = AudioPlayerController.fillChannelWaveforms(chWaveBuf)
+                .coerceIn(0, ScopeAutoGain.MAX_CHANNELS)
+            val effectiveCnt = if (snapshot.hasPerChannelWaveforms) cnt else maxOf(cnt, 2)
             if (cnt != channelCount) channelCount = cnt
+            ScopeAutoGain.updateChannels(
+                samples = chWaveBuf,
+                channelCount = effectiveCnt,
+                samplesPerChannel = spc,
+                mutedMask = latestMutedMask.value,
+                isPlaying = false,
+                envPeaks = chEnvPeaks,
+                gains = chGains,
+            )
             frameTick++
         }
     }
@@ -224,7 +271,6 @@ fun InlineChannelScopesGrid(
     val maxInline = 8
     val visibleCount = minOf(rawCount, maxInline)
     val hiddenCount = (rawCount - visibleCount).coerceAtLeast(0)
-    val spc = 64
     val cols = if (visibleCount <= 2) 1 else 2
     val rows = (visibleCount + cols - 1) / cols
     val darkTheme = LocalDarkTheme.current
@@ -269,6 +315,8 @@ fun InlineChannelScopesGrid(
                                     isMuted = muted,
                                     showGrid = false,
                                     drawTick = { frameTick },
+                                    gains = chGains,
+                                    channelIndex = idx,
                                     strokeWidth = 2.6f,
                                     modifier = Modifier
                                         .fillMaxSize()
@@ -322,22 +370,53 @@ fun FullscreenChannelScopeOverlay(
     onToggleSolo: (Int) -> Unit,
     onResetMixer: () -> Unit,
 ) {
-    val chWaveBuf = remember { FloatArray(48 * 64) }
+    val spc = 64
+    val chWaveBuf = remember { FloatArray(ScopeAutoGain.MAX_CHANNELS * spc) }
+    val chEnvPeaks = remember { FloatArray(ScopeAutoGain.MAX_CHANNELS) { ScopeAutoGain.CH_REST_ENV } }
+    val chGains = remember { FloatArray(ScopeAutoGain.MAX_CHANNELS) { ScopeAutoGain.CH_DEFAULT_GAIN } }
     var channelCount by remember { mutableIntStateOf(0) }
     var frameTick by remember { mutableLongStateOf(0L) }
+    val trackKey = "${snapshot.fileName}#${snapshot.metadata.trackIndex}"
+    val latestMutedMask = rememberUpdatedState(buildMutedMask(snapshot))
+
+    LaunchedEffect(trackKey) {
+        ScopeAutoGain.resetChannels(chEnvPeaks, chGains)
+    }
 
     LaunchedEffect(snapshot.isPlaying, snapshot.loaded) {
         if (snapshot.isPlaying) {
             while (true) {
                 withFrameNanos {
-                    val cnt = AudioPlayerController.fillChannelWaveforms(chWaveBuf).coerceIn(0, 48)
+                    val cnt = AudioPlayerController.fillChannelWaveforms(chWaveBuf)
+                        .coerceIn(0, ScopeAutoGain.MAX_CHANNELS)
+                    val effectiveCnt = if (snapshot.hasPerChannelWaveforms) cnt else maxOf(cnt, 2)
                     if (cnt != channelCount) channelCount = cnt
+                    ScopeAutoGain.updateChannels(
+                        samples = chWaveBuf,
+                        channelCount = effectiveCnt,
+                        samplesPerChannel = spc,
+                        mutedMask = latestMutedMask.value,
+                        isPlaying = true,
+                        envPeaks = chEnvPeaks,
+                        gains = chGains,
+                    )
                     frameTick++
                 }
             }
         } else if (snapshot.loaded) {
-            val cnt = AudioPlayerController.fillChannelWaveforms(chWaveBuf).coerceIn(0, 48)
+            val cnt = AudioPlayerController.fillChannelWaveforms(chWaveBuf)
+                .coerceIn(0, ScopeAutoGain.MAX_CHANNELS)
+            val effectiveCnt = if (snapshot.hasPerChannelWaveforms) cnt else maxOf(cnt, 2)
             if (cnt != channelCount) channelCount = cnt
+            ScopeAutoGain.updateChannels(
+                samples = chWaveBuf,
+                channelCount = effectiveCnt,
+                samplesPerChannel = spc,
+                mutedMask = latestMutedMask.value,
+                isPlaying = false,
+                envPeaks = chEnvPeaks,
+                gains = chGains,
+            )
             frameTick++
         }
     }
@@ -353,7 +432,6 @@ fun FullscreenChannelScopeOverlay(
     } else {
         2
     }
-    val spc = 64
     val columns = when (columnOverride) {
         1 -> 1
         2 -> 2
@@ -565,6 +643,8 @@ fun FullscreenChannelScopeOverlay(
                                     isMuted = isMuted,
                                     showGrid = true,
                                     drawTick = { frameTick },
+                                    gains = chGains,
+                                    channelIndex = idx,
                                     strokeWidth = if (columns >= 3) 2.6f else 3.4f,
                                     modifier = Modifier
                                         .fillMaxSize()
