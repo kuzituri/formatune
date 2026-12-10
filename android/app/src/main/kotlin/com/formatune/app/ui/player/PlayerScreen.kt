@@ -1,10 +1,8 @@
 package com.formatune.app.ui.player
 
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -71,8 +69,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -88,6 +84,7 @@ import com.formatune.app.R
 import com.formatune.app.audio.ChannelWaveformsState
 import com.formatune.app.audio.EngineSnapshot
 import com.formatune.app.audio.LoopMode
+import com.formatune.app.ui.common.HoldToPreviewTitleBox
 import java.util.Locale
 
 private enum class VisualizerMode(val badge: String) {
@@ -96,7 +93,7 @@ private enum class VisualizerMode(val badge: String) {
     SPECTRUM("SPEC"),
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun PlayerScreen(
     snapshot: EngineSnapshot,
@@ -111,7 +108,6 @@ fun PlayerScreen(
     shuffleEnabled: Boolean = false,
     onToggleShuffle: () -> Unit = {},
     onOpenActivePlaylist: () -> Unit = {},
-    onLongPressTitle: (title: String, subtitle: String?, formatBadge: String?) -> Unit = { _, _, _ -> },
     onTogglePlay: () -> Unit,
     onNext: () -> Unit,
     onPrevious: () -> Unit,
@@ -122,7 +118,6 @@ fun PlayerScreen(
     onOpenFullscreenScopes: () -> Unit,
     onChannelScopeVisibleChanged: (Boolean) -> Unit,
 ) {
-    val haptics = LocalHapticFeedback.current
     var showSubtracksSheet by remember { mutableStateOf(false) }
     var showTrackInfoSheet by remember { mutableStateOf(false) }
     var vizMode by rememberSaveable { mutableStateOf(VisualizerMode.OSCILLOSCOPE) }
@@ -352,26 +347,20 @@ fun PlayerScreen(
 
                 // Track & Game Info
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = snapshot.metadata.song,
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .combinedClickable(
-                                onClick = {},
-                                onLongClick = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    onLongPressTitle(
-                                        snapshot.metadata.song,
-                                        snapshot.metadata.game.takeIf { it.isNotBlank() && it != snapshot.metadata.song } ?: snapshot.fileName,
-                                        snapshot.metadata.format,
-                                    )
-                                },
-                            ),
-                    )
+                    HoldToPreviewTitleBox(
+                        title = snapshot.metadata.song,
+                        subtitle = snapshot.metadata.game.takeIf { it.isNotBlank() && it != snapshot.metadata.song } ?: snapshot.fileName,
+                        formatBadge = snapshot.metadata.format,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = snapshot.metadata.song,
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                     val subline = listOfNotNull(
                         snapshot.metadata.game.takeIf { it.isNotBlank() && it != snapshot.metadata.song },
                         snapshot.metadata.author.takeIf { it.isNotBlank() },
@@ -663,40 +652,37 @@ fun PlayerScreen(
                 ) {
                     items(snapshot.subtracks) { sub ->
                         val isCurrent = sub.index == snapshot.metadata.trackIndex
-                        ListItem(
-                            headlineContent = {
-                                Text(
-                                    text = "${sub.index + 1}. ${sub.title}",
-                                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
-                                    color = if (isCurrent) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurface
-                                    },
-                                )
+                        HoldToPreviewTitleBox(
+                            title = "${sub.index + 1}. ${sub.title}",
+                            subtitle = snapshot.metadata.game.takeIf { it.isNotBlank() } ?: snapshot.fileName,
+                            formatBadge = snapshot.metadata.format,
+                            onClick = {
+                                onSelectSubtrack(sub.index)
+                                showSubtracksSheet = false
                             },
-                            trailingContent = {
-                                Text(
-                                    text = formatTimeMs(sub.durationMs),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            },
-                            modifier = Modifier.combinedClickable(
-                                onClick = {
-                                    onSelectSubtrack(sub.index)
-                                    showSubtracksSheet = false
-                                },
-                                onLongClick = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    onLongPressTitle(
-                                        "${sub.index + 1}. ${sub.title}",
-                                        snapshot.metadata.game.takeIf { it.isNotBlank() } ?: snapshot.fileName,
-                                        snapshot.metadata.format,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            ListItem(
+                                headlineContent = {
+                                    Text(
+                                        text = "${sub.index + 1}. ${sub.title}",
+                                        fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
+                                        color = if (isCurrent) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        },
                                     )
                                 },
-                            ),
-                        )
+                                trailingContent = {
+                                    Text(
+                                        text = formatTimeMs(sub.durationMs),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                },
+                            )
+                        }
                     }
                 }
                 Spacer(modifier = Modifier.height(16.dp))

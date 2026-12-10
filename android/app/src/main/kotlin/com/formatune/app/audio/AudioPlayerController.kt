@@ -52,6 +52,7 @@ object AudioPlayerController {
         val echoEnabled: Boolean = true,
         val showAllFiles: Boolean = false,
         val shuffleEnabled: Boolean = false,
+        val selectedPlaylistId: String? = null,
     )
 
     @Serializable
@@ -146,6 +147,9 @@ object AudioPlayerController {
     private val _shuffleEnabled = MutableStateFlow(false)
     val shuffleEnabled: StateFlow<Boolean> = _shuffleEnabled.asStateFlow()
 
+    private val _selectedPlaylistId = MutableStateFlow<String?>(null)
+    val selectedPlaylistId: StateFlow<String?> = _selectedPlaylistId.asStateFlow()
+
     @Volatile
     private var shuffledEntryIds: List<String> = emptyList()
 
@@ -158,9 +162,9 @@ object AudioPlayerController {
         loadPersistedPsfBios()
         loadPersistedSoundFont()
         loadPersistedDecoderSettings()
-        loadPersistedPlaybackSettings()
         _favoriteIds.value = MusicLibrary.getFavoriteIds(appContext)
         _playlists.value = PlaylistRepository.loadPlaylists(appContext)
+        loadPersistedPlaybackSettings()
 
         refreshCurrentFolder()
         startAudioThread()
@@ -477,6 +481,7 @@ object AudioPlayerController {
             echoEnabled = cfg.echoEnabled,
             showAllFiles = _showAllFiles.value,
             shuffleEnabled = _shuffleEnabled.value,
+            selectedPlaylistId = _selectedPlaylistId.value,
         )
         runCatching {
             val encoded = persistJson.encodeToString(settings)
@@ -494,6 +499,9 @@ object AudioPlayerController {
             val settings = persistJson.decodeFromString<PersistedPlayerSettings>(raw)
             _showAllFiles.value = settings.showAllFiles
             _shuffleEnabled.value = settings.shuffleEnabled
+            _selectedPlaylistId.value = settings.selectedPlaylistId?.takeIf { id ->
+                _playlists.value.any { it.id == id }
+            }
             engine.setLinkTempoPitch(settings.linkTempoPitch)
             if (settings.linkTempoPitch) {
                 engine.setTempo(settings.tempo)
@@ -611,16 +619,39 @@ object AudioPlayerController {
             return
         }
         val restoredPl = state.activePlaylistId?.let { plId ->
-            _playlists.value.firstOrNull { pl ->
-                pl.id == plId && pl.items.any { it.entryId == state.activePlaylistEntryId }
-            }
+            _playlists.value.firstOrNull { it.id == plId }
         }
-        val keepPlaylist = restoredPl != null
-        if (restoredPl != null) {
+        val keepPlaylist = restoredPl != null && restoredPl.items.isNotEmpty()
+        if (keepPlaylist && restoredPl != null) {
+            val resolvedEntryId = state.activePlaylistEntryId
+                ?.takeIf { eid -> restoredPl.items.any { it.entryId == eid } }
+                ?: restoredPl.items.firstOrNull { it.itemId == item.id }?.entryId
+                ?: restoredPl.items.first().entryId
             _activePlaylistId.value = restoredPl.id
-            _activePlaylistEntryId.value = state.activePlaylistEntryId
+            _activePlaylistEntryId.value = resolvedEntryId
+            if (_selectedPlaylistId.value == null) {
+                _selectedPlaylistId.value = restoredPl.id
+                persistPlaybackSettings(sync = true)
+            }
             if (_shuffleEnabled.value) {
-                rebuildShuffleOrder(restoredPl, state.activePlaylistEntryId)
+                rebuildShuffleOrder(restoredPl, resolvedEntryId)
+            }
+        } else if (item.source is LibraryItem.Source.ContentUri &&
+            item.source.treeUri != null &&
+            item.source.parentDocumentId != null
+        ) {
+            val loc = BrowserLocation(
+                label = item.fileName,
+                treeUri = item.source.treeUri,
+                documentId = item.source.parentDocumentId,
+            )
+            scope.launch(Dispatchers.IO) {
+                val tracks = MusicLibrary.listDirectoryEntries(appContext, loc, _showAllFiles.value)
+                    .filterIsInstance<BrowserEntry.Track>()
+                    .map { it.item }
+                if (tracks.isNotEmpty()) {
+                    _library.value = tracks
+                }
             }
         }
         loadLibraryItem(
@@ -732,7 +763,7 @@ object AudioPlayerController {
                             _snapshot.value = snap
                             _statusMessage.value = null
                             updateForegroundService(snap)
-                            persistPlaybackState()
+                            persistPlaybackState(sync = true)
                         },
                         onFailure = { err ->
                             android.util.Log.e("FormatuneNative", "Failed to load ${item.fileName}: ${err.message}", err)
@@ -878,13 +909,22 @@ object AudioPlayerController {
         val item = startEntry.toLibraryItem() ?: return
         _activePlaylistId.value = pl.id
         _activePlaylistEntryId.value = startEntry.entryId
+        _selectedPlaylistId.value = pl.id
         if (effectiveShuffle) {
             rebuildShuffleOrder(pl, startEntry.entryId)
         } else {
             shuffledEntryIds = emptyList()
         }
-        persistPlaybackSettings()
+        persistPlaybackSettings(sync = true)
         loadLibraryItem(item, autoPlay = true, preservePlaylistContext = true)
+    }
+
+    fun selectPlaylist(playlistId: String?) {
+        val validId = playlistId?.takeIf { id -> _playlists.value.any { it.id == id } }
+        if (_selectedPlaylistId.value != validId) {
+            _selectedPlaylistId.value = validId
+            persistPlaybackSettings(sync = true)
+        }
     }
 
     fun createPlaylist(name: String): Playlist? {
@@ -911,7 +951,11 @@ object AudioPlayerController {
             _activePlaylistId.value = null
             _activePlaylistEntryId.value = null
             shuffledEntryIds = emptyList()
-            persistPlaybackState()
+            persistPlaybackState(sync = true)
+        }
+        if (_selectedPlaylistId.value == playlistId) {
+            _selectedPlaylistId.value = null
+            persistPlaybackSettings(sync = true)
         }
     }
 

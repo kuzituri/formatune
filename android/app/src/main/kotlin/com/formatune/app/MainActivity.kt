@@ -32,6 +32,6 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
-        AudioPlayerController.persistPlaybackState(sync = false)
+        AudioPlayerController.persistPlaybackState(sync = true)
     }
 }

@@ -171,6 +171,4 @@
     <string name="settings_midi_sf2_empty">SoundFont が未設定です。MIDI 再生には .sf2 ファイルを選択してください。</string>
     <string name="settings_midi_sf2_change">SoundFont (.sf2) を変更</string>
     <string name="settings_midi_sf2_select">SoundFont (.sf2) を選択</string>
-    <string name="cd_dismiss_title_preview">曲名表示を閉じる</string>
-    <string name="title_preview_label">曲名</string>
 </resources>

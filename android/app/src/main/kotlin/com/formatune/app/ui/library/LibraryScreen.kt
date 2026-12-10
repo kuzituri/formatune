@@ -1,8 +1,6 @@
 package com.formatune.app.ui.library
 
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -54,8 +52,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -65,6 +62,7 @@ import com.formatune.app.data.BrowserEntry
 import com.formatune.app.data.BrowserLocation
 import com.formatune.app.data.LibraryItem
 import com.formatune.app.data.MusicLibrary
+import com.formatune.app.ui.common.HoldToPreviewTitleBox
 
 @Composable
 fun LibraryScreen(
@@ -85,7 +83,6 @@ fun LibraryScreen(
     onToggleFavorite: (String) -> Unit,
     onAddToPlaylist: (LibraryItem) -> Unit = {},
     onAddAllToPlaylist: (List<LibraryItem>) -> Unit = {},
-    onLongPressItem: (LibraryItem) -> Unit = {},
     onOpenFile: () -> Unit,
     onAddFolder: () -> Unit,
 ) {
@@ -400,7 +397,6 @@ fun LibraryScreen(
                         },
                         onToggleFavorite = { onToggleFavorite(item.id) },
                         onAddToPlaylist = { onAddToPlaylist(item) },
-                        onLongPress = { onLongPressItem(item) },
                     )
                 }
             }
@@ -488,7 +484,6 @@ private fun FolderRowCard(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun TrackRowCard(
     item: LibraryItem,
@@ -499,9 +494,7 @@ private fun TrackRowCard(
     onClick: () -> Unit,
     onToggleFavorite: () -> Unit,
     onAddToPlaylist: () -> Unit,
-    onLongPress: () -> Unit,
 ) {
-    val haptics = LocalHapticFeedback.current
     ElevatedCard(
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.elevatedCardColors(
@@ -511,17 +504,18 @@ private fun TrackRowCard(
                 MaterialTheme.colorScheme.surfaceContainerLow
             },
         ),
-        modifier = Modifier
-            .fillMaxWidth()
-            .combinedClickable(
-                onClick = onClick,
-                onLongClick = {
-                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                    onLongPress()
-                },
-            ),
+        modifier = Modifier.fillMaxWidth(),
     ) {
-        Row(
+        HoldToPreviewTitleBox(
+            title = item.title,
+            subtitle = item.fileName,
+            formatBadge = item.formatBadge,
+            onClick = onClick,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp)),
+        ) {
+            Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 14.dp, vertical = 11.dp),
@@ -610,6 +604,7 @@ private fun TrackRowCard(
                 },
                 modifier = Modifier.size(22.dp),
             )
+        }
         }
     }
 }

@@ -141,7 +141,7 @@ object PlaylistRepository {
         return decodeJson(raw)
     }
 
-    fun savePlaylists(context: Context, playlists: List<Playlist>, sync: Boolean = false) {
+    fun savePlaylists(context: Context, playlists: List<Playlist>, sync: Boolean = true) {
         runCatching {
             val encoded = encodeJson(playlists)
             val editor = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
