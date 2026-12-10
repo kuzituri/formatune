@@ -8,6 +8,8 @@ use formatune_gme_sys as sys;
 use crate::decoder::{capture_triggered_wave, AudioDecoder, CHANNEL_WAVE_SAMPLES};
 use crate::metadata::{DecoderSettings, TrackMetadata};
 
+const GME_CHANNEL_RING_LEN: usize = 1024;
+
 pub struct GmeDecoder {
     emu: *mut sys::Music_Emu,
     sample_rate: u32,
@@ -257,7 +259,7 @@ impl GmeDecoder {
             internal_scope_mode,
             mute_mask: 0,
             multi_scratch: Vec::new(),
-            channel_mono_scratch: vec![Vec::new(); scope_channels],
+            channel_mono_scratch: vec![vec![0.0; GME_CHANNEL_RING_LEN]; scope_channels],
             channel_waves: vec![[0.0; CHANNEL_WAVE_SAMPLES]; total_scope_channels],
             flat_scope_scratch: vec![0.0; total_scope_channels * CHANNEL_WAVE_SAMPLES],
         };
@@ -314,6 +316,9 @@ impl AudioDecoder for GmeDecoder {
         }
         for row in &mut self.channel_waves {
             row.fill(0.0);
+        }
+        for ring in &mut self.channel_mono_scratch {
+            ring.fill(0.0);
         }
         Ok(())
     }
@@ -574,9 +579,15 @@ impl AudioDecoder for GmeDecoder {
         }
 
         let scope_ch = self.channel_waves.len().min(8);
+        let take = frames.min(GME_CHANNEL_RING_LEN);
+        let start_frame = frames - take;
+        let write_off = GME_CHANNEL_RING_LEN - take;
         for buf in &mut self.channel_mono_scratch[..scope_ch] {
-            if buf.len() != frames {
-                buf.resize(frames, 0.0);
+            if buf.len() != GME_CHANNEL_RING_LEN {
+                buf.resize(GME_CHANNEL_RING_LEN, 0.0);
+            }
+            if take < GME_CHANNEL_RING_LEN {
+                buf.copy_within(take..GME_CHANNEL_RING_LEN, 0);
             }
         }
 
@@ -591,15 +602,19 @@ impl AudioDecoder for GmeDecoder {
             out[f * 2] = sum_l.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
             out[f * 2 + 1] = sum_r.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
 
-            for v in 0..scope_ch {
-                let l = self.multi_scratch[base + v * 2] as f32;
-                let r = self.multi_scratch[base + v * 2 + 1] as f32;
-                self.channel_mono_scratch[v][f] = (((l + r) * 0.5) / 32768.0 * 1.8).clamp(-1.0, 1.0);
+            if f >= start_frame {
+                let dst_idx = write_off + (f - start_frame);
+                for v in 0..scope_ch {
+                    let l = self.multi_scratch[base + v * 2] as f32;
+                    let r = self.multi_scratch[base + v * 2 + 1] as f32;
+                    self.channel_mono_scratch[v][dst_idx] =
+                        (((l + r) * 0.5) / 32768.0 * 1.8).clamp(-1.0, 1.0);
+                }
             }
         }
 
         for v in 0..scope_ch {
-            capture_triggered_wave(&self.channel_mono_scratch[v][..frames], &mut self.channel_waves[v]);
+            capture_triggered_wave(&self.channel_mono_scratch[v], &mut self.channel_waves[v]);
         }
 
         Ok(())

@@ -156,16 +156,16 @@ fun ChannelWaveCanvas(
 
         path.rewind()
         val stepX = size.width / (avail - 1).toFloat()
-        val amp = if (isPlaying && !isMuted) size.height * 0.44f else 0f
+        val amp = if (isPlaying && !isMuted) size.height * 0.47f else 0f
 
         var prevX = 0f
-        var prevY = midY - (if (isPlaying && !isMuted) samples[offset].coerceIn(-1f, 1f) else 0f) * amp
+        var prevY = midY - (if (isPlaying && !isMuted) (samples[offset] * 1.45f).coerceIn(-1f, 1f) else 0f) * amp
         path.moveTo(prevX, prevY)
 
         for (i in 1 until avail) {
             val x = i * stepX
             val sample = if (isPlaying && !isMuted) {
-                samples[offset + i].coerceIn(-1f, 1f)
+                (samples[offset + i] * 1.45f).coerceIn(-1f, 1f)
             } else {
                 0f
             }
@@ -368,12 +368,12 @@ fun FullscreenChannelScopeOverlay(
         }
     }
     val cellHeight = when {
-        !isPerChannel -> 150.dp
-        displayCount <= 4 -> 116.dp
-        displayCount <= 8 -> 94.dp
-        displayCount <= 16 -> 80.dp
-        displayCount <= 24 -> 68.dp
-        else -> 58.dp
+        !isPerChannel -> 180.dp
+        displayCount <= 4 -> 136.dp
+        displayCount <= 8 -> 112.dp
+        displayCount <= 16 -> 92.dp
+        displayCount <= 24 -> 78.dp
+        else -> 68.dp
     }
     val anyFiltered = snapshot.voices.any { it.muted || it.solo }
     val activeVoices = snapshot.voices.count { it.active }

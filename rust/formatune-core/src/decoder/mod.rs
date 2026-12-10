@@ -30,13 +30,13 @@ pub fn capture_triggered_wave(src: &[f32], dst: &mut [f32]) {
         dst.fill(0.0);
         return;
     }
-    // Keep window crisp (stride 1..=2) and lock onto the newest rising zero-crossing
-    let stride = (src.len() / (out_len * 4)).clamp(1, 2);
+    // Wide timebase (stride 1..=6) compresses wave cycles horizontally and locks on newest rising edge
+    let stride = (src.len() / (out_len * 2)).clamp(1, 6);
     let window = out_len * stride;
     let search_end = src.len().saturating_sub(window);
     let mut trigger_pos = search_end as f32;
     if search_end > 1 {
-        let search_start = search_end.saturating_sub(384).max(1);
+        let search_start = search_end.saturating_sub(512).max(1);
         let span = &src[search_start - 1..=search_end];
         let mut mean = 0.0f32;
         for &v in span {

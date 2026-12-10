@@ -22,8 +22,8 @@ use crate::metadata::{
     DecoderSettings, EngineSnapshot, LoopMode, PlaybackConfig, SubtrackSummary, TrackMetadata,
 };
 
-const WAVEFORM_PREVIEW_LEN: usize = 128;
-const MASTER_RING_LEN: usize = 1024;
+const WAVEFORM_PREVIEW_LEN: usize = 256;
+const MASTER_RING_LEN: usize = 2048;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DecoderKind {

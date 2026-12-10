@@ -266,7 +266,13 @@ fun PlayerScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(if (vizMode == VisualizerMode.CHANNELS) 164.dp else 128.dp)
+                        .height(
+                            when (vizMode) {
+                                VisualizerMode.OSCILLOSCOPE -> 188.dp
+                                VisualizerMode.CHANNELS -> 196.dp
+                                VisualizerMode.SPECTRUM -> 148.dp
+                            },
+                        )
                         .clip(RoundedCornerShape(18.dp))
                         .background(MaterialTheme.colorScheme.surfaceContainerLowest)
                         .clickable {
@@ -282,7 +288,7 @@ fun PlayerScreen(
                             isPlaying = snapshot.isPlaying,
                             modifier = Modifier
                                 .fillMaxSize()
-                                .padding(horizontal = 8.dp, vertical = 14.dp),
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
                         )
                         VisualizerMode.CHANNELS -> InlineChannelScopesGrid(
                             snapshot = snapshot,
@@ -763,7 +769,7 @@ private fun OscilloscopeCanvas(
 ) {
     val lineColor = MaterialTheme.colorScheme.primary
     val guideColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
-    val samples = remember { FloatArray(128) }
+    val samples = remember { FloatArray(256) }
     val path = remember { Path() }
     var frameTick by remember { mutableLongStateOf(0L) }
 
@@ -794,15 +800,15 @@ private fun OscilloscopeCanvas(
         if (samples.size < 2) return@Canvas
         path.rewind()
         val stepX = size.width / (samples.size - 1).toFloat()
-        val amp = if (isPlaying) size.height * 0.44f else size.height * 0.08f
+        val amp = if (isPlaying) size.height * 0.47f else size.height * 0.06f
 
         var prevX = 0f
-        var prevY = midY - (if (isPlaying) samples[0].coerceIn(-1f, 1f) else 0f) * amp
+        var prevY = midY - (if (isPlaying) (samples[0] * 1.85f).coerceIn(-1f, 1f) else 0f) * amp
         path.moveTo(prevX, prevY)
 
         for (i in 1 until samples.size) {
             val x = i * stepX
-            val sample = if (isPlaying) samples[i].coerceIn(-1f, 1f) else 0f
+            val sample = if (isPlaying) (samples[i] * 1.85f).coerceIn(-1f, 1f) else 0f
             val y = midY - sample * amp
             val midX = (prevX + x) * 0.5f
             val ctrlMidY = (prevY + y) * 0.5f
@@ -816,7 +822,7 @@ private fun OscilloscopeCanvas(
             path = path,
             color = lineColor,
             style = Stroke(
-                width = 4.5f,
+                width = 3.2f,
                 cap = StrokeCap.Round,
                 join = StrokeJoin.Round,
             ),
