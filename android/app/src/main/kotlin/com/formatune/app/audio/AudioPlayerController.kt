@@ -7,6 +7,7 @@ import android.media.AudioFormat
 import android.media.AudioTrack
 import android.net.Uri
 import android.os.Process
+import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import com.formatune.app.data.BrowserEntry
 import com.formatune.app.data.BrowserLocation
@@ -112,6 +113,9 @@ object AudioPlayerController {
 
     private val channelScopeActive = AtomicBoolean(false)
     private val uiVisible = AtomicBoolean(true)
+    private val mediaSessionSyncLock = Any()
+    private val mediaSessionSyncTracker = MediaSessionSyncTracker()
+    private val playbackSyncEpoch = AtomicLong(0L)
 
     fun fillWaveform(outBuf: FloatArray): Int =
         if (::engine.isInitialized) engine.getWaveform(outBuf) else 0
@@ -627,12 +631,11 @@ object AudioPlayerController {
         persistPlaybackSettings(sync = sync)
     }
 
-    private fun persistPlaybackPositionOnly() {
+    private fun persistPlaybackPositionOnly(posMs: Long = engine.getPositionMs()) {
         if (!::appContext.isInitialized || !::engine.isInitialized) return
         val item = currentItem ?: return
         val snap = _snapshot.value
         if (!snap.loaded) return
-        val posMs = engine.getPositionMs()
         val subIdx = snap.metadata.trackIndex
         val plId = _activePlaylistId.value
         val plEntryId = _activePlaylistEntryId.value
@@ -944,6 +947,10 @@ object AudioPlayerController {
         }
         val snap = engine.getSnapshot()
         _snapshot.value = snap
+        synchronized(mediaSessionSyncLock) {
+            playbackSyncEpoch.incrementAndGet()
+            mediaSessionSyncTracker.reset()
+        }
         persistPlaybackState(sync = true)
     }
 
@@ -1207,19 +1214,27 @@ object AudioPlayerController {
 
     fun setPitchSemitones(semitones: Double) {
         engine.setPitchSemitones(semitones)
-        _snapshot.value = engine.getSnapshot()
+        val snap = engine.getSnapshot()
+        _snapshot.value = snap
+        if (snap.config.linkTempoPitch) {
+            updateForegroundService(snap)
+        }
         persistPlaybackSettings()
     }
 
     fun setLinkTempoPitch(linked: Boolean) {
         engine.setLinkTempoPitch(linked)
-        _snapshot.value = engine.getSnapshot()
+        val snap = engine.getSnapshot()
+        _snapshot.value = snap
+        updateForegroundService(snap)
         persistPlaybackSettings()
     }
 
     fun resetTempoPitch() {
         engine.resetTempoPitch()
-        _snapshot.value = engine.getSnapshot()
+        val snap = engine.getSnapshot()
+        _snapshot.value = snap
+        updateForegroundService(snap)
         persistPlaybackSettings()
     }
 
@@ -1249,7 +1264,9 @@ object AudioPlayerController {
 
     fun setFadeSecs(secs: Int) {
         engine.setFadeSecs(secs)
-        _snapshot.value = engine.getSnapshot()
+        val snap = engine.getSnapshot()
+        _snapshot.value = snap
+        updateForegroundService(snap)
         persistPlaybackSettings()
     }
 
@@ -1337,11 +1354,13 @@ object AudioPlayerController {
     }
 
     private fun <T> withAudioFlush(block: () -> T): T {
+        playbackSyncEpoch.incrementAndGet()
         audioSuspended.set(true)
         pauseAndFlushAudioTrack()
         return try {
             block()
         } finally {
+            playbackSyncEpoch.incrementAndGet()
             if (::engine.isInitialized && engine.getSnapshot().isPlaying) {
                 playAudioTrackIfNeeded()
             } else {
@@ -1501,10 +1520,12 @@ object AudioPlayerController {
                 }
                 delay(intervalMs)
                 if (!::engine.isInitialized) continue
+                val epochBefore = playbackSyncEpoch.get()
                 if (visible) {
                     val snap = engine.getSnapshot()
                     _snapshot.value = snap
                     if (snap.isPlaying) {
+                        syncMediaSessionPositionIfNeeded(snap, epochBefore)
                         elapsedSincePersistMs += intervalMs
                         if (elapsedSincePersistMs >= 3000L) {
                             elapsedSincePersistMs = 0L
@@ -1512,10 +1533,13 @@ object AudioPlayerController {
                         }
                     }
                 } else if (_snapshot.value.isPlaying) {
+                    val rawPosMs = engine.getPositionMs()
+                    val bgSnap = _snapshot.value.copy(positionMs = rawPosMs)
+                    syncMediaSessionPositionIfNeeded(bgSnap, epochBefore)
                     elapsedSincePersistMs += intervalMs
                     if (elapsedSincePersistMs >= 5000L) {
                         elapsedSincePersistMs = 0L
-                        persistPlaybackPositionOnly()
+                        persistPlaybackPositionOnly(rawPosMs)
                     }
                     elapsedSinceWakeLockRefreshMs += intervalMs
                     if (elapsedSinceWakeLockRefreshMs >= 10 * 60 * 1000L) {
@@ -1527,11 +1551,37 @@ object AudioPlayerController {
         }
     }
 
+    private fun syncMediaSessionPositionIfNeeded(snap: EngineSnapshot, epochBefore: Long) {
+        if (!::appContext.isInitialized || !snap.loaded || !snap.isPlaying) return
+        val svc = FormatunePlaybackService.activeInstance
+        val now = SystemClock.elapsedRealtime()
+        val action = synchronized(mediaSessionSyncLock) {
+            if (playbackSyncEpoch.get() != epochBefore) {
+                MediaSessionSyncAction.NONE
+            } else {
+                mediaSessionSyncTracker.evaluateTick(
+                    snapshot = snap,
+                    nowElapsedMs = now,
+                    serviceReady = svc != null,
+                )
+            }
+        }
+        when (action) {
+            MediaSessionSyncAction.NONE -> Unit
+            MediaSessionSyncAction.POSITION_ONLY -> svc?.syncPlaybackPosition(snap)
+            MediaSessionSyncAction.FULL_SYNC -> updateForegroundService(snap)
+        }
+    }
+
     fun shutdownForTaskKill(context: Context) {
         if (!::appContext.isInitialized) {
             appContext = context.applicationContext
         }
         persistPlaybackState(sync = true)
+        synchronized(mediaSessionSyncLock) {
+            playbackSyncEpoch.incrementAndGet()
+            mediaSessionSyncTracker.reset()
+        }
         running.set(false)
         audioSuspended.set(true)
         if (::engine.isInitialized) {
@@ -1556,6 +1606,11 @@ object AudioPlayerController {
 
     private fun updateForegroundService(snap: EngineSnapshot) {
         if (!::appContext.isInitialized) return
+        val now = SystemClock.elapsedRealtime()
+        synchronized(mediaSessionSyncLock) {
+            playbackSyncEpoch.incrementAndGet()
+            mediaSessionSyncTracker.recordFullSync(snap, now)
+        }
         val svc = FormatunePlaybackService.activeInstance
         if (snap.isPlaying) {
             if (svc != null && FormatunePlaybackService.isInForeground) {

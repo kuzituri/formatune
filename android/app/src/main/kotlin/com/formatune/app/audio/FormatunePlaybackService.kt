@@ -41,6 +41,7 @@ class FormatunePlaybackService : Service() {
     private var cachedThemeColorArgb: Int = 0
     private var solidThemeBitmap: Bitmap? = null
     private var noisyReceiverRegistered = false
+    private var lastSyncedMetadataDurationMs: Long = -1L
 
     private val noisyReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -164,6 +165,7 @@ class FormatunePlaybackService : Service() {
         runCatching { solidThemeBitmap?.recycle() }
         solidThemeBitmap = null
         cachedThemeColorArgb = 0
+        lastSyncedMetadataDurationMs = -1L
 
         if (!stoppedByUserAction) {
             terminateAppForTaskKill()
@@ -187,6 +189,7 @@ class FormatunePlaybackService : Service() {
         }
 
         val (posMs, durationMs) = computeSeekTimeline(snap)
+        lastSyncedMetadataDurationMs = durationMs
         val title = snap.metadata.song.ifBlank { snap.fileName.ifBlank { "Formatune" } }
         val artistLine = buildArtistSubtitle(snap)
         val album = snap.metadata.game.ifBlank { snap.metadata.system }
@@ -212,15 +215,7 @@ class FormatunePlaybackService : Service() {
             0f
         }
         val playbackState = PlaybackState.Builder()
-            .setActions(
-                PlaybackState.ACTION_PLAY or
-                    PlaybackState.ACTION_PAUSE or
-                    PlaybackState.ACTION_PLAY_PAUSE or
-                    PlaybackState.ACTION_SKIP_TO_PREVIOUS or
-                    PlaybackState.ACTION_SKIP_TO_NEXT or
-                    PlaybackState.ACTION_SEEK_TO or
-                    PlaybackState.ACTION_STOP,
-            )
+            .setActions(MEDIA_SESSION_ACTIONS)
             .setState(state, posMs, speed)
             .build()
         mediaSession.setPlaybackState(playbackState)
@@ -246,6 +241,25 @@ class FormatunePlaybackService : Service() {
                 }
             }
         }
+    }
+
+    fun syncPlaybackPosition(snap: EngineSnapshot) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { syncPlaybackPosition(snap) }
+            return
+        }
+        if (!::mediaSession.isInitialized || !snap.loaded || !snap.isPlaying) return
+        val (posMs, durationMs) = computeSeekTimeline(snap)
+        if (lastSyncedMetadataDurationMs != durationMs) {
+            syncWithSnapshot(snap)
+            return
+        }
+        val speed = snap.config.tempo.toFloat().coerceIn(0.25f, 4.0f)
+        val playbackState = PlaybackState.Builder()
+            .setActions(MEDIA_SESSION_ACTIONS)
+            .setState(PlaybackState.STATE_PLAYING, posMs, speed)
+            .build()
+        mediaSession.setPlaybackState(playbackState)
     }
 
     fun refreshWakeLockIfPlaying() {
@@ -459,6 +473,14 @@ class FormatunePlaybackService : Service() {
         const val CHANNEL_ID = "formatune_playback"
         const val NOTIFICATION_ID = 1001
         private const val WAKE_LOCK_TIMEOUT_MS = 30L * 60L * 1000L // 30 min, refreshed while playing
+        private const val MEDIA_SESSION_ACTIONS =
+            PlaybackState.ACTION_PLAY or
+                PlaybackState.ACTION_PAUSE or
+                PlaybackState.ACTION_PLAY_PAUSE or
+                PlaybackState.ACTION_SKIP_TO_PREVIOUS or
+                PlaybackState.ACTION_SKIP_TO_NEXT or
+                PlaybackState.ACTION_SEEK_TO or
+                PlaybackState.ACTION_STOP
         const val ACTION_SYNC = "com.formatune.app.action.SYNC"
         const val ACTION_PLAY_PAUSE = "com.formatune.app.action.PLAY_PAUSE"
         const val ACTION_PREV = "com.formatune.app.action.PREV"

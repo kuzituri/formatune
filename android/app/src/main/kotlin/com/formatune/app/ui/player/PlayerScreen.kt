@@ -89,6 +89,7 @@ import com.formatune.app.R
 import com.formatune.app.audio.AudioPlayerController
 import com.formatune.app.audio.EngineSnapshot
 import com.formatune.app.audio.LoopMode
+import com.formatune.app.audio.computeSeekTimelineState
 import com.formatune.app.ui.common.HoldToPreviewTitleBox
 import java.util.Locale
 
@@ -901,31 +902,8 @@ private fun SpectrumCanvas(
  * (intro + loopLength when loop metadata exists, otherwise 0..duration).
  */
 fun computeSeekTimeline(snapshot: EngineSnapshot): Pair<Long, Long> {
-    val isInfinite = snapshot.config.loopMode == LoopMode.INFINITE
-    val introMs = snapshot.metadata.introLengthMs ?: 0L
-    val loopLenMs = snapshot.metadata.loopLengthMs?.takeIf { it > 0L }
-
-    val durationMs = if (isInfinite && loopLenMs != null) {
-        (introMs + loopLenMs).coerceAtLeast(1_000L)
-    } else {
-        snapshot.effectiveDurationMs.coerceAtLeast(1_000L)
-    }
-
-    val posMs = if (isInfinite) {
-        if (loopLenMs != null) {
-            if (snapshot.positionMs < introMs) {
-                snapshot.positionMs
-            } else {
-                introMs + ((snapshot.positionMs - introMs) % loopLenMs)
-            }
-        } else {
-            snapshot.positionMs % durationMs
-        }
-    } else {
-        snapshot.positionMs.coerceIn(0L, durationMs)
-    }
-
-    return posMs to durationMs
+    val state = computeSeekTimelineState(snapshot)
+    return state.positionMs to state.durationMs
 }
 
 fun formatTimeMs(ms: Long): String {
