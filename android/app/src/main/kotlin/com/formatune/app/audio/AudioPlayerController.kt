@@ -30,12 +30,15 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.locks.ReentrantLock
 
 object AudioPlayerController {
     private const val SAMPLE_RATE = 44_100
-    private const val CHUNK_FRAMES = 256 // ~5.8ms stereo buffer (~172 Hz audio cadence for VSYNC scopes)
+    private const val FG_CHUNK_FRAMES = 256 // ~5.8ms stereo buffer (~172 Hz audio cadence for VSYNC scopes)
+    private const val BG_CHUNK_FRAMES = 1024 // ~23.2ms stereo buffer in background to cut JNI/mutex overhead
     private const val PLAYER_PREFS_NAME = "formatune_player_prefs"
     private const val KEY_PLAYER_SETTINGS = "player_settings_json"
     private const val KEY_LAST_TRACK = "last_track_json"
@@ -89,7 +92,16 @@ object AudioPlayerController {
 
     private lateinit var appContext: Context
     private lateinit var engine: NativeEngine
+    @Volatile
     private var audioTrack: AudioTrack? = null
+    private val audioTrackLock = Any()
+    private val audioWakeLock = ReentrantLock()
+    private val audioWakeCond = audioWakeLock.newCondition()
+    private val audioSuspended = AtomicBoolean(false)
+    @Volatile
+    private var fgBufferFrames: Int = 4410
+    @Volatile
+    private var bgBufferFrames: Int = 11025
     private var audioThread: Thread? = null
     private var tickerJob: Job? = null
     @Volatile
@@ -118,7 +130,16 @@ object AudioPlayerController {
     }
 
     fun setUiVisible(visible: Boolean) {
-        uiVisible.set(visible)
+        val prev = uiVisible.getAndSet(visible)
+        if (prev == visible) return
+        synchronized(audioTrackLock) {
+            audioTrack?.let { trk -> applyAudioTrackBufferSize(trk, visible) }
+        }
+        if (visible && ::engine.isInitialized) {
+            scope.launch(Dispatchers.Default) {
+                _snapshot.value = engine.getSnapshot()
+            }
+        }
     }
 
     fun getNotificationThemeColor(): Int = notificationThemeColorArgb
@@ -606,6 +627,66 @@ object AudioPlayerController {
         persistPlaybackSettings(sync = sync)
     }
 
+    private fun persistPlaybackPositionOnly() {
+        if (!::appContext.isInitialized || !::engine.isInitialized) return
+        val item = currentItem ?: return
+        val snap = _snapshot.value
+        if (!snap.loaded) return
+        val posMs = engine.getPositionMs()
+        val subIdx = snap.metadata.trackIndex
+        val plId = _activePlaylistId.value
+        val plEntryId = _activePlaylistEntryId.value
+        val state = when (val src = item.source) {
+            is LibraryItem.Source.BuiltinDemo -> PersistedTrackState(
+                id = item.id,
+                title = item.title,
+                subtitle = item.subtitle,
+                fileName = item.fileName,
+                formatBadge = item.formatBadge,
+                sourceType = "demo",
+                subtrackIndex = subIdx,
+                positionMs = posMs,
+                activePlaylistId = plId,
+                activePlaylistEntryId = plEntryId,
+            )
+            is LibraryItem.Source.AssetSample -> PersistedTrackState(
+                id = item.id,
+                title = item.title,
+                subtitle = item.subtitle,
+                fileName = item.fileName,
+                formatBadge = item.formatBadge,
+                sourceType = "asset",
+                assetPath = src.assetPath,
+                subtrackIndex = subIdx,
+                positionMs = posMs,
+                activePlaylistId = plId,
+                activePlaylistEntryId = plEntryId,
+            )
+            is LibraryItem.Source.ContentUri -> PersistedTrackState(
+                id = item.id,
+                title = item.title,
+                subtitle = item.subtitle,
+                fileName = item.fileName,
+                formatBadge = item.formatBadge,
+                sourceType = "content",
+                uri = src.uri.toString(),
+                treeUri = src.treeUri?.toString(),
+                parentDocumentId = src.parentDocumentId,
+                subtrackIndex = subIdx,
+                positionMs = posMs,
+                activePlaylistId = plId,
+                activePlaylistEntryId = plEntryId,
+            )
+        }
+        runCatching {
+            val encoded = persistJson.encodeToString(state)
+            appContext.getSharedPreferences(PLAYER_PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_LAST_TRACK, encoded)
+                .apply()
+        }
+    }
+
     private fun restoreLastTrackOrDemo() {
         val raw = appContext.getSharedPreferences(PLAYER_PREFS_NAME, Context.MODE_PRIVATE)
             .getString(KEY_LAST_TRACK, null)
@@ -743,34 +824,33 @@ object AudioPlayerController {
 
                 loadMutex.withLock {
                     if (loadGeneration.get() != gen) return@withLock
-                    val result: Result<EngineSnapshot> = when (item.source) {
-                        is LibraryItem.Source.BuiltinDemo -> engine.loadDemo()
-                        is LibraryItem.Source.AssetSample -> {
-                            @Suppress("UNCHECKED_CAST")
-                            val byteRes = prefetched as Result<ByteArray>
-                            byteRes.fold(
-                                onSuccess = { bytes -> engine.loadBytes(bytes, item.fileName) },
-                                onFailure = { err -> Result.failure(err) },
-                            )
+                    val result: Result<EngineSnapshot> = withAudioFlush {
+                        val loadRes: Result<EngineSnapshot> = when (item.source) {
+                            is LibraryItem.Source.BuiltinDemo -> engine.loadDemo()
+                            is LibraryItem.Source.AssetSample -> {
+                                @Suppress("UNCHECKED_CAST")
+                                val byteRes = prefetched as Result<ByteArray>
+                                byteRes.fold(
+                                    onSuccess = { bytes -> engine.loadBytes(bytes, item.fileName) },
+                                    onFailure = { err -> Result.failure(err) },
+                                )
+                            }
+                            is LibraryItem.Source.ContentUri -> {
+                                @Suppress("UNCHECKED_CAST")
+                                val pairRes = prefetched as Result<Pair<ByteArray, Map<String, ByteArray>?>>
+                                pairRes.fold(
+                                    onSuccess = { (bytes, libs) ->
+                                        if (libs != null) {
+                                            engine.loadBytesWithLibs(bytes, item.fileName, libs)
+                                        } else {
+                                            engine.loadBytes(bytes, item.fileName)
+                                        }
+                                    },
+                                    onFailure = { err -> Result.failure(err) },
+                                )
+                            }
                         }
-                        is LibraryItem.Source.ContentUri -> {
-                            @Suppress("UNCHECKED_CAST")
-                            val pairRes = prefetched as Result<Pair<ByteArray, Map<String, ByteArray>?>>
-                            pairRes.fold(
-                                onSuccess = { (bytes, libs) ->
-                                    if (libs != null) {
-                                        engine.loadBytesWithLibs(bytes, item.fileName, libs)
-                                    } else {
-                                        engine.loadBytes(bytes, item.fileName)
-                                    }
-                                },
-                                onFailure = { err -> Result.failure(err) },
-                            )
-                        }
-                    }
-
-                    result.fold(
-                        onSuccess = {
+                        if (loadRes.isSuccess) {
                             val targetSub = item.subtrackIndex
                             if (targetSub != null && targetSub > 0) {
                                 engine.selectTrack(targetSub)
@@ -778,6 +858,13 @@ object AudioPlayerController {
                             if (initialPositionMs > 0L) {
                                 engine.seekMs(initialPositionMs)
                             }
+                            engine.setPlaying(autoPlay)
+                        }
+                        loadRes
+                    }
+
+                    result.fold(
+                        onSuccess = {
                             currentItem = item
                             _activeLibraryId.value = item.id
                             if (!preservePlaylistContext) {
@@ -785,7 +872,6 @@ object AudioPlayerController {
                                 _activePlaylistEntryId.value = null
                                 shuffledEntryIds = emptyList()
                             }
-                            engine.setPlaying(autoPlay)
                             val snap = engine.getSnapshot()
                             _snapshot.value = snap
                             _statusMessage.value = null
@@ -830,11 +916,21 @@ object AudioPlayerController {
         }
         if (current.isPlaying == playing) {
             if (playing) {
+                playAudioTrackIfNeeded()
+                wakeAudioThread()
                 updateForegroundService(current)
             }
             return
         }
-        engine.setPlaying(playing)
+        if (playing) {
+            engine.setPlaying(true)
+            playAudioTrackIfNeeded()
+            wakeAudioThread()
+        } else {
+            withAudioFlush {
+                engine.setPlaying(false)
+            }
+        }
         val snap = engine.getSnapshot()
         _snapshot.value = snap
         updateForegroundService(snap)
@@ -843,14 +939,18 @@ object AudioPlayerController {
 
     fun stopPlaybackFromNotification() {
         if (!::engine.isInitialized) return
-        engine.setPlaying(false)
+        withAudioFlush {
+            engine.setPlaying(false)
+        }
         val snap = engine.getSnapshot()
         _snapshot.value = snap
         persistPlaybackState(sync = true)
     }
 
     fun selectSubtrack(index: Int) {
-        engine.selectTrack(index).onSuccess { snap ->
+        withAudioFlush {
+            engine.selectTrack(index)
+        }.onSuccess { snap ->
             _snapshot.value = snap
             updateForegroundService(snap)
             persistPlaybackState()
@@ -1073,7 +1173,9 @@ object AudioPlayerController {
     }
 
     fun seekMs(ms: Long) {
-        engine.seekMs(ms.coerceAtLeast(0L))
+        withAudioFlush {
+            engine.seekMs(ms.coerceAtLeast(0L))
+        }
         val snap = engine.getSnapshot()
         _snapshot.value = snap
         updateForegroundService(snap)
@@ -1168,14 +1270,23 @@ object AudioPlayerController {
         _statusMessage.value = null
     }
 
-    private fun startAudioThread() {
-        if (!running.compareAndSet(false, true)) return
+    private fun applyAudioTrackBufferSize(track: AudioTrack, visible: Boolean) {
+        if (track.state != AudioTrack.STATE_INITIALIZED) return
+        val targetFrames = if (visible) fgBufferFrames else bgBufferFrames
+        runCatching {
+            track.setBufferSizeInFrames(targetFrames)
+        }
+    }
 
-        val minBuf = AudioTrack.getMinBufferSize(
+    private fun createAudioTrack(): AudioTrack {
+        val minBufBytes = AudioTrack.getMinBufferSize(
             SAMPLE_RATE,
             AudioFormat.CHANNEL_OUT_STEREO,
             AudioFormat.ENCODING_PCM_16BIT,
-        ).coerceAtLeast(CHUNK_FRAMES * 8)
+        ).coerceAtLeast(FG_CHUNK_FRAMES * 8)
+        val minFrames = (minBufBytes / 4).coerceAtLeast(FG_CHUNK_FRAMES)
+        // Allocate >= 250ms (and >= 6x minBuf) capacity for resilient background playback
+        val capacityBytes = maxOf(minBufBytes * 6, (SAMPLE_RATE / 4) * 4)
 
         val track = AudioTrack.Builder()
             .setAudioAttributes(
@@ -1191,41 +1302,154 @@ object AudioPlayerController {
                     .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
                     .build(),
             )
-            .setBufferSizeInBytes(minBuf)
+            .setBufferSizeInBytes(capacityBytes)
             .setTransferMode(AudioTrack.MODE_STREAM)
-            .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
+            .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_NONE)
             .build()
 
-        audioTrack = track
-        track.play()
+        val capacityFrames = track.bufferCapacityInFrames.coerceAtLeast(minFrames)
+        fgBufferFrames = maxOf(minFrames * 2, SAMPLE_RATE / 10).coerceIn(1, capacityFrames)
+        bgBufferFrames = capacityFrames
+        applyAudioTrackBufferSize(track, uiVisible.get())
+        return track
+    }
+
+    private fun pauseAndFlushAudioTrack() {
+        synchronized(audioTrackLock) {
+            audioTrack?.let { trk ->
+                if (trk.state == AudioTrack.STATE_INITIALIZED) {
+                    runCatching { trk.pause() }
+                    runCatching { trk.flush() }
+                }
+            }
+        }
+    }
+
+    private fun playAudioTrackIfNeeded() {
+        synchronized(audioTrackLock) {
+            audioTrack?.let { trk ->
+                if (trk.state == AudioTrack.STATE_INITIALIZED && trk.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                    runCatching { trk.flush() }
+                    runCatching { trk.play() }
+                }
+            }
+        }
+    }
+
+    private fun <T> withAudioFlush(block: () -> T): T {
+        audioSuspended.set(true)
+        pauseAndFlushAudioTrack()
+        return try {
+            block()
+        } finally {
+            if (::engine.isInitialized && engine.getSnapshot().isPlaying) {
+                playAudioTrackIfNeeded()
+            } else {
+                pauseAndFlushAudioTrack()
+            }
+            audioSuspended.set(false)
+            wakeAudioThread()
+        }
+    }
+
+    private fun wakeAudioThread() {
+        audioWakeLock.lock()
+        try {
+            audioWakeCond.signalAll()
+        } finally {
+            audioWakeLock.unlock()
+        }
+    }
+
+    private fun waitAudioSignal(timeoutMs: Long) {
+        audioWakeLock.lock()
+        try {
+            audioWakeCond.await(timeoutMs, TimeUnit.MILLISECONDS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        } finally {
+            audioWakeLock.unlock()
+        }
+    }
+
+    private fun rebuildAudioTrackOnError() {
+        synchronized(audioTrackLock) {
+            audioTrack?.let { old ->
+                runCatching { old.pause() }
+                runCatching { old.flush() }
+                runCatching { old.stop() }
+                runCatching { old.release() }
+            }
+            audioTrack = runCatching {
+                createAudioTrack().also { trk ->
+                    if (::engine.isInitialized && engine.getSnapshot().isPlaying) {
+                        trk.play()
+                    }
+                }
+            }.getOrNull()
+        }
+    }
+
+    private fun startAudioThread() {
+        if (!running.compareAndSet(false, true)) return
+
+        synchronized(audioTrackLock) {
+            audioTrack = createAudioTrack()
+        }
 
         audioThread = Thread({
-            Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
-            val pcm = ShortArray(CHUNK_FRAMES * 2)
+            try {
+                Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
+            } catch (_: Throwable) {
+                Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
+            }
+            val fgPcm = ShortArray(FG_CHUNK_FRAMES * 2)
+            val bgPcm = ShortArray(BG_CHUNK_FRAMES * 2)
 
             while (running.get()) {
-                val status = engine.renderPcm(pcm)
+                if (audioSuspended.get()) {
+                    waitAudioSignal(15)
+                    continue
+                }
+                val visible = uiVisible.get()
+                val pcm = if (visible) fgPcm else bgPcm
+                val status = engine.renderPcm(pcm, vizEnabled = visible)
+                if (audioSuspended.get()) {
+                    continue
+                }
                 when (status) {
                     NativeEngine.STATUS_PLAYING -> {
-                        track.write(pcm, 0, pcm.size, AudioTrack.WRITE_BLOCKING)
+                        val trk = audioTrack
+                        if (trk == null || trk.state != AudioTrack.STATE_INITIALIZED) {
+                            waitAudioSignal(25)
+                        } else {
+                            val written = trk.write(pcm, 0, pcm.size, AudioTrack.WRITE_BLOCKING)
+                            if (written < 0) {
+                                if (written == AudioTrack.ERROR_DEAD_OBJECT) {
+                                    rebuildAudioTrackOnError()
+                                } else {
+                                    waitAudioSignal(10)
+                                }
+                            }
+                        }
                     }
                     NativeEngine.STATUS_TRACK_ENDED -> {
                         // Immediately pause engine so the audio thread won't re-emit STATUS_TRACK_ENDED
                         // while the next file/track loads asynchronously on Dispatchers.IO.
                         engine.setPlaying(false)
-                        track.write(pcm, 0, pcm.size, AudioTrack.WRITE_BLOCKING)
+                        val trk = audioTrack
+                        if (trk != null && trk.state == AudioTrack.STATE_INITIALIZED) {
+                            trk.write(pcm, 0, pcm.size, AudioTrack.WRITE_BLOCKING)
+                        }
                         onTrackEnded()
                     }
                     else -> {
-                        try {
-                            Thread.sleep(25)
-                        } catch (_: InterruptedException) {
-                            break
-                        }
+                        waitAudioSignal(50)
                     }
                 }
             }
         }, "FormatuneAudioThread").apply {
+            priority = Thread.MAX_PRIORITY
             isDaemon = true
             start()
         }
@@ -1238,6 +1462,7 @@ object AudioPlayerController {
         if (snap.metadata.trackIndex + 1 < snap.metadata.trackCount) {
             engine.selectTrack(snap.metadata.trackIndex + 1)
             engine.setPlaying(true)
+            playAudioTrackIfNeeded()
             trackEndTransitioning.set(false)
             val updated = engine.getSnapshot()
             _snapshot.value = updated
@@ -1252,6 +1477,7 @@ object AudioPlayerController {
             } else {
                 engine.selectTrack(0)
                 engine.setPlaying(true)
+                playAudioTrackIfNeeded()
                 trackEndTransitioning.set(false)
                 val updated = engine.getSnapshot()
                 _snapshot.value = updated
@@ -1265,22 +1491,36 @@ object AudioPlayerController {
         tickerJob?.cancel()
         tickerJob = scope.launch {
             var elapsedSincePersistMs = 0L
+            var elapsedSinceWakeLockRefreshMs = 0L
             while (true) {
                 val visible = uiVisible.get()
                 val intervalMs = when {
-                    !visible -> 250L
+                    !visible -> 1000L
                     _snapshot.value.isPlaying -> 150L
                     else -> 200L
                 }
                 delay(intervalMs)
                 if (!::engine.isInitialized) continue
-                val snap = engine.getSnapshot()
-                _snapshot.value = snap
-                if (snap.isPlaying) {
+                if (visible) {
+                    val snap = engine.getSnapshot()
+                    _snapshot.value = snap
+                    if (snap.isPlaying) {
+                        elapsedSincePersistMs += intervalMs
+                        if (elapsedSincePersistMs >= 3000L) {
+                            elapsedSincePersistMs = 0L
+                            persistPlaybackState()
+                        }
+                    }
+                } else if (_snapshot.value.isPlaying) {
                     elapsedSincePersistMs += intervalMs
-                    if (elapsedSincePersistMs >= 3000L) {
+                    if (elapsedSincePersistMs >= 5000L) {
                         elapsedSincePersistMs = 0L
-                        persistPlaybackState()
+                        persistPlaybackPositionOnly()
+                    }
+                    elapsedSinceWakeLockRefreshMs += intervalMs
+                    if (elapsedSinceWakeLockRefreshMs >= 10 * 60 * 1000L) {
+                        elapsedSinceWakeLockRefreshMs = 0L
+                        FormatunePlaybackService.activeInstance?.refreshWakeLockIfPlaying()
                     }
                 }
             }
@@ -1293,20 +1533,24 @@ object AudioPlayerController {
         }
         persistPlaybackState(sync = true)
         running.set(false)
+        audioSuspended.set(true)
         if (::engine.isInitialized) {
             runCatching { engine.setPlaying(false) }
         }
         tickerJob?.cancel()
         tickerJob = null
+        wakeAudioThread()
         audioThread?.interrupt()
         audioThread = null
-        audioTrack?.let { trk ->
-            runCatching { trk.pause() }
-            runCatching { trk.flush() }
-            runCatching { trk.stop() }
-            runCatching { trk.release() }
+        synchronized(audioTrackLock) {
+            audioTrack?.let { trk ->
+                runCatching { trk.pause() }
+                runCatching { trk.flush() }
+                runCatching { trk.stop() }
+                runCatching { trk.release() }
+            }
+            audioTrack = null
         }
-        audioTrack = null
         initialized.set(false)
     }
 

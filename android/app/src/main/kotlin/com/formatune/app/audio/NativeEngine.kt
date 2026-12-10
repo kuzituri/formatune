@@ -94,7 +94,10 @@ class NativeEngine(sampleRate: Int = 44_100) {
      * Renders stereo interleaved PCM samples into [outBuf].
      * Returns 0 = Paused, 1 = Playing, 2 = TrackEnded.
      */
-    fun renderPcm(outBuf: ShortArray): Int = nativeRenderPcm(handle, outBuf)
+    fun renderPcm(outBuf: ShortArray, vizEnabled: Boolean = true): Int =
+        nativeRenderPcm(handle, outBuf, vizEnabled)
+
+    fun getPositionMs(): Long = nativeGetPositionMs(handle)
 
     fun getSnapshot(): EngineSnapshot {
         val raw = nativeGetSnapshotJson(handle)
@@ -171,7 +174,12 @@ class NativeEngine(sampleRate: Int = 44_100) {
         @JvmStatic private external fun nativeSetDefaultLengthSecs(handle: Long, secs: Int)
         @JvmStatic private external fun nativeSetFadeSecs(handle: Long, secs: Int)
         @JvmStatic private external fun nativeSetStereoDepth(handle: Long, depth: Double)
-        @JvmStatic private external fun nativeRenderPcm(handle: Long, outBuf: ShortArray): Int
+        @JvmStatic private external fun nativeRenderPcm(
+            handle: Long,
+            outBuf: ShortArray,
+            vizEnabled: Boolean,
+        ): Int
+        @JvmStatic private external fun nativeGetPositionMs(handle: Long): Long
         @JvmStatic private external fun nativeGetSnapshotJson(handle: Long): String
         @JvmStatic private external fun nativeGetWaveform(handle: Long, outBuf: FloatArray): Int
         @JvmStatic private external fun nativeGetSpectrum(handle: Long, outBuf: FloatArray): Int

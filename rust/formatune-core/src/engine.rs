@@ -636,8 +636,15 @@ impl FormatuneEngine {
 
     // --- Audio Render ---
 
-    /// Renders stereo interleaved 16-bit PCM into `out`.
+    /// Renders stereo interleaved 16-bit PCM into `out` and updates visualization buffers.
     pub fn render_pcm(&mut self, out: &mut [i16]) -> RenderStatus {
+        self.render_pcm_with_viz(out, true)
+    }
+
+    /// Renders stereo interleaved 16-bit PCM into `out`.
+    /// When `update_viz` is `false` (e.g. during background playback), skips oscilloscope
+    /// trigger capture, per-channel waveform extraction, and 24-band DFT computation.
+    pub fn render_pcm_with_viz(&mut self, out: &mut [i16], update_viz: bool) -> RenderStatus {
         if !self.is_playing {
             out.fill(0);
             return RenderStatus::Paused;
@@ -675,74 +682,76 @@ impl FormatuneEngine {
             }
         }
 
-        let frames = out.len() / 2;
-        if frames > 0 {
-            let take = frames.min(MASTER_RING_LEN);
-            let start_frame = frames - take;
-            if take < MASTER_RING_LEN {
-                self.master_mono_ring.copy_within(take..MASTER_RING_LEN, 0);
-                self.master_l_ring.copy_within(take..MASTER_RING_LEN, 0);
-                self.master_r_ring.copy_within(take..MASTER_RING_LEN, 0);
-            }
-            let write_off = MASTER_RING_LEN - take;
-            for i in 0..take {
-                let f = start_frame + i;
-                let l = out[f * 2] as f32 / 32768.0;
-                let r = out[f * 2 + 1] as f32 / 32768.0;
-                self.master_l_ring[write_off + i] = l;
-                self.master_r_ring[write_off + i] = r;
-                self.master_mono_ring[write_off + i] = (l + r) * 0.5;
-            }
-        }
-
-        let dec_ch = dec.channel_waveforms(&mut self.channel_waveforms);
-        if dec_ch > 0 && self.channel_waveforms.len() >= dec_ch * CHANNEL_WAVE_SAMPLES {
-            self.channel_wave_count = dec_ch;
-            self.has_per_channel_waveforms = true;
-        } else {
-            self.channel_waveforms.resize(2 * CHANNEL_WAVE_SAMPLES, 0.0);
-            capture_triggered_wave(
-                &self.master_l_ring,
-                &mut self.channel_waveforms[0..CHANNEL_WAVE_SAMPLES],
-            );
-            capture_triggered_wave(
-                &self.master_r_ring,
-                &mut self.channel_waveforms[CHANNEL_WAVE_SAMPLES..2 * CHANNEL_WAVE_SAMPLES],
-            );
-            self.channel_wave_count = 2;
-            self.has_per_channel_waveforms = false;
-        }
-
-        // Capture smooth zero-crossing-triggered 128-point mono oscilloscope + 24-band spectrum
-        if frames > 0 {
-            capture_triggered_wave(&self.master_mono_ring, &mut self.waveform_preview);
-
-            // Compute 24-band real-time DFT magnitude on 64 strided samples from recent mono audio
-            const SPEC_N: usize = 64;
-            const SPEC_STRIDE: usize = 4;
-            let tail_start = MASTER_RING_LEN - SPEC_N * SPEC_STRIDE;
-            let bands = self.spectrum_preview.len();
-            for b in 0..bands {
-                let k = (b + 1) as f32;
-                let mut re = 0.0f32;
-                let mut im = 0.0f32;
-                for n in 0..SPEC_N {
-                    let s = self.master_mono_ring[tail_start + n * SPEC_STRIDE];
-                    let nf = n as f32;
-                    let hann = 0.5 * (1.0 - (2.0 * std::f32::consts::PI * nf / (SPEC_N as f32)).cos());
-                    let angle = 2.0 * std::f32::consts::PI * k * nf / (SPEC_N as f32);
-                    let ws = s * hann;
-                    re += ws * angle.cos();
-                    im -= ws * angle.sin();
+        if update_viz {
+            let frames = out.len() / 2;
+            if frames > 0 {
+                let take = frames.min(MASTER_RING_LEN);
+                let start_frame = frames - take;
+                if take < MASTER_RING_LEN {
+                    self.master_mono_ring.copy_within(take..MASTER_RING_LEN, 0);
+                    self.master_l_ring.copy_within(take..MASTER_RING_LEN, 0);
+                    self.master_r_ring.copy_within(take..MASTER_RING_LEN, 0);
                 }
-                let mag = ((re * re + im * im).sqrt() / (SPEC_N as f32 * 0.18)).clamp(0.0, 1.0);
-                let target = mag.sqrt();
-                let prev = self.spectrum_preview[b];
-                self.spectrum_preview[b] = if target > prev {
-                    prev * 0.35 + target * 0.65
-                } else {
-                    prev * 0.80 + target * 0.20
-                };
+                let write_off = MASTER_RING_LEN - take;
+                for i in 0..take {
+                    let f = start_frame + i;
+                    let l = out[f * 2] as f32 / 32768.0;
+                    let r = out[f * 2 + 1] as f32 / 32768.0;
+                    self.master_l_ring[write_off + i] = l;
+                    self.master_r_ring[write_off + i] = r;
+                    self.master_mono_ring[write_off + i] = (l + r) * 0.5;
+                }
+            }
+
+            let dec_ch = dec.channel_waveforms(&mut self.channel_waveforms);
+            if dec_ch > 0 && self.channel_waveforms.len() >= dec_ch * CHANNEL_WAVE_SAMPLES {
+                self.channel_wave_count = dec_ch;
+                self.has_per_channel_waveforms = true;
+            } else {
+                self.channel_waveforms.resize(2 * CHANNEL_WAVE_SAMPLES, 0.0);
+                capture_triggered_wave(
+                    &self.master_l_ring,
+                    &mut self.channel_waveforms[0..CHANNEL_WAVE_SAMPLES],
+                );
+                capture_triggered_wave(
+                    &self.master_r_ring,
+                    &mut self.channel_waveforms[CHANNEL_WAVE_SAMPLES..2 * CHANNEL_WAVE_SAMPLES],
+                );
+                self.channel_wave_count = 2;
+                self.has_per_channel_waveforms = false;
+            }
+
+            // Capture smooth zero-crossing-triggered 128-point mono oscilloscope + 24-band spectrum
+            if frames > 0 {
+                capture_triggered_wave(&self.master_mono_ring, &mut self.waveform_preview);
+
+                // Compute 24-band real-time DFT magnitude on 64 strided samples from recent mono audio
+                const SPEC_N: usize = 64;
+                const SPEC_STRIDE: usize = 4;
+                let tail_start = MASTER_RING_LEN - SPEC_N * SPEC_STRIDE;
+                let bands = self.spectrum_preview.len();
+                for b in 0..bands {
+                    let k = (b + 1) as f32;
+                    let mut re = 0.0f32;
+                    let mut im = 0.0f32;
+                    for n in 0..SPEC_N {
+                        let s = self.master_mono_ring[tail_start + n * SPEC_STRIDE];
+                        let nf = n as f32;
+                        let hann = 0.5 * (1.0 - (2.0 * std::f32::consts::PI * nf / (SPEC_N as f32)).cos());
+                        let angle = 2.0 * std::f32::consts::PI * k * nf / (SPEC_N as f32);
+                        let ws = s * hann;
+                        re += ws * angle.cos();
+                        im -= ws * angle.sin();
+                    }
+                    let mag = ((re * re + im * im).sqrt() / (SPEC_N as f32 * 0.18)).clamp(0.0, 1.0);
+                    let target = mag.sqrt();
+                    let prev = self.spectrum_preview[b];
+                    self.spectrum_preview[b] = if target > prev {
+                        prev * 0.35 + target * 0.65
+                    } else {
+                        prev * 0.80 + target * 0.20
+                    };
+                }
             }
         }
 
@@ -751,6 +760,10 @@ impl FormatuneEngine {
         } else {
             RenderStatus::Playing
         }
+    }
+
+    pub fn position_ms(&self) -> u64 {
+        self.loop_fade.position_ms()
     }
 
     pub fn waveform_preview(&self) -> &[f32] {
@@ -911,5 +924,26 @@ mod tests {
         let mut pcm_zero = vec![0i16; 1024];
         engine.render_pcm(&mut pcm_zero);
         assert!(pcm_zero.iter().all(|&s| s == 0), "0.0 volume should produce silence");
+    }
+
+    #[test]
+    fn render_pcm_without_viz_produces_audio_and_skips_viz_updates() {
+        let mut engine_a = FormatuneEngine::new(44_100);
+        let mut engine_b = FormatuneEngine::new(44_100);
+        engine_a.load_demo().unwrap();
+        engine_b.load_demo().unwrap();
+
+        let mut pcm_a = vec![0i16; 2048];
+        let mut pcm_b = vec![0i16; 2048];
+
+        assert_eq!(engine_a.render_pcm_with_viz(&mut pcm_a, true), RenderStatus::Playing);
+        assert_eq!(engine_b.render_pcm_with_viz(&mut pcm_b, false), RenderStatus::Playing);
+        assert_eq!(pcm_a, pcm_b, "Audio output must be identical regardless of update_viz");
+        assert_eq!(engine_a.position_ms(), engine_b.position_ms());
+        assert!(engine_a.waveform_preview().iter().any(|&v| v.abs() > 0.01));
+        assert!(
+            engine_b.waveform_preview().iter().all(|&v| v == 0.0),
+            "waveform_preview should stay untouched when update_viz is false"
+        );
     }
 }

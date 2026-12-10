@@ -23,6 +23,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.os.Process
 import androidx.core.content.ContextCompat
 import com.formatune.app.MainActivity
@@ -36,6 +37,7 @@ class FormatunePlaybackService : Service() {
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private lateinit var mediaSession: MediaSession
+    private var wakeLock: PowerManager.WakeLock? = null
     private var cachedThemeColorArgb: Int = 0
     private var solidThemeBitmap: Bitmap? = null
     private var noisyReceiverRegistered = false
@@ -53,6 +55,11 @@ class FormatunePlaybackService : Service() {
         activeInstance = this
         createNotificationChannel()
         resolveSolidThemeColorAndBitmap()
+
+        val pm = getSystemService(PowerManager::class.java)
+        wakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Formatune::PlaybackWakeLock")?.apply {
+            setReferenceCounted(false)
+        }
 
         mediaSession = MediaSession(this, "FormatuneMediaSession").apply {
             setSessionActivity(openActivityPendingIntent())
@@ -143,6 +150,7 @@ class FormatunePlaybackService : Service() {
             activeInstance = null
         }
         isInForeground = false
+        updateWakeLock(false)
         if (noisyReceiverRegistered) {
             runCatching { unregisterReceiver(noisyReceiver) }
             noisyReceiverRegistered = false
@@ -221,9 +229,11 @@ class FormatunePlaybackService : Service() {
         val notification = buildNotification(snap)
         if (snap.isPlaying) {
             stoppedByUserAction = false
+            updateWakeLock(true)
             startForegroundWithNotification(notification)
             isInForeground = true
         } else {
+            updateWakeLock(false)
             if (forceForegroundFirst) {
                 startForegroundWithNotification(notification)
             }
@@ -238,9 +248,27 @@ class FormatunePlaybackService : Service() {
         }
     }
 
+    fun refreshWakeLockIfPlaying() {
+        if (isInForeground) {
+            updateWakeLock(true)
+        }
+    }
+
+    private fun updateWakeLock(hold: Boolean) {
+        val wl = wakeLock ?: return
+        runCatching {
+            if (hold) {
+                wl.acquire(WAKE_LOCK_TIMEOUT_MS)
+            } else if (wl.isHeld) {
+                wl.release()
+            }
+        }
+    }
+
     private fun dismissFromUserAction() {
         stoppedByUserAction = true
         isInForeground = false
+        updateWakeLock(false)
         runCatching { AudioPlayerController.stopPlaybackFromNotification() }
         if (::mediaSession.isInitialized) {
             runCatching {
@@ -263,6 +291,7 @@ class FormatunePlaybackService : Service() {
         if (terminatedForTaskKill) return
         terminatedForTaskKill = true
         isInForeground = false
+        updateWakeLock(false)
         if (::mediaSession.isInitialized) {
             runCatching {
                 mediaSession.isActive = false
@@ -429,6 +458,7 @@ class FormatunePlaybackService : Service() {
     companion object {
         const val CHANNEL_ID = "formatune_playback"
         const val NOTIFICATION_ID = 1001
+        private const val WAKE_LOCK_TIMEOUT_MS = 30L * 60L * 1000L // 30 min, refreshed while playing
         const val ACTION_SYNC = "com.formatune.app.action.SYNC"
         const val ACTION_PLAY_PAUSE = "com.formatune.app.action.PLAY_PAUSE"
         const val ACTION_PREV = "com.formatune.app.action.PREV"

@@ -19,6 +19,7 @@ struct VizBuffer {
 struct EngineHandle {
     engine: Mutex<FormatuneEngine>,
     viz: Mutex<VizBuffer>,
+    pcm_scratch: Mutex<Vec<i16>>,
 }
 
 fn with_engine<R>(handle: jlong, f: impl FnOnce(&mut FormatuneEngine) -> R) -> Option<R> {
@@ -83,6 +84,7 @@ pub extern "system" fn Java_com_formatune_app_audio_NativeEngine_nativeCreate(
     let handle = Box::new(EngineHandle {
         engine: Mutex::new(FormatuneEngine::new(sr)),
         viz: Mutex::new(VizBuffer::default()),
+        pcm_scratch: Mutex::new(Vec::with_capacity(4096)),
     });
     Box::into_raw(handle) as jlong
 }
@@ -449,21 +451,37 @@ pub extern "system" fn Java_com_formatune_app_audio_NativeEngine_nativeRenderPcm
     _class: JClass,
     handle: jlong,
     out_buf: JShortArray,
+    viz_enabled: jboolean,
 ) -> jint {
+    if handle == 0 {
+        return 0;
+    }
     let len = match env.get_array_length(&out_buf) {
         Ok(l) if l > 0 => l as usize,
         _ => return 0,
     };
 
-    let mut local = vec![0i16; len];
-    let status = with_engine_viz(handle, |eng, viz| {
-        let st = eng.render_pcm(&mut local);
-        copy_engine_to_viz(eng, viz);
-        st
-    })
-    .unwrap_or(RenderStatus::Paused);
+    let update_viz = viz_enabled != JNI_FALSE;
+    let wrapper = unsafe { &*(handle as *const EngineHandle) };
+    let Ok(mut scratch) = wrapper.pcm_scratch.lock() else {
+        return 0;
+    };
+    if scratch.len() < len {
+        scratch.resize(len, 0);
+    }
 
-    if env.set_short_array_region(&out_buf, 0, &local).is_err() {
+    let status = {
+        let Ok(mut eng) = wrapper.engine.lock() else {
+            return 0;
+        };
+        let st = eng.render_pcm_with_viz(&mut scratch[..len], update_viz);
+        if update_viz {
+            copy_engine_to_viz(&eng, &wrapper.viz);
+        }
+        st
+    };
+
+    if env.set_short_array_region(&out_buf, 0, &scratch[..len]).is_err() {
         return 0;
     }
 
@@ -472,6 +490,15 @@ pub extern "system" fn Java_com_formatune_app_audio_NativeEngine_nativeRenderPcm
         RenderStatus::Playing => 1,
         RenderStatus::TrackEnded => 2,
     }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_formatune_app_audio_NativeEngine_nativeGetPositionMs(
+    _env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+) -> jlong {
+    with_engine(handle, |eng| eng.position_ms() as jlong).unwrap_or(0)
 }
 
 #[no_mangle]
