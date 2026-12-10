@@ -61,12 +61,15 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -83,7 +86,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.formatune.app.R
-import com.formatune.app.audio.ChannelWaveformsState
+import com.formatune.app.audio.AudioPlayerController
 import com.formatune.app.audio.EngineSnapshot
 import com.formatune.app.audio.LoopMode
 import com.formatune.app.ui.common.HoldToPreviewTitleBox
@@ -99,9 +102,6 @@ private enum class VisualizerMode(val badge: String) {
 @Composable
 fun PlayerScreen(
     snapshot: EngineSnapshot,
-    waveform: FloatArray,
-    spectrum: FloatArray,
-    channelWaveforms: ChannelWaveformsState,
     isFavorite: Boolean,
     onToggleFavorite: () -> Unit,
     onAddToPlaylist: () -> Unit = {},
@@ -279,7 +279,6 @@ fun PlayerScreen(
                 ) {
                     when (vizMode) {
                         VisualizerMode.OSCILLOSCOPE -> OscilloscopeCanvas(
-                            samples = waveform,
                             isPlaying = snapshot.isPlaying,
                             modifier = Modifier
                                 .fillMaxSize()
@@ -287,13 +286,11 @@ fun PlayerScreen(
                         )
                         VisualizerMode.CHANNELS -> InlineChannelScopesGrid(
                             snapshot = snapshot,
-                            channelWaveforms = channelWaveforms,
                             modifier = Modifier
                                 .fillMaxSize()
                                 .padding(start = 8.dp, end = 8.dp, top = 34.dp, bottom = 8.dp),
                         )
                         VisualizerMode.SPECTRUM -> SpectrumCanvas(
-                            bands = spectrum,
                             isPlaying = snapshot.isPlaying,
                             modifier = Modifier
                                 .fillMaxSize()
@@ -761,14 +758,31 @@ fun PlayerScreen(
 
 @Composable
 private fun OscilloscopeCanvas(
-    samples: FloatArray,
     isPlaying: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val lineColor = MaterialTheme.colorScheme.primary
     val guideColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+    val samples = remember { FloatArray(128) }
+    val path = remember { Path() }
+    var frameTick by remember { mutableLongStateOf(0L) }
+
+    LaunchedEffect(isPlaying) {
+        if (isPlaying) {
+            while (true) {
+                withFrameNanos {
+                    AudioPlayerController.fillWaveform(samples)
+                    frameTick++
+                }
+            }
+        } else {
+            samples.fill(0f)
+            frameTick++
+        }
+    }
 
     Canvas(modifier = modifier) {
+        if (frameTick < 0L) return@Canvas
         val midY = size.height / 2f
         drawLine(
             color = guideColor,
@@ -778,7 +792,7 @@ private fun OscilloscopeCanvas(
         )
 
         if (samples.size < 2) return@Canvas
-        val path = Path()
+        path.rewind()
         val stepX = size.width / (samples.size - 1).toFloat()
         val amp = if (isPlaying) size.height * 0.44f else size.height * 0.08f
 
@@ -812,15 +826,31 @@ private fun OscilloscopeCanvas(
 
 @Composable
 private fun SpectrumCanvas(
-    bands: FloatArray,
     isPlaying: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val barColor = MaterialTheme.colorScheme.primary
     val peakColor = MaterialTheme.colorScheme.tertiary
     val trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
+    val bands = remember { FloatArray(24) }
+    var frameTick by remember { mutableLongStateOf(0L) }
+
+    LaunchedEffect(isPlaying) {
+        if (isPlaying) {
+            while (true) {
+                withFrameNanos {
+                    AudioPlayerController.fillSpectrum(bands)
+                    frameTick++
+                }
+            }
+        } else {
+            bands.fill(0f)
+            frameTick++
+        }
+    }
 
     Canvas(modifier = modifier) {
+        if (frameTick < 0L) return@Canvas
         if (bands.isEmpty()) return@Canvas
         val count = bands.size
         val gap = 6f

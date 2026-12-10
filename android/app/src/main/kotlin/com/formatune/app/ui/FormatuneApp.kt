@@ -97,9 +97,6 @@ fun FormatuneApp() {
     var pendingAddCurrentTrack by remember { mutableStateOf(false) }
     val selectedPlaylistId by AudioPlayerController.selectedPlaylistId.collectAsStateWithLifecycle()
     val snapshot by AudioPlayerController.snapshot.collectAsStateWithLifecycle()
-    val waveform by AudioPlayerController.waveform.collectAsStateWithLifecycle()
-    val spectrum by AudioPlayerController.spectrum.collectAsStateWithLifecycle()
-    val channelWaveforms by AudioPlayerController.channelWaveforms.collectAsStateWithLifecycle()
     val browserStack by AudioPlayerController.browserStack.collectAsStateWithLifecycle()
     val browserEntries by AudioPlayerController.browserEntries.collectAsStateWithLifecycle()
     val showAllFiles by AudioPlayerController.showAllFiles.collectAsStateWithLifecycle()
@@ -271,9 +268,6 @@ fun FormatuneApp() {
             when (selectedTab) {
                 FormatuneTab.PLAYER -> PlayerScreen(
                     snapshot = snapshot,
-                    waveform = waveform,
-                    spectrum = spectrum,
-                    channelWaveforms = channelWaveforms,
                     isFavorite = activeLibraryId != null && activeLibraryId in favoriteIds,
                     onToggleFavorite = {
                         activeLibraryId?.let { AudioPlayerController.toggleFavorite(it) }
@@ -382,7 +376,6 @@ fun FormatuneApp() {
     if (showFullscreenScopes) {
         FullscreenChannelScopeOverlay(
             snapshot = snapshot,
-            channelWaveforms = channelWaveforms,
             onClose = { showFullscreenScopes = false },
             onTogglePlay = { AudioPlayerController.togglePlayPause() },
             onNext = { AudioPlayerController.nextTrack() },

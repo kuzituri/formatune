@@ -8,8 +8,17 @@ use jni::objects::{JByteArray, JClass, JFloatArray, JObjectArray, JShortArray, J
 use jni::sys::{jboolean, jdouble, jint, jlong, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 
+#[derive(Default)]
+struct VizBuffer {
+    waveform: Vec<f32>,
+    spectrum: Vec<f32>,
+    channel_count: usize,
+    channel_waveforms: Vec<f32>,
+}
+
 struct EngineHandle {
     engine: Mutex<FormatuneEngine>,
+    viz: Mutex<VizBuffer>,
 }
 
 fn with_engine<R>(handle: jlong, f: impl FnOnce(&mut FormatuneEngine) -> R) -> Option<R> {
@@ -20,6 +29,42 @@ fn with_engine<R>(handle: jlong, f: impl FnOnce(&mut FormatuneEngine) -> R) -> O
     let wrapper = unsafe { &*ptr };
     let mut guard = wrapper.engine.lock().ok()?;
     Some(f(&mut guard))
+}
+
+fn with_engine_viz<R>(
+    handle: jlong,
+    f: impl FnOnce(&mut FormatuneEngine, &Mutex<VizBuffer>) -> R,
+) -> Option<R> {
+    if handle == 0 {
+        return None;
+    }
+    let ptr = handle as *const EngineHandle;
+    let wrapper = unsafe { &*ptr };
+    let mut guard = wrapper.engine.lock().ok()?;
+    Some(f(&mut guard, &wrapper.viz))
+}
+
+fn with_viz<R>(handle: jlong, f: impl FnOnce(&VizBuffer) -> R) -> Option<R> {
+    if handle == 0 {
+        return None;
+    }
+    let ptr = handle as *const EngineHandle;
+    let wrapper = unsafe { &*ptr };
+    let guard = wrapper.viz.lock().ok()?;
+    Some(f(&guard))
+}
+
+fn copy_engine_to_viz(eng: &FormatuneEngine, viz_mutex: &Mutex<VizBuffer>) {
+    if let Ok(mut viz) = viz_mutex.lock() {
+        viz.waveform.clear();
+        viz.waveform.extend_from_slice(eng.waveform_preview());
+        viz.spectrum.clear();
+        viz.spectrum.extend_from_slice(eng.spectrum_preview());
+        let (ch_count, ch_samples) = eng.channel_waveforms();
+        viz.channel_count = ch_count;
+        viz.channel_waveforms.clear();
+        viz.channel_waveforms.extend_from_slice(ch_samples);
+    }
 }
 
 fn to_jstring(env: &JNIEnv, s: &str) -> jstring {
@@ -37,6 +82,7 @@ pub extern "system" fn Java_com_formatune_app_audio_NativeEngine_nativeCreate(
     let sr = sample_rate.clamp(22_050, 96_000) as u32;
     let handle = Box::new(EngineHandle {
         engine: Mutex::new(FormatuneEngine::new(sr)),
+        viz: Mutex::new(VizBuffer::default()),
     });
     Box::into_raw(handle) as jlong
 }
@@ -60,7 +106,13 @@ pub extern "system" fn Java_com_formatune_app_audio_NativeEngine_nativeLoadDemo(
     _class: JClass,
     handle: jlong,
 ) -> jstring {
-    let res = with_engine(handle, |eng| eng.load_demo());
+    let res = with_engine_viz(handle, |eng, viz| {
+        let out = eng.load_demo();
+        if out.is_ok() {
+            copy_engine_to_viz(eng, viz);
+        }
+        out
+    });
     match res {
         Some(Ok(snap)) => to_jstring(&env, &serde_json::to_string(&snap).unwrap_or_default()),
         Some(Err(e)) => to_jstring(&env, &format!("{{\"error\":\"{}\"}}", escape_json(&e))),
@@ -90,7 +142,13 @@ pub extern "system" fn Java_com_formatune_app_audio_NativeEngine_nativeLoadBytes
         .map(|s| s.into())
         .unwrap_or_else(|_| "unknown".to_string());
 
-    let res = with_engine(handle, |eng| eng.load_bytes(&bytes, &name));
+    let res = with_engine_viz(handle, |eng, viz| {
+        let out = eng.load_bytes(&bytes, &name);
+        if out.is_ok() {
+            copy_engine_to_viz(eng, viz);
+        }
+        out
+    });
     match res {
         Some(Ok(snap)) => to_jstring(&env, &serde_json::to_string(&snap).unwrap_or_default()),
         Some(Err(e)) => to_jstring(&env, &format!("{{\"error\":\"{}\"}}", escape_json(&e))),
@@ -106,7 +164,13 @@ pub extern "system" fn Java_com_formatune_app_audio_NativeEngine_nativeSelectTra
     track_index: jint,
 ) -> jstring {
     let idx = track_index.max(0) as usize;
-    let res = with_engine(handle, |eng| eng.select_track(idx));
+    let res = with_engine_viz(handle, |eng, viz| {
+        let out = eng.select_track(idx);
+        if out.is_ok() {
+            copy_engine_to_viz(eng, viz);
+        }
+        out
+    });
     match res {
         Some(Ok(snap)) => to_jstring(&env, &serde_json::to_string(&snap).unwrap_or_default()),
         Some(Err(e)) => to_jstring(&env, &format!("{{\"error\":\"{}\"}}", escape_json(&e))),
@@ -285,7 +349,13 @@ pub extern "system" fn Java_com_formatune_app_audio_NativeEngine_nativeLoadBytes
 
     let libs = extract_libs_map(&mut env, &lib_names, &lib_blobs);
 
-    let res = with_engine(handle, |eng| eng.load_bytes_with_libs(&bytes, &name, &libs));
+    let res = with_engine_viz(handle, |eng, viz| {
+        let out = eng.load_bytes_with_libs(&bytes, &name, &libs);
+        if out.is_ok() {
+            copy_engine_to_viz(eng, viz);
+        }
+        out
+    });
     match res {
         Some(Ok(snap)) => to_jstring(&env, &serde_json::to_string(&snap).unwrap_or_default()),
         Some(Err(e)) => to_jstring(&env, &format!("{{\"error\":\"{}\"}}", escape_json(&e))),
@@ -341,12 +411,14 @@ pub extern "system" fn Java_com_formatune_app_audio_NativeEngine_nativeGetSpectr
         Ok(l) if l > 0 => l as usize,
         _ => return 0,
     };
-    let bands = with_engine(handle, |eng| eng.spectrum_preview().to_vec()).unwrap_or_default();
-    let count = len.min(bands.len());
-    if count > 0 {
-        let _ = env.set_float_array_region(&out_buf, 0, &bands[..count]);
-    }
-    count as jint
+    with_viz(handle, |viz| {
+        let count = len.min(viz.spectrum.len());
+        if count > 0 {
+            let _ = env.set_float_array_region(&out_buf, 0, &viz.spectrum[..count]);
+        }
+        count as jint
+    })
+    .unwrap_or(0)
 }
 
 #[no_mangle]
@@ -384,7 +456,12 @@ pub extern "system" fn Java_com_formatune_app_audio_NativeEngine_nativeRenderPcm
     };
 
     let mut local = vec![0i16; len];
-    let status = with_engine(handle, |eng| eng.render_pcm(&mut local)).unwrap_or(RenderStatus::Paused);
+    let status = with_engine_viz(handle, |eng, viz| {
+        let st = eng.render_pcm(&mut local);
+        copy_engine_to_viz(eng, viz);
+        st
+    })
+    .unwrap_or(RenderStatus::Paused);
 
     if env.set_short_array_region(&out_buf, 0, &local).is_err() {
         return 0;
@@ -421,12 +498,14 @@ pub extern "system" fn Java_com_formatune_app_audio_NativeEngine_nativeGetWavefo
         Ok(l) if l > 0 => l as usize,
         _ => return 0,
     };
-    let samples = with_engine(handle, |eng| eng.waveform_preview().to_vec()).unwrap_or_default();
-    let count = len.min(samples.len());
-    if count > 0 {
-        let _ = env.set_float_array_region(&out_buf, 0, &samples[..count]);
-    }
-    count as jint
+    with_viz(handle, |viz| {
+        let count = len.min(viz.waveform.len());
+        if count > 0 {
+            let _ = env.set_float_array_region(&out_buf, 0, &viz.waveform[..count]);
+        }
+        count as jint
+    })
+    .unwrap_or(0)
 }
 
 #[no_mangle]
@@ -440,16 +519,14 @@ pub extern "system" fn Java_com_formatune_app_audio_NativeEngine_nativeGetChanne
         Ok(l) if l > 0 => l as usize,
         _ => return 0,
     };
-    let (ch_count, samples) = with_engine(handle, |eng| {
-        let (c, s) = eng.channel_waveforms();
-        (c, s.to_vec())
+    with_viz(handle, |viz| {
+        let copy_len = out_len.min(viz.channel_waveforms.len());
+        if copy_len > 0 {
+            let _ = env.set_float_array_region(&out_buf, 0, &viz.channel_waveforms[..copy_len]);
+        }
+        viz.channel_count as jint
     })
-    .unwrap_or((0, Vec::new()));
-    let copy_len = out_len.min(samples.len());
-    if copy_len > 0 {
-        let _ = env.set_float_array_region(&out_buf, 0, &samples[..copy_len]);
-    }
-    ch_count as jint
+    .unwrap_or(0)
 }
 
 #[no_mangle]

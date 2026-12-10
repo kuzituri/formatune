@@ -35,7 +35,7 @@ import java.util.concurrent.atomic.AtomicLong
 
 object AudioPlayerController {
     private const val SAMPLE_RATE = 44_100
-    private const val CHUNK_FRAMES = 512 // ~11.6ms stereo buffer (~86 Hz scope cadence)
+    private const val CHUNK_FRAMES = 256 // ~5.8ms stereo buffer (~172 Hz audio cadence for VSYNC scopes)
     private const val PLAYER_PREFS_NAME = "formatune_player_prefs"
     private const val KEY_PLAYER_SETTINGS = "player_settings_json"
     private const val KEY_LAST_TRACK = "last_track_json"
@@ -98,17 +98,17 @@ object AudioPlayerController {
     private val _snapshot = MutableStateFlow(EngineSnapshot())
     val snapshot: StateFlow<EngineSnapshot> = _snapshot.asStateFlow()
 
-    private val _waveform = MutableStateFlow(FloatArray(128))
-    val waveform: StateFlow<FloatArray> = _waveform.asStateFlow()
-
-    private val _spectrum = MutableStateFlow(FloatArray(24))
-    val spectrum: StateFlow<FloatArray> = _spectrum.asStateFlow()
-
-    private val _channelWaveforms = MutableStateFlow(ChannelWaveformsState())
-    val channelWaveforms: StateFlow<ChannelWaveformsState> = _channelWaveforms.asStateFlow()
-
     private val channelScopeActive = AtomicBoolean(false)
     private val uiVisible = AtomicBoolean(true)
+
+    fun fillWaveform(outBuf: FloatArray): Int =
+        if (::engine.isInitialized) engine.getWaveform(outBuf) else 0
+
+    fun fillSpectrum(outBuf: FloatArray): Int =
+        if (::engine.isInitialized) engine.getSpectrum(outBuf) else 0
+
+    fun fillChannelWaveforms(outBuf: FloatArray): Int =
+        if (::engine.isInitialized) engine.getChannelWaveforms(outBuf) else 0
 
     @Volatile
     private var notificationThemeColorArgb: Int = 0
@@ -1191,8 +1191,9 @@ object AudioPlayerController {
                     .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
                     .build(),
             )
-            .setBufferSizeInBytes(minBuf * 2)
+            .setBufferSizeInBytes(minBuf)
             .setTransferMode(AudioTrack.MODE_STREAM)
+            .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
             .build()
 
         audioTrack = track
@@ -1263,51 +1264,24 @@ object AudioPlayerController {
     private fun startUiTicker() {
         tickerJob?.cancel()
         tickerJob = scope.launch {
-            val waveBuf = FloatArray(128)
-            val specBuf = FloatArray(24)
-            val chWaveBuf = FloatArray(48 * 64)
             var elapsedSincePersistMs = 0L
             while (true) {
                 val visible = uiVisible.get()
-                val activeChScope = channelScopeActive.get()
                 val intervalMs = when {
                     !visible -> 250L
-                    _snapshot.value.isPlaying -> 16L
-                    else -> 120L
+                    _snapshot.value.isPlaying -> 150L
+                    else -> 200L
                 }
                 delay(intervalMs)
                 if (!::engine.isInitialized) continue
                 val snap = engine.getSnapshot()
                 _snapshot.value = snap
                 if (snap.isPlaying) {
-                    if (visible) {
-                        engine.getWaveform(waveBuf)
-                        _waveform.value = waveBuf.copyOf()
-                        engine.getSpectrum(specBuf)
-                        _spectrum.value = specBuf.copyOf()
-                        if (activeChScope) {
-                            val chCount = engine.getChannelWaveforms(chWaveBuf).coerceIn(0, 48)
-                            val copyLen = chCount * 64
-                            _channelWaveforms.value = ChannelWaveformsState(
-                                channelCount = chCount,
-                                samplesPerChannel = 64,
-                                data = chWaveBuf.copyOf(copyLen),
-                            )
-                        }
-                    }
                     elapsedSincePersistMs += intervalMs
                     if (elapsedSincePersistMs >= 3000L) {
                         elapsedSincePersistMs = 0L
                         persistPlaybackState()
                     }
-                } else if (visible && activeChScope && snap.loaded) {
-                    val chCount = engine.getChannelWaveforms(chWaveBuf).coerceIn(0, 48)
-                    val copyLen = chCount * 64
-                    _channelWaveforms.value = ChannelWaveformsState(
-                        channelCount = chCount,
-                        samplesPerChannel = 64,
-                        data = chWaveBuf.copyOf(copyLen),
-                    )
                 }
             }
         }

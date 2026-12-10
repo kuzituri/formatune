@@ -19,7 +19,7 @@ pub const CHANNEL_WAVE_SAMPLES: usize = 64;
 pub const MAX_SCOPE_CHANNELS: usize = 48;
 
 /// Extracts `dst.len()` points from `src` (mono float samples in -1..=1),
-/// aligning the start to the first rising zero-crossing with sub-sample fractional
+/// locking onto the newest rising zero-crossing with sub-sample fractional
 /// interpolation for a rock-steady oscilloscope trace.
 pub fn capture_triggered_wave(src: &[f32], dst: &mut [f32]) {
     let out_len = dst.len();
@@ -30,18 +30,20 @@ pub fn capture_triggered_wave(src: &[f32], dst: &mut [f32]) {
         dst.fill(0.0);
         return;
     }
-    // Target ~256..512 sample window (stride up to 4) for crisp chiptune cycles
-    let stride = (src.len() / (out_len * 2)).clamp(1, 4);
+    // Keep window crisp (stride 1..=2) and lock onto the newest rising zero-crossing
+    let stride = (src.len() / (out_len * 4)).clamp(1, 2);
     let window = out_len * stride;
     let search_end = src.len().saturating_sub(window);
-    let mut trigger_pos = 0.0f32;
+    let mut trigger_pos = search_end as f32;
     if search_end > 1 {
+        let search_start = search_end.saturating_sub(384).max(1);
+        let span = &src[search_start - 1..=search_end];
         let mut mean = 0.0f32;
-        for &v in &src[..search_end] {
+        for &v in span {
             mean += v;
         }
-        mean /= search_end as f32;
-        for i in 1..search_end {
+        mean /= span.len() as f32;
+        for i in (search_start..=search_end).rev() {
             let prev = src[i - 1];
             let curr = src[i];
             if prev <= mean && curr > mean {

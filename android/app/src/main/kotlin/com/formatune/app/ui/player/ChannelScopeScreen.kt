@@ -45,10 +45,14 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -64,7 +68,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.formatune.app.R
-import com.formatune.app.audio.ChannelWaveformsState
+import com.formatune.app.audio.AudioPlayerController
 import com.formatune.app.audio.EngineSnapshot
 import com.formatune.app.audio.VoiceInfo
 import com.formatune.app.ui.theme.LocalDarkTheme
@@ -105,13 +109,16 @@ fun ChannelWaveCanvas(
     isPlaying: Boolean,
     isMuted: Boolean,
     showGrid: Boolean,
+    drawTick: () -> Long,
     strokeWidth: Float = 3.2f,
     modifier: Modifier = Modifier,
 ) {
     val guideColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.38f)
     val effectiveColor = if (isMuted) color.copy(alpha = 0.28f) else color
+    val path = remember { Path() }
 
     Canvas(modifier = modifier) {
+        if (drawTick() < 0L) return@Canvas
         val midY = size.height / 2f
         drawLine(
             color = guideColor,
@@ -147,7 +154,7 @@ fun ChannelWaveCanvas(
             return@Canvas
         }
 
-        val path = Path()
+        path.rewind()
         val stepX = size.width / (avail - 1).toFloat()
         val amp = if (isPlaying && !isMuted) size.height * 0.44f else 0f
 
@@ -186,19 +193,38 @@ fun ChannelWaveCanvas(
 @Composable
 fun InlineChannelScopesGrid(
     snapshot: EngineSnapshot,
-    channelWaveforms: ChannelWaveformsState,
     modifier: Modifier = Modifier,
 ) {
+    val chWaveBuf = remember { FloatArray(48 * 64) }
+    var channelCount by remember { mutableIntStateOf(0) }
+    var frameTick by remember { mutableLongStateOf(0L) }
+
+    LaunchedEffect(snapshot.isPlaying, snapshot.loaded) {
+        if (snapshot.isPlaying) {
+            while (true) {
+                withFrameNanos {
+                    val cnt = AudioPlayerController.fillChannelWaveforms(chWaveBuf).coerceIn(0, 48)
+                    if (cnt != channelCount) channelCount = cnt
+                    frameTick++
+                }
+            }
+        } else if (snapshot.loaded) {
+            val cnt = AudioPlayerController.fillChannelWaveforms(chWaveBuf).coerceIn(0, 48)
+            if (cnt != channelCount) channelCount = cnt
+            frameTick++
+        }
+    }
+
     val isPerChannel = snapshot.hasPerChannelWaveforms
     val rawCount = if (isPerChannel) {
-        maxOf(channelWaveforms.channelCount, snapshot.voices.size)
+        maxOf(channelCount, snapshot.voices.size)
     } else {
         2
     }.coerceAtLeast(1)
     val maxInline = 8
     val visibleCount = minOf(rawCount, maxInline)
     val hiddenCount = (rawCount - visibleCount).coerceAtLeast(0)
-    val spc = channelWaveforms.samplesPerChannel.coerceAtLeast(1)
+    val spc = 64
     val cols = if (visibleCount <= 2) 1 else 2
     val rows = (visibleCount + cols - 1) / cols
     val darkTheme = LocalDarkTheme.current
@@ -235,13 +261,14 @@ fun InlineChannelScopesGrid(
                         ) {
                             Box(modifier = Modifier.fillMaxSize()) {
                                 ChannelWaveCanvas(
-                                    samples = channelWaveforms.data,
+                                    samples = chWaveBuf,
                                     offset = idx * spc,
                                     count = spc,
                                     color = color,
                                     isPlaying = snapshot.isPlaying,
                                     isMuted = muted,
                                     showGrid = false,
+                                    drawTick = { frameTick },
                                     strokeWidth = 2.6f,
                                     modifier = Modifier
                                         .fillMaxSize()
@@ -287,7 +314,6 @@ fun InlineChannelScopesGrid(
 @Composable
 fun FullscreenChannelScopeOverlay(
     snapshot: EngineSnapshot,
-    channelWaveforms: ChannelWaveformsState,
     onClose: () -> Unit,
     onTogglePlay: () -> Unit,
     onNext: () -> Unit,
@@ -296,6 +322,26 @@ fun FullscreenChannelScopeOverlay(
     onToggleSolo: (Int) -> Unit,
     onResetMixer: () -> Unit,
 ) {
+    val chWaveBuf = remember { FloatArray(48 * 64) }
+    var channelCount by remember { mutableIntStateOf(0) }
+    var frameTick by remember { mutableLongStateOf(0L) }
+
+    LaunchedEffect(snapshot.isPlaying, snapshot.loaded) {
+        if (snapshot.isPlaying) {
+            while (true) {
+                withFrameNanos {
+                    val cnt = AudioPlayerController.fillChannelWaveforms(chWaveBuf).coerceIn(0, 48)
+                    if (cnt != channelCount) channelCount = cnt
+                    frameTick++
+                }
+            }
+        } else if (snapshot.loaded) {
+            val cnt = AudioPlayerController.fillChannelWaveforms(chWaveBuf).coerceIn(0, 48)
+            if (cnt != channelCount) channelCount = cnt
+            frameTick++
+        }
+    }
+
     // columnOverride: 0 = Auto, 1 = 1 col, 2 = 2 cols, 3 = 3 cols, 4 = 4 cols
     var columnOverride by rememberSaveable { mutableIntStateOf(0) }
     val config = LocalConfiguration.current
@@ -303,11 +349,11 @@ fun FullscreenChannelScopeOverlay(
 
     val isPerChannel = snapshot.hasPerChannelWaveforms
     val displayCount = if (isPerChannel) {
-        maxOf(channelWaveforms.channelCount, snapshot.voices.size).coerceAtLeast(1)
+        maxOf(channelCount, snapshot.voices.size).coerceAtLeast(1)
     } else {
         2
     }
-    val spc = channelWaveforms.samplesPerChannel.coerceAtLeast(1)
+    val spc = 64
     val columns = when (columnOverride) {
         1 -> 1
         2 -> 2
@@ -511,13 +557,14 @@ fun FullscreenChannelScopeOverlay(
                                     .background(MaterialTheme.colorScheme.surfaceContainerLowest),
                             ) {
                                 ChannelWaveCanvas(
-                                    samples = channelWaveforms.data,
+                                    samples = chWaveBuf,
                                     offset = idx * spc,
                                     count = spc,
                                     color = color,
                                     isPlaying = snapshot.isPlaying,
                                     isMuted = isMuted,
                                     showGrid = true,
+                                    drawTick = { frameTick },
                                     strokeWidth = if (columns >= 3) 2.6f else 3.4f,
                                     modifier = Modifier
                                         .fillMaxSize()
