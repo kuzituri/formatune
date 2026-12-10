@@ -7,6 +7,8 @@ use formatune_vgmstream_sys as sys;
 use crate::decoder::{capture_triggered_wave, AudioDecoder, CHANNEL_WAVE_SAMPLES, MAX_SCOPE_CHANNELS};
 use crate::metadata::{DecoderSettings, TrackMetadata};
 
+const VGMSTREAM_CHANNEL_RING_LEN: usize = 1024;
+
 struct MemSfData {
     bytes: Arc<Vec<u8>>,
     name: CString,
@@ -121,7 +123,7 @@ pub struct VgmstreamDecoder {
     resample_buf: Vec<[f32; 2]>,
     resample_phase: f64,
     raw_scratch: Vec<i16>,
-    channel_mono_scratch: Vec<f32>,
+    channel_rings: Vec<Vec<f32>>,
     channel_waves: Vec<[f32; CHANNEL_WAVE_SAMPLES]>,
 }
 
@@ -184,7 +186,7 @@ impl VgmstreamDecoder {
             resample_buf: Vec::with_capacity(2048),
             resample_phase: 0.0,
             raw_scratch: Vec::new(),
-            channel_mono_scratch: Vec::new(),
+            channel_rings: Vec::new(),
             channel_waves: Vec::new(),
         };
 
@@ -239,6 +241,12 @@ impl VgmstreamDecoder {
         self.resample_buf.clear();
         self.resample_phase = 0.0;
         let scope_ch = self.src_channels.min(MAX_SCOPE_CHANNELS);
+        self.channel_rings
+            .resize_with(scope_ch, || vec![0.0; VGMSTREAM_CHANNEL_RING_LEN]);
+        for ring in &mut self.channel_rings {
+            ring.resize(VGMSTREAM_CHANNEL_RING_LEN, 0.0);
+            ring.fill(0.0);
+        }
         self.channel_waves
             .resize(scope_ch, [0.0; CHANNEL_WAVE_SAMPLES]);
         for w in &mut self.channel_waves {
@@ -335,18 +343,29 @@ impl VgmstreamDecoder {
         if self.channel_waves.len() != scope_ch {
             self.channel_waves.resize(scope_ch, [0.0; CHANNEL_WAVE_SAMPLES]);
         }
-        if self.channel_mono_scratch.len() != count {
-            self.channel_mono_scratch.resize(count, 0.0);
-        }
+        self.channel_rings
+            .resize_with(scope_ch, || vec![0.0; VGMSTREAM_CHANNEL_RING_LEN]);
+        let take = count.min(VGMSTREAM_CHANNEL_RING_LEN);
+        let start_frame = count - take;
+        let write_off = VGMSTREAM_CHANNEL_RING_LEN - take;
         for c in 0..scope_ch {
+            let ring = &mut self.channel_rings[c];
+            if ring.len() != VGMSTREAM_CHANNEL_RING_LEN {
+                ring.resize(VGMSTREAM_CHANNEL_RING_LEN, 0.0);
+            }
             if c < 32 && ((mask >> c) & 1) != 0 {
+                ring.fill(0.0);
                 self.channel_waves[c].fill(0.0);
             } else {
-                for f in 0..count {
-                    self.channel_mono_scratch[f] =
+                if take < VGMSTREAM_CHANNEL_RING_LEN {
+                    ring.copy_within(take..VGMSTREAM_CHANNEL_RING_LEN, 0);
+                }
+                for i in 0..take {
+                    let f = start_frame + i;
+                    ring[write_off + i] =
                         (self.raw_scratch[f * ch + c] as f32 / 32768.0).clamp(-1.0, 1.0);
                 }
-                capture_triggered_wave(&self.channel_mono_scratch[..count], &mut self.channel_waves[c]);
+                capture_triggered_wave(ring, &mut self.channel_waves[c]);
             }
         }
 
@@ -482,6 +501,12 @@ impl AudioDecoder for VgmstreamDecoder {
         self.resample_buf.clear();
         self.resample_phase = 0.0;
         let scope_ch = self.src_channels.min(MAX_SCOPE_CHANNELS);
+        self.channel_rings
+            .resize_with(scope_ch, || vec![0.0; VGMSTREAM_CHANNEL_RING_LEN]);
+        for ring in &mut self.channel_rings {
+            ring.resize(VGMSTREAM_CHANNEL_RING_LEN, 0.0);
+            ring.fill(0.0);
+        }
         self.channel_waves
             .resize(scope_ch, [0.0; CHANNEL_WAVE_SAMPLES]);
         for w in &mut self.channel_waves {
@@ -512,6 +537,14 @@ impl AudioDecoder for VgmstreamDecoder {
             }
             self.resample_buf.clear();
             return Ok(());
+        }
+
+        // Batch-pull source frames for the entire chunk so channel scopes stay well-fed
+        let end_phase = self.resample_phase + (out_frames as f64) * rate_ratio;
+        let total_needed = end_phase.floor() as usize + 2;
+        if self.resample_buf.len() < total_needed {
+            let pull_count = total_needed - self.resample_buf.len();
+            self.pull_source_stereo_frames(pull_count)?;
         }
 
         // Linear/Hermite resampled path for non-44.1kHz streams or tempo changes
@@ -621,6 +654,19 @@ mod tests {
         dec.render_i16(&mut out).unwrap();
         assert!(out.iter().any(|&s| s.abs() > 1000));
 
+        let mut waves = Vec::new();
+        assert_eq!(dec.channel_waveforms(&mut waves), 2);
+        let ch0_min = waves[0..CHANNEL_WAVE_SAMPLES]
+            .iter()
+            .fold(1.0f32, |m, &v| m.min(v));
+        let ch0_max = waves[0..CHANNEL_WAVE_SAMPLES]
+            .iter()
+            .fold(-1.0f32, |m, &v| m.max(v));
+        assert!(
+            ch0_min < -0.1 && ch0_max > 0.1,
+            "Resampled vgmstream ch0 waveform should oscillate cleanly: min={ch0_min}, max={ch0_max}"
+        );
+
         // Mute Left channel (bit 0) -> Left silent, Right audible
         dec.set_mute_mask(0b01);
         let mut settle = vec![0i16; 16];
@@ -631,5 +677,14 @@ mod tests {
         let max_r = muted.chunks_exact(2).map(|c| c[1].abs()).max().unwrap_or(0);
         assert_eq!(max_l, 0);
         assert!(max_r > 1000);
+
+        let mut muted_waves = Vec::new();
+        assert_eq!(dec.channel_waveforms(&mut muted_waves), 2);
+        assert!(
+            muted_waves[0..CHANNEL_WAVE_SAMPLES]
+                .iter()
+                .all(|&v| v == 0.0),
+            "Muted vgmstream ch0 waveform should stay flat zero"
+        );
     }
 }

@@ -4,7 +4,7 @@
 
 namespace {
 
-static const int RING_CAP = 256;
+static const int RING_CAP = 1024;
 static const int SCOPE_SAMPLES = 64;
 static const int MAX_CHANS = 8;
 
@@ -44,31 +44,49 @@ static void extract_triggered_from_ring(const RingBuf &r, float *dst, int out_le
         linear[i] = r.buf[(start + i) & (RING_CAP - 1)];
     }
 
-    int stride = (RING_CAP / (out_len * 2));
+    int stride = RING_CAP / (out_len * 2);
     if (stride < 1) stride = 1;
-    if (stride > 3) stride = 3;
+    if (stride > 4) stride = 4;
     int window = out_len * stride;
     int search_end = RING_CAP - window;
-    int trigger = 0;
+    if (search_end < 0) search_end = 0;
+    float trigger_pos = (float)search_end;
 
     if (search_end > 1) {
+        int search_start = search_end > 512 ? (search_end - 512) : 1;
+        if (search_start < 1) search_start = 1;
         float mean = 0.0f;
-        for (int i = 0; i < search_end; ++i) {
+        int span_len = (search_end - (search_start - 1)) + 1;
+        for (int i = search_start - 1; i <= search_end; ++i) {
             mean += linear[i];
         }
-        mean /= (float)search_end;
-        for (int i = 1; i < search_end; ++i) {
-            if (linear[i - 1] <= mean && linear[i] > mean) {
-                trigger = i;
+        mean /= (float)span_len;
+        for (int i = search_end; i >= search_start; --i) {
+            float prev = linear[i - 1];
+            float curr = linear[i];
+            if (prev <= mean && curr > mean) {
+                float denom = curr - prev;
+                float frac = (denom > 1e-6f) ? ((mean - prev) / denom) : 0.0f;
+                if (frac < 0.0f) frac = 0.0f;
+                if (frac > 1.0f) frac = 1.0f;
+                trigger_pos = (float)(i - 1) + frac;
                 break;
             }
         }
     }
 
+    int last_idx = RING_CAP - 1;
     for (int i = 0; i < out_len; ++i) {
-        int idx = trigger + i * stride;
-        if (idx >= RING_CAP) idx = RING_CAP - 1;
-        float v = linear[idx];
+        float pos = trigger_pos + (float)i * (float)stride;
+        int idx = (int)floorf(pos);
+        if (idx < 0) idx = 0;
+        if (idx > last_idx) idx = last_idx;
+        int next = idx + 1;
+        if (next > last_idx) next = last_idx;
+        float t = pos - (float)idx;
+        if (t < 0.0f) t = 0.0f;
+        if (t > 1.0f) t = 1.0f;
+        float v = linear[idx] + (linear[next] - linear[idx]) * t;
         if (v > 1.0f) v = 1.0f;
         if (v < -1.0f) v = -1.0f;
         dst[i] = v;

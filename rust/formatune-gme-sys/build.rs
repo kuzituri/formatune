@@ -129,6 +129,18 @@ fn main() {
     }
 
     // Patch internal-mixing DSP/APU units in OUT_DIR without touching vendor submodule
+    patch_to_out_dir(&gme_dir.join("Spc_Emu.cpp"), &patched_dir.join("Spc_Emu.cpp"), |s| {
+        let out = s.replace(
+            "\tRETURN_ERR( resampler.buffer_size( native_sample_rate / 20 * 2 ) );",
+            "\tRETURN_ERR( resampler.buffer_size( 384 ) );",
+        );
+        assert!(
+            out.contains("resampler.buffer_size( 384 )"),
+            "Spc_Emu.cpp patch did not apply"
+        );
+        out
+    });
+
     patch_to_out_dir(&gme_dir.join("Spc_Dsp.cpp"), &patched_dir.join("Spc_Dsp.cpp"), |s| {
         let out = s
             .replace(
