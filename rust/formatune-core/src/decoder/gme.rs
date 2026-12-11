@@ -29,7 +29,7 @@ pub struct GmeDecoder {
     channel_mono_scratch: Vec<Vec<f32>>,
     channel_waves: Vec<[f32; CHANNEL_WAVE_SAMPLES]>,
     flat_scope_scratch: Vec<f32>,
-    spc_notes_cache: [f32; 16],
+    spc_notes_cache: [f32; 24],
 }
 
 #[derive(Debug, Default, Clone)]
@@ -264,7 +264,7 @@ impl GmeDecoder {
             channel_mono_scratch: vec![vec![0.0; GME_CHANNEL_RING_LEN]; scope_channels],
             channel_waves: vec![[0.0; CHANNEL_WAVE_SAMPLES]; total_scope_channels],
             flat_scope_scratch: vec![0.0; total_scope_channels * CHANNEL_WAVE_SAMPLES],
-            spc_notes_cache: [-1.0, 0.0, -1.0, 0.0, -1.0, 0.0, -1.0, 0.0, -1.0, 0.0, -1.0, 0.0, -1.0, 0.0, -1.0, 0.0],
+            spc_notes_cache: [-1.0, 0.0, 0.0, -1.0, 0.0, 0.0, -1.0, 0.0, 0.0, -1.0, 0.0, 0.0, -1.0, 0.0, 0.0, -1.0, 0.0, 0.0, -1.0, 0.0, 0.0, -1.0, 0.0, 0.0],
         };
         decoder.start_track(0)?;
         Ok(decoder)
@@ -498,9 +498,11 @@ impl AudioDecoder for GmeDecoder {
                 if ((self.mute_mask >> ch) & 1) != 0 {
                     out.push(-1.0);
                     out.push(0.0);
+                    out.push(0.0);
                 } else {
-                    out.push(self.spc_notes_cache[ch * 2]);
-                    out.push(self.spc_notes_cache[ch * 2 + 1]);
+                    out.push(self.spc_notes_cache[ch * 3]);
+                    out.push(self.spc_notes_cache[ch * 3 + 1]);
+                    out.push(self.spc_notes_cache[ch * 3 + 2]);
                 }
             }
             return 8;
@@ -512,10 +514,12 @@ impl AudioDecoder for GmeDecoder {
                 if ((self.mute_mask >> v) & 1) != 0 {
                     out.push(-1.0);
                     out.push(0.0);
+                    out.push(0.0);
                 } else {
                     let (midi, vel) = detect_midi_note_and_amp(&self.channel_mono_scratch[v], sr);
                     out.push(midi);
                     out.push(vel);
+                    out.push(0.0);
                 }
             }
             return count;
@@ -526,6 +530,7 @@ impl AudioDecoder for GmeDecoder {
             for v in 0..count {
                 if ((self.mute_mask >> v) & 1) != 0 {
                     out.push(-1.0);
+                    out.push(0.0);
                     out.push(0.0);
                     continue;
                 }
@@ -541,10 +546,12 @@ impl AudioDecoder for GmeDecoder {
                     let (midi, vel) = detect_midi_note_and_amp(&ring, native_sr as f32);
                     out.push(midi);
                     out.push(vel);
+                    out.push(0.0);
                 } else {
                     let (midi, vel) = detect_midi_note_and_amp(&self.channel_waves[v], 11_025.0);
                     out.push(midi);
                     out.push(vel);
+                    out.push(0.0);
                 }
             }
             return count;
@@ -1383,7 +1390,7 @@ mod tests {
             dec.render_i16(&mut pcm).unwrap();
             let ch = dec.channel_notes(&mut notes);
             assert_eq!(ch, 8);
-            if notes.chunks_exact(2).any(|p| p[0] >= 12.0 && p[1] > 0.1) {
+            if notes.chunks_exact(3).any(|p| p[0] >= 12.0 && p[1] > 0.1) {
                 saw_note = true;
                 break;
             }

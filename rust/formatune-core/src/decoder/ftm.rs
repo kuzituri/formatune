@@ -197,7 +197,7 @@ impl FtmDecoder {
             raw_scratch: Vec::with_capacity(2048),
             channel_waves: vec![0.0; ch_count.min(MAX_SCOPE_CHANNELS) * CHANNEL_WAVE_SAMPLES],
             channel_note_scratch: vec![0.0; ch_count.min(MAX_SCOPE_CHANNELS) * 2],
-            channel_notes_cache: vec![-1.0; ch_count.min(MAX_SCOPE_CHANNELS) * 2],
+            channel_notes_cache: vec![-1.0; ch_count.min(MAX_SCOPE_CHANNELS) * 3],
         })
     }
 
@@ -213,15 +213,16 @@ impl FtmDecoder {
         if self.channel_note_scratch.len() != max_ch * 2 {
             self.channel_note_scratch.resize(max_ch * 2, 0.0);
         }
-        if self.channel_notes_cache.len() != max_ch * 2 {
-            self.channel_notes_cache.resize(max_ch * 2, -1.0);
+        if self.channel_notes_cache.len() != max_ch * 3 {
+            self.channel_notes_cache.resize(max_ch * 3, -1.0);
         }
         let note_n = unsafe {
             sys::ftm_get_channel_notes(self.handle, self.channel_notes_cache.as_mut_ptr(), max_ch as i32)
         }.max(0) as usize;
         for ch in note_n..max_ch {
-            self.channel_notes_cache[ch * 2] = -1.0;
-            self.channel_notes_cache[ch * 2 + 1] = 0.0;
+            self.channel_notes_cache[ch * 3] = -1.0;
+            self.channel_notes_cache[ch * 3 + 1] = 0.0;
+            self.channel_notes_cache[ch * 3 + 2] = 0.0;
         }
         unsafe {
             sys::ftm_get_channel_waveforms(
@@ -357,11 +358,11 @@ impl AudioDecoder for FtmDecoder {
 
     fn channel_notes(&self, out: &mut Vec<f32>) -> usize {
         let ch = self.voice_names.len().min(MAX_SCOPE_CHANNELS);
-        if ch == 0 || self.channel_notes_cache.len() < ch * 2 {
+        if ch == 0 || self.channel_notes_cache.len() < ch * 3 {
             return 0;
         }
         out.clear();
-        out.extend_from_slice(&self.channel_notes_cache[..ch * 2]);
+        out.extend_from_slice(&self.channel_notes_cache[..ch * 3]);
         ch
     }
 

@@ -63,11 +63,12 @@ fun PianoRollCanvas(
     val trackKey = "${snapshot.fileName}#${snapshot.metadata.trackIndex}"
     val latestActiveMask = rememberUpdatedState(buildActiveChannelMask(snapshot))
 
-    // Scratch buffer for JNI: [midi0, vel0, midi1, vel1, ...]
-    val rawNotes = remember { FloatArray(PIANO_MAX_CHANNELS * 2) }
-    // Ring buffer of historical frames: each frame stores PIANO_MAX_CHANNELS midi notes (-1 = off) & velocities
+    // Scratch buffer for JNI: [midi0, vel0, noteId0, midi1, vel1, noteId1, ...]
+    val rawNotes = remember { FloatArray(PIANO_MAX_CHANNELS * 3) }
+    // Ring buffer of historical frames: each frame stores midi (-1 = off), velocity, and trigger noteId
     val histMidi = remember { IntArray(PIANO_HISTORY_FRAMES * PIANO_MAX_CHANNELS) { -1 } }
     val histVel = remember { FloatArray(PIANO_HISTORY_FRAMES * PIANO_MAX_CHANNELS) }
+    val histId = remember { IntArray(PIANO_HISTORY_FRAMES * PIANO_MAX_CHANNELS) { -1 } }
     val activeKeyCh = remember { IntArray(PIANO_KEY_COUNT) { -1 } }
     var headIndex by remember { mutableLongStateOf(0L) }
     var activeChannelCount by remember { mutableLongStateOf(0L) }
@@ -76,6 +77,7 @@ fun PianoRollCanvas(
     LaunchedEffect(trackKey) {
         histMidi.fill(-1)
         histVel.fill(0f)
+        histId.fill(-1)
         activeKeyCh.fill(-1)
         headIndex = 0L
         frameTick++
@@ -93,18 +95,22 @@ fun PianoRollCanvas(
                     val base = slot * PIANO_MAX_CHANNELS
                     for (c in 0 until PIANO_MAX_CHANNELS) {
                         if (c < chCount && ((mask ushr c) and 1L) != 0L) {
-                            val midiF = rawNotes[c * 2]
-                            val vel = rawNotes[c * 2 + 1].coerceIn(0f, 1f)
+                            val midiF = rawNotes[c * 3]
+                            val vel = rawNotes[c * 3 + 1].coerceIn(0f, 1f)
+                            val noteId = rawNotes[c * 3 + 2].roundToInt()
                             if (midiF >= 12f && vel >= 0.04f) {
                                 histMidi[base + c] = midiF.roundToInt().coerceIn(PIANO_MIN_MIDI, PIANO_MAX_MIDI)
                                 histVel[base + c] = vel
+                                histId[base + c] = noteId
                             } else {
                                 histMidi[base + c] = -1
                                 histVel[base + c] = 0f
+                                histId[base + c] = -1
                             }
                         } else {
                             histMidi[base + c] = -1
                             histVel[base + c] = 0f
+                            histId[base + c] = -1
                         }
                     }
                     headIndex++
@@ -169,6 +175,7 @@ fun PianoRollCanvas(
             for (c in 0 until chLimit) {
                 val baseColor = scopeColorForChannel(c, darkTheme)
                 var runMidi = -1
+                var runId = -1
                 var runStartAge = 0
                 var runVelSum = 0f
                 var runLen = 0
@@ -178,9 +185,13 @@ fun PianoRollCanvas(
                     val k = runMidi - PIANO_MIN_MIDI
                     val x = k * keyW + (keyW * 0.08f)
                     val bw = (keyW * 0.84f).coerceAtLeast(1.5f)
-                    val yBottom = rollHeight - runStartAge * rowH
-                    val yTop = (rollHeight - endAgeExclusive * rowH).coerceAtLeast(0f)
-                    val bh = (yBottom - yTop).coerceAtLeast(rowH)
+                    val rawBottom = rollHeight - runStartAge * rowH
+                    val rawTop = (rollHeight - endAgeExclusive * rowH).coerceAtLeast(0f)
+                    val rawH = (rawBottom - rawTop).coerceAtLeast(rowH)
+                    // Visual separation gap between consecutive retriggered notes of the same pitch
+                    val gap = if (rawH > 3.5f) minOf(2.4f, rawH * 0.22f) else 0f
+                    val yTop = rawTop + gap * 0.5f
+                    val bh = (rawH - gap).coerceAtLeast(1.5f)
                     val avgVel = (runVelSum / runLen).coerceIn(0.25f, 1f)
                     drawRoundRect(
                         color = baseColor.copy(alpha = 0.45f + avgVel * 0.55f),
@@ -188,6 +199,15 @@ fun PianoRollCanvas(
                         size = Size(bw, bh),
                         cornerRadius = barCorner,
                     )
+                    // Subtle bright onset highlight at the leading (top) edge of each note block
+                    if (bh >= 4.0f) {
+                        drawRoundRect(
+                            color = Color.White.copy(alpha = 0.30f),
+                            topLeft = Offset(x, yTop),
+                            size = Size(bw, minOf(2.0f, bh * 0.3f)),
+                            cornerRadius = barCorner,
+                        )
+                    }
                 }
 
                 for (age in 0 until validFrames) {
@@ -195,12 +215,13 @@ fun PianoRollCanvas(
                     val idx = slot * PIANO_MAX_CHANNELS + c
                     val m = histMidi[idx]
                     val v = histVel[idx]
+                    val id = histId[idx]
 
                     if (age == 0 && m in PIANO_MIN_MIDI..PIANO_MAX_MIDI) {
                         activeKeyCh[m - PIANO_MIN_MIDI] = c
                     }
 
-                    if (m == runMidi) {
+                    if (m == runMidi && id == runId) {
                         if (m >= 0) {
                             runVelSum += v
                             runLen++
@@ -208,6 +229,7 @@ fun PianoRollCanvas(
                     } else {
                         flushRun(age)
                         runMidi = m
+                        runId = id
                         runStartAge = age
                         runVelSum = if (m >= 0) v else 0f
                         runLen = if (m >= 0) 1 else 0

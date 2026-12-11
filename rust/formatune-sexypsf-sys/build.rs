@@ -13,10 +13,10 @@ fn main() {
     let spu_patched = spu_orig
         .replace(
             "#include \"registers.h\"\n",
-            "#include \"registers.h\"\nextern void spsf_scope_record(int ch, int sample);\nextern uint32_t spsf_get_mute_mask(void);\n",
+            "#include \"registers.h\"\nextern void spsf_scope_record(int ch, int sample);\nextern void spsf_scope_note_on(int ch);\nextern uint32_t spsf_get_mute_mask(void);\n",
         )
         .replace(
-            "       if(!s_chan[ch].bOn) continue;                   // channel not playing? next",
+            "       if(!s_chan[ch].bOn) { spsf_scope_record(ch, 0); continue; }",
             "       if(!s_chan[ch].bOn) { spsf_scope_record(ch, 0); continue; }",
         )
         .replace(

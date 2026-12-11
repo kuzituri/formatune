@@ -113,7 +113,7 @@ impl XmpDecoder {
             patterns: s.patterns,
             mute_mask: 0,
             channel_waves: vec![0.0; channels * CHANNEL_WAVE_SAMPLES],
-            channel_notes_cache: vec![-1.0; channels * 2],
+            channel_notes_cache: vec![-1.0; channels * 3],
         })
     }
 
@@ -227,11 +227,11 @@ impl AudioDecoder for XmpDecoder {
 
     fn channel_notes(&self, out: &mut Vec<f32>) -> usize {
         let ch = self.channels.min(MAX_SCOPE_CHANNELS);
-        if ch == 0 || self.channel_notes_cache.len() < ch * 2 {
+        if ch == 0 || self.channel_notes_cache.len() < ch * 3 {
             return 0;
         }
         out.clear();
-        out.extend_from_slice(&self.channel_notes_cache[..ch * 2]);
+        out.extend_from_slice(&self.channel_notes_cache[..ch * 3]);
         ch
     }
 
@@ -315,16 +315,17 @@ impl AudioDecoder for XmpDecoder {
                     )
                 }
                 .max(0) as usize;
-                if self.channel_notes_cache.len() != ch * 2 {
-                    self.channel_notes_cache.resize(ch * 2, -1.0);
+                if self.channel_notes_cache.len() != ch * 3 {
+                    self.channel_notes_cache.resize(ch * 3, -1.0);
                 }
                 let note_got = unsafe {
                     sys::xmp_bridge_get_channel_notes(self.ctx, self.channel_notes_cache.as_mut_ptr(), ch as c_int)
                 }.max(0) as usize;
                 for c in 0..note_got.min(ch) {
                     if c < 32 && ((self.mute_mask >> c) & 1) != 0 {
-                        self.channel_notes_cache[c * 2] = -1.0;
-                        self.channel_notes_cache[c * 2 + 1] = 0.0;
+                        self.channel_notes_cache[c * 3] = -1.0;
+                        self.channel_notes_cache[c * 3 + 1] = 0.0;
+                        self.channel_notes_cache[c * 3 + 2] = 0.0;
                     }
                 }
                 for c in 0..got.min(ch) {

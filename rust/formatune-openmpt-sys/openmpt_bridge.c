@@ -226,13 +226,21 @@ int32_t fm_openmpt_get_channel_vu(void *h, float *out_vu, int32_t max_channels) 
     return n;
 }
 
+static uint32_t g_ompt_note_gen[64] = {0};
+static int32_t g_ompt_last_pat = -1;
+static int32_t g_ompt_last_row = -1;
+
 int32_t fm_openmpt_get_channel_notes(void *h, float *out_notes, int32_t max_channels) {
     if (!h || !out_notes || max_channels <= 0) return 0;
     fm_openmpt_t *ctx = (fm_openmpt_t *)h;
     int32_t n = openmpt_module_get_num_channels(ctx->mod);
     if (n > max_channels) n = max_channels;
+    if (n > 64) n = 64;
     int32_t pat = openmpt_module_get_current_pattern(ctx->mod);
     int32_t row = openmpt_module_get_current_row(ctx->mod);
+    int row_changed = (pat != g_ompt_last_pat || row != g_ompt_last_row);
+    g_ompt_last_pat = pat;
+    g_ompt_last_row = row;
     for (int32_t ch = 0; ch < n; ++ch) {
         float vu = openmpt_module_get_current_channel_vu_mono(ctx->mod, ch);
         uint8_t cmd_note = 0;
@@ -241,19 +249,22 @@ int32_t fm_openmpt_get_channel_notes(void *h, float *out_notes, int32_t max_chan
                 ctx->mod, pat, row, ch, OPENMPT_MODULE_COMMAND_NOTE
             );
         }
-        /* OpenMPT note values: 1..=120 map to C-0..B-9 (MIDI 12..131); >= 254 are Note Off/Cut/Fade */
         if (cmd_note >= 1 && cmd_note <= 120) {
+            if (row_changed) g_ompt_note_gen[ch] = (g_ompt_note_gen[ch] + 1u) & 0xFFFFu;
             float midi = (float)(cmd_note + 11);
             if (midi < 12.0f) midi = 12.0f;
             if (midi > 115.0f) midi = 115.0f;
-            out_notes[ch * 2] = midi;
-            out_notes[ch * 2 + 1] = vu > 0.05f ? (vu > 1.0f ? 1.0f : vu) : 0.75f;
+            out_notes[ch * 3] = midi;
+            out_notes[ch * 3 + 1] = vu > 0.05f ? (vu > 1.0f ? 1.0f : vu) : 0.75f;
+            out_notes[ch * 3 + 2] = (float)(g_ompt_note_gen[ch] + 1u);
         } else if (cmd_note >= 254) {
-            out_notes[ch * 2] = -2.0f; /* explicit note-off signal */
-            out_notes[ch * 2 + 1] = 0.0f;
+            out_notes[ch * 3] = -2.0f;
+            out_notes[ch * 3 + 1] = 0.0f;
+            out_notes[ch * 3 + 2] = 0.0f;
         } else {
-            out_notes[ch * 2] = 0.0f; /* hold previous latched note if VU active */
-            out_notes[ch * 2 + 1] = vu > 1.0f ? 1.0f : (vu < 0.0f ? 0.0f : vu);
+            out_notes[ch * 3] = 0.0f;
+            out_notes[ch * 3 + 1] = vu > 1.0f ? 1.0f : (vu < 0.0f ? 0.0f : vu);
+            out_notes[ch * 3 + 2] = (float)(g_ompt_note_gen[ch] + 1u);
         }
     }
     return n;

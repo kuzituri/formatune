@@ -27,6 +27,7 @@ pub struct SexyPsfDecoder {
     resample_phase: f64,
     raw_scratch: Vec<i16>,
     channel_waves: Vec<f32>,
+    channel_notes_cache: Vec<f32>,
 }
 
 unsafe impl Send for SexyPsfDecoder {}
@@ -78,6 +79,7 @@ impl SexyPsfDecoder {
             resample_phase: 0.0,
             raw_scratch: Vec::with_capacity(4096),
             channel_waves: vec![0.0; 24 * CHANNEL_WAVE_SAMPLES],
+            channel_notes_cache: vec![-1.0; 24 * 3],
         };
 
         dec.init_emulator_state()?;
@@ -125,6 +127,8 @@ impl SexyPsfDecoder {
         }
         unsafe {
             sys::spsf_render(self.raw_scratch.as_mut_ptr(), frames as u32);
+            if self.channel_notes_cache.len() != 24 * 3 { self.channel_notes_cache.resize(24 * 3, -1.0); }
+            sys::spsf_get_channel_notes(self.channel_notes_cache.as_mut_ptr(), 24);
             sys::spsf_get_channel_waveforms(
                 self.channel_waves.as_mut_ptr(),
                 24,
@@ -238,6 +242,17 @@ impl AudioDecoder for SexyPsfDecoder {
         24
     }
 
+    fn has_direct_sequence(&self) -> bool { true }
+
+    fn channel_notes(&self, out: &mut Vec<f32>) -> usize {
+        if self.channel_notes_cache.len() < 24 * 3 {
+            return 0;
+        }
+        out.clear();
+        out.extend_from_slice(&self.channel_notes_cache[..24 * 3]);
+        24
+    }
+
     fn set_mute_mask(&mut self, mask: u32) {
         self.mute_mask = mask;
         let _guard = SEXYPSF_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -305,7 +320,9 @@ impl AudioDecoder for SexyPsfDecoder {
             }
             unsafe {
                 sys::spsf_render(out.as_mut_ptr(), out_frames as u32);
-                sys::spsf_get_channel_waveforms(
+                if self.channel_notes_cache.len() != 24 * 3 { self.channel_notes_cache.resize(24 * 3, -1.0); }
+            sys::spsf_get_channel_notes(self.channel_notes_cache.as_mut_ptr(), 24);
+            sys::spsf_get_channel_waveforms(
                     self.channel_waves.as_mut_ptr(),
                     24,
                     CHANNEL_WAVE_SAMPLES as i32,

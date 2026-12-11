@@ -693,9 +693,9 @@ pub extern "system" fn Java_com_formatune_app_audio_NativeEngine_nativeGetChanne
         if viz.note_channel_count == 0 || viz.channel_notes.is_empty() {
             return 0;
         }
-        let max_ch = out_len / 2;
+        let max_ch = out_len / 3;
         let copy_ch = viz.note_channel_count.min(max_ch);
-        let count = (copy_ch * 2).min(viz.channel_notes.len());
+        let count = (copy_ch * 3).min(viz.channel_notes.len());
         if count > 0 {
             let _ = env.set_float_array_region(&out_buf, 0, &viz.channel_notes[..count]);
         }

@@ -145,11 +145,11 @@ fn main() {
         let out = s
             .replace(
                 "#include \"Spc_Dsp.h\"\n",
-                "#include \"Spc_Dsp.h\"\nextern \"C\" void gme_scope_spc_record(int ch, int sample);\nextern \"C\" void gme_scope_spc_voice(int ch, int srcn, int pitch, int env, int vol_l, int vol_r, int is_noise, int dir_page, const uint8_t *ram);\n",
+                "#include \"Spc_Dsp.h\"\nextern \"C\" void gme_scope_spc_record(int ch, int sample);\nextern \"C\" void gme_scope_spc_voice(int ch, int srcn, int pitch, int env, int vol_l, int vol_r, int is_noise, int is_kon, int dir_page, const uint8_t *ram);\n",
             )
             .replace(
                 "\t\t\t\tVREG(v_regs,outx) = (uint8_t) (output >> 8);\n\t\t\t}",
-                "\t\t\t\tVREG(v_regs,outx) = (uint8_t) (output >> 8);\n\t\t\t\tgme_scope_spc_record((int)(v - m.voices), env ? ((output * (v->volume[0] + v->volume[1])) >> 8) : 0);\n\t\t\t\tgme_scope_spc_voice((int)(v - m.voices), (int)VREG(v_regs,srcn), pitch, env, v->volume[0], v->volume[1], (REG(non) & vbit) ? 1 : 0, (int)REG(dir) * 0x100, ram);\n\t\t\t}",
+                "\t\t\t\tVREG(v_regs,outx) = (uint8_t) (output >> 8);\n\t\t\t\tgme_scope_spc_record((int)(v - m.voices), env ? ((output * (v->volume[0] + v->volume[1])) >> 8) : 0);\n\t\t\t\tgme_scope_spc_voice((int)(v - m.voices), (int)VREG(v_regs,srcn), pitch, env, v->volume[0], v->volume[1], (REG(non) & vbit) ? 1 : 0, (kon_delay == 4) ? 1 : 0, (int)REG(dir) * 0x100, ram);\n\t\t\t}",
             );
         assert!(out.contains("gme_scope_spc_record("), "Spc_Dsp.cpp patch did not apply");
         out

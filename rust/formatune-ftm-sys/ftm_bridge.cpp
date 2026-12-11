@@ -206,6 +206,7 @@ struct FtmScopeState {
     float vrc7_phase[6];
     float latched_midi[MAX_CHANNELS];
     float latched_vel[MAX_CHANNELS];
+    uint32_t note_gen[MAX_CHANNELS];
 };
 
 static FtmScopeState g_scope = {};
@@ -827,6 +828,7 @@ void ftm_scope_record_note(int ch, int note, int octave, int vol) {
         if (v > 1.0f) v = 1.0f;
         g_scope.latched_midi[ch] = (float)midi;
         g_scope.latched_vel[ch] = v;
+        g_scope.note_gen[ch] = (g_scope.note_gen[ch] + 1u) & 0xFFFFu;
     } else if (note == 13 || note == 14) {
         g_scope.latched_midi[ch] = -1.0f;
         g_scope.latched_vel[ch] = 0.0f;
@@ -850,11 +852,13 @@ int ftm_get_channel_notes(void *handle, float *out, int max_channels) {
     for (int i = 0; i < n; ++i) {
         bool muted = (i < 32) && (((ctx->last_mute_mask >> i) & 1u) != 0);
         if (muted || g_scope.latched_midi[i] < 12.0f) {
-            out[i * 2] = -1.0f;
-            out[i * 2 + 1] = 0.0f;
+            out[i * 3] = -1.0f;
+            out[i * 3 + 1] = 0.0f;
+            out[i * 3 + 2] = 0.0f;
         } else {
-            out[i * 2] = g_scope.latched_midi[i];
-            out[i * 2 + 1] = g_scope.latched_vel[i];
+            out[i * 3] = g_scope.latched_midi[i];
+            out[i * 3 + 1] = g_scope.latched_vel[i];
+            out[i * 3 + 2] = (float)(g_scope.note_gen[i] + 1u);
         }
     }
     return n;

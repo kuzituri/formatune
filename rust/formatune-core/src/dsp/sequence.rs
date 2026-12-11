@@ -25,9 +25,9 @@ impl SequenceTimeline {
     pub fn sample_active_notes(&self, pos_ms: u64, mute_mask: u32, out: &mut Vec<f32>) -> usize {
         let ch_count = self.channel_count.clamp(1, 32);
         out.clear();
-        out.resize(ch_count * 2, 0.0);
+        out.resize(ch_count * 3, 0.0);
         for c in 0..ch_count {
-            out[c * 2] = -1.0;
+            out[c * 3] = -1.0;
         }
         if self.events.is_empty() || self.total_ms == 0 {
             return ch_count;
@@ -41,11 +41,11 @@ impl SequenceTimeline {
             pos_ms
         };
 
-        // Track the newest active note per channel
+        // Track the newest active note per channel with unique event ID for retrigger separation
         let mut best_start = [0u64; 32];
         let mut has_note = [false; 32];
 
-        for ev in &self.events {
+        for (ev_idx, ev) in self.events.iter().enumerate() {
             let c = ev.channel as usize;
             if c >= ch_count {
                 continue;
@@ -57,8 +57,9 @@ impl SequenceTimeline {
                 if !has_note[c] || ev.start_ms >= best_start[c] {
                     has_note[c] = true;
                     best_start[c] = ev.start_ms;
-                    out[c * 2] = (ev.midi_note as f32).clamp(12.0, 115.0);
-                    out[c * 2 + 1] = ev.velocity.clamp(0.1, 1.0);
+                    out[c * 3] = (ev.midi_note as f32).clamp(12.0, 115.0);
+                    out[c * 3 + 1] = ev.velocity.clamp(0.1, 1.0);
+                    out[c * 3 + 2] = ((ev_idx % 65535) + 1) as f32;
                 }
             }
         }

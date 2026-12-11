@@ -20,5 +20,6 @@ extern "C" {
         samples_per_ch: c_int,
     ) -> c_int;
 
+    pub fn spsf_get_channel_notes(out: *mut f32, max_channels: c_int) -> c_int;
     pub fn spsf_close();
 }

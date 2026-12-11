@@ -783,7 +783,7 @@ impl FormatuneEngine {
             let is_seq = !matches!(self.decoder_kind, DecoderKind::Ffmpeg | DecoderKind::Vgmstream);
             if is_seq {
                 let note_ch = dec.channel_notes_at(self.loop_fade.position_ms(), &mut self.channel_notes);
-                if note_ch > 0 && self.channel_notes.len() >= note_ch * 2 {
+                if note_ch > 0 && self.channel_notes.len() >= note_ch * 3 {
                     self.channel_note_count = note_ch;
                 } else if self.has_per_channel_waveforms && self.channel_wave_count > 0 {
                     self.channel_notes.clear();
@@ -794,6 +794,7 @@ impl FormatuneEngine {
                         let (midi, vel) = detect_midi_note_and_amp(&self.channel_waveforms[start..end], sr_eff);
                         self.channel_notes.push(midi);
                         self.channel_notes.push(vel);
+                        self.channel_notes.push(0.0);
                     }
                     self.channel_note_count = self.channel_wave_count;
                 } else {
@@ -803,9 +804,9 @@ impl FormatuneEngine {
                 if semitones.abs() > 0.01 && self.channel_note_count > 0 {
                     let shift = semitones as f32;
                     for c in 0..self.channel_note_count {
-                        let m = self.channel_notes[c * 2];
+                        let m = self.channel_notes[c * 3];
                         if m >= 0.0 {
-                            self.channel_notes[c * 2] = (m + shift).clamp(12.0, 115.0);
+                            self.channel_notes[c * 3] = (m + shift).clamp(12.0, 115.0);
                         }
                     }
                 }
@@ -877,7 +878,7 @@ impl FormatuneEngine {
     }
 
     pub fn channel_notes(&self) -> (usize, &[f32]) {
-        let len = self.channel_note_count * 2;
+        let len = self.channel_note_count * 3;
         if self.channel_note_count == 0 || self.channel_notes.len() < len {
             (0, &[])
         } else {

@@ -28,7 +28,7 @@ struct GsfContext {
 };
 
 constexpr int GSF_SCOPE_CHANNELS = 6;
-constexpr uint32_t GSF_SCOPE_RING = 256;
+constexpr uint32_t GSF_SCOPE_RING = 1024;
 
 struct GsfScopeEvent {
     int32_t time;
@@ -241,4 +241,15 @@ void gsf_get_channel_waveforms(void *handle, float *out, uint32_t samples_per_ch
     }
 }
 
-} // extern "C"
+
+int32_t gsf_get_channel_ring(int32_t ch, float *out, int32_t max_len) {
+    if (!out || ch < 0 || ch >= GSF_SCOPE_CHANNELS || max_len <= 0) return 0;
+    int32_t n = (int32_t)GSF_SCOPE_RING < max_len ? (int32_t)GSF_SCOPE_RING : max_len;
+    uint32_t wp = g_gsf_scope.pos[ch];
+    uint32_t start = (wp + GSF_SCOPE_RING - (uint32_t)n) & (GSF_SCOPE_RING - 1u);
+    for (int32_t i = 0; i < n; ++i) {
+        out[i] = g_gsf_scope.ring[ch][(start + (uint32_t)i) & (GSF_SCOPE_RING - 1u)];
+    }
+    return n;
+}
+}

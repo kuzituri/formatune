@@ -4,6 +4,7 @@ use std::ptr;
 use formatune_gsf_sys as sys;
 
 use crate::decoder::{capture_triggered_wave, AudioDecoder, CHANNEL_WAVE_SAMPLES};
+use crate::dsp::pitch_detect::detect_midi_note_and_amp;
 use crate::metadata::{DecoderSettings, TrackMetadata};
 use crate::psf_common::{resolve_psf_chain, PsfContainer};
 
@@ -21,6 +22,9 @@ pub struct GsfDecoder {
     resample_phase: f64,
     raw_scratch: Vec<i16>,
     channel_waves: [[f32; CHANNEL_WAVE_SAMPLES]; 6],
+    channel_notes_cache: [f32; 18],
+    prev_vel: [f32; 6],
+    note_gen: [u32; 6],
     scope_scratch: Vec<f32>,
 }
 
@@ -103,6 +107,9 @@ impl GsfDecoder {
             resample_phase: 0.0,
             raw_scratch: Vec::new(),
             channel_waves: [[0.0; CHANNEL_WAVE_SAMPLES]; 6],
+            channel_notes_cache: [-1.0, 0.0, 0.0, -1.0, 0.0, 0.0, -1.0, 0.0, 0.0, -1.0, 0.0, 0.0, -1.0, 0.0, 0.0, -1.0, 0.0, 0.0],
+            prev_vel: [0.0; 6],
+            note_gen: [0; 6],
             scope_scratch: vec![0.0; 6 * 256],
         };
         dec.reset_emulator()?;
@@ -140,6 +147,34 @@ impl GsfDecoder {
 
     fn capture_channel_waves(&mut self) {
         unsafe {
+            let mut ring_buf = [0.0f32; 1024];
+            let sr_f = self.sample_rate as f32;
+            for ch in 0..6usize {
+                if ((self.mute_mask >> ch) & 1) != 0 || ch == 3 {
+                    self.channel_notes_cache[ch * 3] = -1.0;
+                    self.channel_notes_cache[ch * 3 + 1] = 0.0;
+                    self.channel_notes_cache[ch * 3 + 2] = 0.0;
+                    self.prev_vel[ch] = 0.0;
+                    continue;
+                }
+                let got = sys::gsf_get_channel_ring(ch as i32, ring_buf.as_mut_ptr(), 1024).max(0) as usize;
+                if got >= 64 {
+                    let (midi, vel) = detect_midi_note_and_amp(&ring_buf[..got], sr_f);
+                    if midi >= 12.0 && vel > 0.04 {
+                        if self.prev_vel[ch] < 0.04 || vel > self.prev_vel[ch] * 1.45 {
+                            self.note_gen[ch] = (self.note_gen[ch] + 1) & 0xFFFF;
+                        }
+                        self.channel_notes_cache[ch * 3] = midi;
+                        self.channel_notes_cache[ch * 3 + 1] = vel;
+                        self.channel_notes_cache[ch * 3 + 2] = (self.note_gen[ch] + 1) as f32;
+                    } else {
+                        self.channel_notes_cache[ch * 3] = -1.0;
+                        self.channel_notes_cache[ch * 3 + 1] = 0.0;
+                        self.channel_notes_cache[ch * 3 + 2] = 0.0;
+                    }
+                    self.prev_vel[ch] = vel;
+                }
+            }
             sys::gsf_get_channel_waveforms(
                 self.handle,
                 self.scope_scratch.as_mut_ptr(),
@@ -280,6 +315,12 @@ impl AudioDecoder for GsfDecoder {
         for ch in 0..6 {
             out.extend_from_slice(&self.channel_waves[ch]);
         }
+        6
+    }
+
+    fn channel_notes(&self, out: &mut Vec<f32>) -> usize {
+        out.clear();
+        out.extend_from_slice(&self.channel_notes_cache);
         6
     }
 

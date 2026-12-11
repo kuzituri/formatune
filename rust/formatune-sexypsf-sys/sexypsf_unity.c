@@ -19,6 +19,7 @@
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 
 /* Core sexypsf sources */
 #include "psx_mem_fixed.c"
@@ -52,10 +53,21 @@ static uint32_t g_spsf_mute_mask = 0;
 
 static float g_spsf_rings[SPSF_SCOPE_CHANS][SPSF_SCOPE_RING_CAP];
 static int g_spsf_write_pos[SPSF_SCOPE_CHANS];
+static uint32_t g_spsf_note_gen[SPSF_SCOPE_CHANS];
+typedef struct { int valid; uint32_t start_off; float base_midi; } SpsfAdpcmCache;
+static SpsfAdpcmCache g_spsf_adpcm_cache[256];
 
 void spsf_scope_reset(void) {
     memset(g_spsf_rings, 0, sizeof(g_spsf_rings));
     memset(g_spsf_write_pos, 0, sizeof(g_spsf_write_pos));
+    memset(g_spsf_note_gen, 0, sizeof(g_spsf_note_gen));
+    memset(g_spsf_adpcm_cache, 0, sizeof(g_spsf_adpcm_cache));
+}
+
+void spsf_scope_note_on(int ch) {
+    if (ch >= 0 && ch < SPSF_SCOPE_CHANS) {
+        g_spsf_note_gen[ch] = (g_spsf_note_gen[ch] + 1u) & 0xFFFFu;
+    }
 }
 
 void spsf_scope_record(int ch, int sample) {
@@ -314,3 +326,183 @@ void spsf_set_reverb(int enabled) {
 
 /* Included last because PsxBios.c defines short register macros (ra, t1, pc0, etc.) */
 #include "../vendor/sexypsf/PsxBios.c"
+
+static float calibrate_psx_vag_base_midi(const uint8_t *spu_ram, uint32_t start_off) {
+    if (!spu_ram || start_off >= 0x80000u - 16u) return -1.0f;
+    static const int f0_tbl[5] = { 0, 60, 115, 98, 122 };
+    static const int f1_tbl[5] = { 0, 0, -52, -55, -60 };
+    static float pcm[8192];
+    int pcm_len = 0;
+    int loop_start_idx = -1;
+    uint32_t loop_off = start_off;
+    uint32_t addr = start_off;
+    int prev1 = 0, prev2 = 0;
+    int blocks = 0;
+
+    while (pcm_len + 28 <= 8192 && blocks < 290) {
+        if (addr + 16u > 0x80000u) break;
+        uint8_t sf = spu_ram[addr];
+        uint8_t flags = spu_ram[addr + 1];
+        int shift = sf & 0x0F;
+        if (shift > 12) shift = 9;
+        int filt = (sf >> 4) & 0x07;
+        if (filt > 4) filt = 0;
+        int f0 = f0_tbl[filt];
+        int f1 = f1_tbl[filt];
+
+        if ((flags & 4u) && loop_start_idx < 0) {
+            loop_off = addr;
+            loop_start_idx = pcm_len;
+        }
+
+        for (int i = 0; i < 14; ++i) {
+            uint8_t b = spu_ram[addr + 2 + i];
+            for (int nib_i = 0; nib_i < 2; ++nib_i) {
+                int nib = (nib_i == 0) ? (b & 0x0F) : ((b >> 4) & 0x0F);
+                int16_t raw = (int16_t)(nib << 12);
+                int sample = ((int)raw >> shift) + ((prev1 * f0 + prev2 * f1 + 32) >> 6);
+                if (sample > 32767) sample = 32767;
+                else if (sample < -32768) sample = -32768;
+                prev2 = prev1;
+                prev1 = sample;
+                pcm[pcm_len++] = (float)sample / 32768.0f;
+            }
+        }
+        blocks++;
+        addr += 16u;
+        if (flags & 1u) {
+            if ((flags & 2u) && loop_off + 16u <= 0x80000u) {
+                if (loop_start_idx < 0) loop_start_idx = pcm_len;
+                addr = loop_off;
+            } else {
+                break;
+            }
+        }
+    }
+
+    if (pcm_len < 64) return -1.0f;
+    int seg_start = 0;
+    if (loop_start_idx >= 0 && (pcm_len - loop_start_idx) >= 128) {
+        seg_start = loop_start_idx;
+    } else if (pcm_len > 512) {
+        seg_start = 256;
+    }
+    int seg_len = pcm_len - seg_start;
+    if (seg_len > 2048) seg_len = 2048;
+    if (seg_len < 64) return -1.0f;
+
+    const float *seg = pcm + seg_start;
+    float mean = 0.0f;
+    for (int i = 0; i < seg_len; ++i) mean += seg[i];
+    mean /= (float)seg_len;
+
+    float energy = 0.0f;
+    for (int i = 0; i < seg_len; ++i) {
+        float v = seg[i] - mean;
+        energy += v * v;
+    }
+    if (energy / (float)seg_len < 1e-5f) return -1.0f;
+
+    int max_lag = seg_len / 2;
+    if (max_lag > 900) max_lag = 900;
+    int w = seg_len - max_lag;
+    if (w > 512) w = 512;
+    if (w < 32 || max_lag < 8) return -1.0f;
+
+    static float cmndf[904];
+    cmndf[0] = 1.0f;
+    float running = 0.0f;
+    int step = (w > 256) ? 2 : 1;
+    for (int tau = 1; tau <= max_lag; ++tau) {
+        float d = 0.0f;
+        for (int i = 0; i < w; i += step) {
+            float diff = (seg[i] - mean) - (seg[i + tau] - mean);
+            d += diff * diff;
+        }
+        running += d;
+        cmndf[tau] = (running > 1e-12f) ? (d * (float)tau / running) : 1.0f;
+    }
+
+    int best_tau = 0;
+    for (int tau = 4; tau < max_lag; ++tau) {
+        if (cmndf[tau] < 0.16f && cmndf[tau] <= cmndf[tau - 1] && cmndf[tau] <= cmndf[tau + 1]) {
+            best_tau = tau;
+            break;
+        }
+    }
+    if (best_tau == 0) {
+        float min_v = 1.0f;
+        for (int tau = 4; tau < max_lag; ++tau) {
+            if (cmndf[tau] < min_v) {
+                min_v = cmndf[tau];
+                best_tau = tau;
+            }
+        }
+        if (min_v > 0.28f) return -1.0f;
+    }
+
+    float tau_f = (float)best_tau;
+    if (best_tau >= 1 && best_tau < max_lag) {
+        float a = cmndf[best_tau - 1];
+        float b = cmndf[best_tau];
+        float c = cmndf[best_tau + 1];
+        float denom = 2.0f * (a - 2.0f * b + c);
+        if (fabsf(denom) > 1e-6f) {
+            float delta = (a - c) / denom;
+            if (delta > -0.5f && delta < 0.5f) tau_f += delta;
+        }
+    }
+    if (tau_f < 2.0f) return -1.0f;
+    float freq = 44100.0f / tau_f;
+    return 69.0f + 12.0f * log2f(freq / 440.0f);
+}
+
+int spsf_get_channel_notes(float *out_notes, int max_channels) {
+    if (!out_notes || max_channels <= 0) return 0;
+    int n = max_channels < SPSF_SCOPE_CHANS ? max_channels : SPSF_SCOPE_CHANS;
+    uint32_t mute = g_spsf_mute_mask;
+    for (int ch = 0; ch < n; ++ch) {
+        const SPUCHAN *c = &s_chan[ch];
+        int vl = c->iLeftVolume < 0 ? -c->iLeftVolume : c->iLeftVolume;
+        int vr = c->iRightVolume < 0 ? -c->iRightVolume : c->iRightVolume;
+        int vmax = vl > vr ? vl : vr;
+        int env = c->ADSRX.EnvelopeVol;
+        if (((mute >> ch) & 1u) || !c->bOn || c->bNoise || c->iRawPitch <= 0 || vmax < 64 || env <= 16 || !c->pStart || !spuMemC) {
+            out_notes[ch * 3] = -1.0f;
+            out_notes[ch * 3 + 1] = 0.0f;
+            out_notes[ch * 3 + 2] = 0.0f;
+            continue;
+        }
+        ptrdiff_t diff = c->pStart - (u8 *)spuMemC;
+        if (diff < 0 || diff >= 0x80000) {
+            out_notes[ch * 3] = -1.0f;
+            out_notes[ch * 3 + 1] = 0.0f;
+            out_notes[ch * 3 + 2] = 0.0f;
+            continue;
+        }
+        uint32_t start_off = (uint32_t)diff;
+        uint32_t slot = ((start_off >> 4) * 2654435761u) & 255u;
+        SpsfAdpcmCache *ce = &g_spsf_adpcm_cache[slot];
+        if (!ce->valid || ce->start_off != start_off) {
+            ce->start_off = start_off;
+            ce->base_midi = calibrate_psx_vag_base_midi((const uint8_t *)spuMemC, start_off);
+            ce->valid = 1;
+        }
+        if (ce->base_midi < 0.0f) {
+            out_notes[ch * 3] = -1.0f;
+            out_notes[ch * 3 + 1] = 0.0f;
+            out_notes[ch * 3 + 2] = 0.0f;
+            continue;
+        }
+        float midi = ce->base_midi + 12.0f * log2f((float)c->iRawPitch / 4096.0f);
+        if (midi < 12.0f) midi = 12.0f;
+        if (midi > 115.0f) midi = 115.0f;
+        float vel = ((float)vmax / 16384.0f) * ((float)env / 1024.0f);
+        if (vel < 0.15f) vel = 0.15f;
+        if (vel > 1.0f) vel = 1.0f;
+        out_notes[ch * 3] = midi;
+        out_notes[ch * 3 + 1] = vel;
+        out_notes[ch * 3 + 2] = (float)(g_spsf_note_gen[ch] + 1u);
+    }
+    return n;
+}

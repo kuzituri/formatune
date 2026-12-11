@@ -144,8 +144,8 @@ impl OpenMptDecoder {
             channel_vu_scratch: vec![0.0; scope_ch],
             channel_phases: vec![0.0; scope_ch],
             channel_waves: vec![0.0; scope_ch * CHANNEL_WAVE_SAMPLES],
-            channel_note_scratch: vec![0.0; scope_ch * 2],
-            channel_notes_cache: vec![-1.0; scope_ch * 2],
+            channel_note_scratch: vec![0.0; scope_ch * 3],
+            channel_notes_cache: vec![-1.0; scope_ch * 3],
         })
     }
 }
@@ -262,11 +262,11 @@ impl AudioDecoder for OpenMptDecoder {
 
     fn channel_notes(&self, out: &mut Vec<f32>) -> usize {
         let ch = self.channels.min(MAX_SCOPE_CHANNELS);
-        if ch == 0 || self.channel_notes_cache.len() < ch * 2 {
+        if ch == 0 || self.channel_notes_cache.len() < ch * 3 {
             return 0;
         }
         out.clear();
-        out.extend_from_slice(&self.channel_notes_cache[..ch * 2]);
+        out.extend_from_slice(&self.channel_notes_cache[..ch * 3]);
         ch
     }
 
@@ -346,34 +346,35 @@ impl AudioDecoder for OpenMptDecoder {
                 );
             }
             if scope_ch > 0 {
-                if self.channel_note_scratch.len() != scope_ch * 2 {
-                    self.channel_note_scratch.resize(scope_ch * 2, 0.0);
+                if self.channel_note_scratch.len() != scope_ch * 3 {
+                    self.channel_note_scratch.resize(scope_ch * 3, 0.0);
                 }
-                if self.channel_notes_cache.len() != scope_ch * 2 {
-                    self.channel_notes_cache.resize(scope_ch * 2, -1.0);
+                if self.channel_notes_cache.len() != scope_ch * 3 {
+                    self.channel_notes_cache.resize(scope_ch * 3, -1.0);
                 }
                 let note_n = unsafe {
                     sys::fm_openmpt_get_channel_notes(self.handle, self.channel_note_scratch.as_mut_ptr(), scope_ch as i32)
                 }.max(0) as usize;
                 for ch in 0..note_n.min(scope_ch) {
                     if ch < 32 && ((self.mute_mask >> ch) & 1) != 0 {
-                        self.channel_notes_cache[ch * 2] = -1.0;
-                        self.channel_notes_cache[ch * 2 + 1] = 0.0;
+                        self.channel_notes_cache[ch * 3] = -1.0;
+                        self.channel_notes_cache[ch * 3 + 1] = 0.0;
+                        self.channel_notes_cache[ch * 3 + 2] = 0.0;
                         continue;
                     }
-                    let raw_m = self.channel_note_scratch[ch * 2];
-                    let raw_v = self.channel_note_scratch[ch * 2 + 1];
+                    let raw_m = self.channel_note_scratch[ch * 3];
+                    let raw_v = self.channel_note_scratch[ch * 3 + 1];
+                    let raw_id = self.channel_note_scratch[ch * 3 + 2];
                     if raw_m >= 12.0 {
-                        self.channel_notes_cache[ch * 2] = raw_m;
-                        self.channel_notes_cache[ch * 2 + 1] = raw_v;
-                    } else if raw_m < -1.5 {
-                        self.channel_notes_cache[ch * 2] = -1.0;
-                        self.channel_notes_cache[ch * 2 + 1] = 0.0;
-                    } else if raw_v < 0.03 {
-                        self.channel_notes_cache[ch * 2] = -1.0;
-                        self.channel_notes_cache[ch * 2 + 1] = 0.0;
-                    } else if self.channel_notes_cache[ch * 2] >= 12.0 {
-                        self.channel_notes_cache[ch * 2 + 1] = raw_v;
+                        self.channel_notes_cache[ch * 3] = raw_m;
+                        self.channel_notes_cache[ch * 3 + 1] = raw_v;
+                        self.channel_notes_cache[ch * 3 + 2] = raw_id;
+                    } else if raw_m < -1.5 || raw_v < 0.03 {
+                        self.channel_notes_cache[ch * 3] = -1.0;
+                        self.channel_notes_cache[ch * 3 + 1] = 0.0;
+                        self.channel_notes_cache[ch * 3 + 2] = 0.0;
+                    } else if self.channel_notes_cache[ch * 3] >= 12.0 {
+                        self.channel_notes_cache[ch * 3 + 1] = raw_v;
                     }
                 }
                 unsafe {

@@ -21,6 +21,7 @@ struct SpcVoiceState {
     int vol_r;
     int is_noise;
     int dir_page;
+    uint32_t note_gen;
 };
 
 struct BrrPitchCacheEntry {
@@ -471,9 +472,10 @@ int gme_scope_get_ring(int mode, int ch, float *out, int out_len) {
 }
 
 void gme_scope_spc_voice(
-    int ch, int srcn, int pitch, int env, int vol_l, int vol_r, int is_noise, int dir_page, const uint8_t *ram
+    int ch, int srcn, int pitch, int env, int vol_l, int vol_r, int is_noise, int is_kon, int dir_page, const uint8_t *ram
 ) {
     if (ch < 0 || ch >= 8) return;
+    if (is_kon) g_spc_voices[ch].note_gen = (g_spc_voices[ch].note_gen + 1u) & 0xFFFFu;
     g_spc_voices[ch].srcn = srcn & 0xFF;
     g_spc_voices[ch].pitch = pitch & 0x3FFF;
     g_spc_voices[ch].env = env;
@@ -494,14 +496,16 @@ int gme_scope_spc_get_notes(float *out_notes, int max_channels) {
         int vr = vs.vol_r < 0 ? -vs.vol_r : vs.vol_r;
         int vmax = vl > vr ? vl : vr;
         if (!ram || vs.env <= 24 || vs.pitch <= 0 || vs.is_noise || vmax < 4) {
-            out_notes[ch * 2] = -1.0f;
-            out_notes[ch * 2 + 1] = 0.0f;
+            out_notes[ch * 3] = -1.0f;
+            out_notes[ch * 3 + 1] = 0.0f;
+            out_notes[ch * 3 + 2] = 0.0f;
             continue;
         }
         int ent = (vs.dir_page + vs.srcn * 4) & 0xFFFF;
         if (ent + 4 > 0x10000) {
-            out_notes[ch * 2] = -1.0f;
-            out_notes[ch * 2 + 1] = 0.0f;
+            out_notes[ch * 3] = -1.0f;
+            out_notes[ch * 3 + 1] = 0.0f;
+            out_notes[ch * 3 + 2] = 0.0f;
             continue;
         }
         uint16_t s_addr = (uint16_t)(ram[ent] | ((uint16_t)ram[ent + 1] << 8));
@@ -514,8 +518,9 @@ int gme_scope_spc_get_notes(float *out_notes, int max_channels) {
             ce.valid = 1;
         }
         if (ce.base_midi < 0.0f) {
-            out_notes[ch * 2] = -1.0f;
-            out_notes[ch * 2 + 1] = 0.0f;
+            out_notes[ch * 3] = -1.0f;
+            out_notes[ch * 3 + 1] = 0.0f;
+            out_notes[ch * 3 + 2] = 0.0f;
             continue;
         }
         float midi = ce.base_midi + 12.0f * log2f((float)vs.pitch / 4096.0f);
@@ -526,8 +531,9 @@ int gme_scope_spc_get_notes(float *out_notes, int max_channels) {
         float vel = env_n * vol_n;
         if (vel < 0.12f) vel = 0.12f;
         if (vel > 1.0f) vel = 1.0f;
-        out_notes[ch * 2] = midi;
-        out_notes[ch * 2 + 1] = vel;
+        out_notes[ch * 3] = midi;
+        out_notes[ch * 3 + 1] = vel;
+        out_notes[ch * 3 + 2] = (float)(vs.note_gen + 1u);
     }
     return n;
 }
