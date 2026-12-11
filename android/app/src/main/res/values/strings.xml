@@ -136,6 +136,7 @@
 
     <!-- Decoder & Engine Settings Sheet -->
     <string name="settings_title">Decoder &amp; Engine Settings</string>
+    <string name="settings_plugins_section">Decoder Plugins</string>
     <string name="settings_decoder_volume">Decoder Output Volume</string>
     <string name="settings_openmpt_header">OpenMPT (MPTM / Modules)</string>
     <string name="settings_ftm_header">FamiTracker (FTM / 0CC)</string>

@@ -19,6 +19,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Memory
@@ -28,6 +30,8 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
@@ -300,9 +304,6 @@ fun FormatuneApp() {
 
                 FormatuneTab.CONTROLS -> ControlsScreen(
                     snapshot = snapshot,
-                    onToggleMute = { AudioPlayerController.toggleVoiceMute(it) },
-                    onToggleSolo = { AudioPlayerController.toggleVoiceSolo(it) },
-                    onResetMixer = { AudioPlayerController.resetMixer() },
                     onTempoChange = { AudioPlayerController.setTempo(it) },
                     onPitchChange = { AudioPlayerController.setPitchSemitones(it) },
                     onLinkChange = { AudioPlayerController.setLinkTempoPitch(it) },
@@ -314,7 +315,6 @@ fun FormatuneApp() {
                     onStereoDepthChange = { AudioPlayerController.setStereoDepth(it) },
                     onEchoEnabledChange = { AudioPlayerController.setEchoEnabled(it) },
                     onEqConfigChange = { AudioPlayerController.setEqConfig(it) },
-                    onOpenFullscreenScopes = { showFullscreenScopes = true },
                 )
 
                 FormatuneTab.PLAYLISTS -> PlaylistsScreen(
@@ -436,6 +436,11 @@ fun FormatuneApp() {
 
     if (showEngineSettings) {
         val ds = snapshot.config.decoderSettings
+        var expandedPlugin by remember { mutableStateOf<String?>(null) }
+        fun togglePlugin(id: String) {
+            expandedPlugin = if (expandedPlugin == id) null else id
+        }
+
         ModalBottomSheet(onDismissRequest = { showEngineSettings = false }) {
             Column(
                 modifier = Modifier
@@ -443,7 +448,7 @@ fun FormatuneApp() {
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp)
                     .padding(bottom = 32.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text(
                     text = stringResource(R.string.settings_title),
@@ -452,41 +457,60 @@ fun FormatuneApp() {
                 )
 
                 // 0. Appearance / Theme
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = stringResource(R.string.settings_appearance_header),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Medium,
-                    )
-                    Text(
-                        text = stringResource(R.string.settings_theme_desc),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(
-                            AppThemeMode.SYSTEM to R.string.settings_theme_system,
-                            AppThemeMode.LIGHT to R.string.settings_theme_light,
-                            AppThemeMode.DARK to R.string.settings_theme_dark,
-                        ).forEach { (mode, labelRes) ->
-                            FilterChip(
-                                selected = themeMode == mode,
-                                onClick = { AudioPlayerController.setThemeMode(mode) },
-                                label = { Text(stringResource(labelRes)) },
-                            )
+                ElevatedCard(
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.elevatedCardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.settings_appearance_header),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = stringResource(R.string.settings_theme_desc),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(
+                                AppThemeMode.SYSTEM to R.string.settings_theme_system,
+                                AppThemeMode.LIGHT to R.string.settings_theme_light,
+                                AppThemeMode.DARK to R.string.settings_theme_dark,
+                            ).forEach { (mode, labelRes) ->
+                                FilterChip(
+                                    selected = themeMode == mode,
+                                    onClick = { AudioPlayerController.setThemeMode(mode) },
+                                    label = { Text(stringResource(labelRes)) },
+                                )
+                            }
                         }
                     }
                 }
 
-                HorizontalDivider()
+                Text(
+                    text = stringResource(R.string.settings_plugins_section),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
 
                 // 1. GME (SPC / NSF / GBS / VGM)
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        text = stringResource(R.string.settings_gme_header),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Medium,
-                    )
+                PluginSettingsCard(
+                    title = stringResource(R.string.settings_gme_header),
+                    summary = "${(ds.gmeVolume * 100f).roundToInt()}%",
+                    expanded = expandedPlugin == "gme",
+                    onToggle = { togglePlugin("gme") },
+                ) {
                     SettingsSwitchRow(
                         title = stringResource(R.string.settings_gme_accuracy),
                         subtitle = stringResource(R.string.settings_gme_accuracy_desc),
@@ -507,15 +531,13 @@ fun FormatuneApp() {
                     )
                 }
 
-                HorizontalDivider()
-
-                // 2. VGMStream (FSB / SVS / PSH / BRSTM / ADX / HCA)
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        text = stringResource(R.string.settings_vgmstream_header),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Medium,
-                    )
+                // 2. VGMStream
+                PluginSettingsCard(
+                    title = stringResource(R.string.settings_vgmstream_header),
+                    summary = "${(ds.vgmstreamVolume * 100f).roundToInt()}%",
+                    expanded = expandedPlugin == "vgmstream",
+                    onToggle = { togglePlugin("vgmstream") },
+                ) {
                     SettingsSwitchRow(
                         title = stringResource(R.string.settings_vgmstream_ignore_loop),
                         subtitle = stringResource(R.string.settings_vgmstream_ignore_loop_desc),
@@ -525,7 +547,7 @@ fun FormatuneApp() {
                                 ds.copy(
                                     vgmstreamIgnoreLoop = it,
                                     vgmstreamForceLoop = if (it) false else ds.vgmstreamForceLoop,
-                                )
+                                ),
                             )
                         },
                     )
@@ -538,7 +560,7 @@ fun FormatuneApp() {
                                 ds.copy(
                                     vgmstreamForceLoop = it,
                                     vgmstreamIgnoreLoop = if (it) false else ds.vgmstreamIgnoreLoop,
-                                )
+                                ),
                             )
                         },
                     )
@@ -548,15 +570,26 @@ fun FormatuneApp() {
                     )
                 }
 
-                HorizontalDivider()
-
-                // 3. libxmp (Tracker: MOD / XM / S3M / IT)
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = stringResource(R.string.settings_xmp_header),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Medium,
+                // 3. FFmpeg Audio
+                PluginSettingsCard(
+                    title = stringResource(R.string.settings_ffmpeg_header),
+                    summary = "${(ds.ffmpegVolume * 100f).roundToInt()}%",
+                    expanded = expandedPlugin == "ffmpeg",
+                    onToggle = { togglePlugin("ffmpeg") },
+                ) {
+                    DecoderVolumeSlider(
+                        volume = ds.ffmpegVolume,
+                        onVolumeChange = { AudioPlayerController.updateDecoderSettings(ds.copy(ffmpegVolume = it)) },
                     )
+                }
+
+                // 4. libxmp
+                PluginSettingsCard(
+                    title = stringResource(R.string.settings_xmp_header),
+                    summary = "${(ds.xmpVolume * 100f).roundToInt()}%",
+                    expanded = expandedPlugin == "xmp",
+                    onToggle = { togglePlugin("xmp") },
+                ) {
                     Text(
                         text = stringResource(R.string.settings_xmp_interp),
                         style = MaterialTheme.typography.labelMedium,
@@ -604,7 +637,7 @@ fun FormatuneApp() {
                             value = ds.xmpStereoMix.toFloat(),
                             onValueChange = {
                                 AudioPlayerController.updateDecoderSettings(
-                                    ds.copy(xmpStereoMix = it.toInt().coerceIn(0, 100))
+                                    ds.copy(xmpStereoMix = it.toInt().coerceIn(0, 100)),
                                 )
                             },
                             valueRange = 0f..100f,
@@ -616,45 +649,39 @@ fun FormatuneApp() {
                     )
                 }
 
-                HorizontalDivider()
-
-                // 3a. OpenMPT (MPTM & Fallback Modules)
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        text = stringResource(R.string.settings_openmpt_header),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Medium,
-                    )
+                // 5. OpenMPT
+                PluginSettingsCard(
+                    title = stringResource(R.string.settings_openmpt_header),
+                    summary = "${(ds.openmptVolume * 100f).roundToInt()}%",
+                    expanded = expandedPlugin == "openmpt",
+                    onToggle = { togglePlugin("openmpt") },
+                ) {
                     DecoderVolumeSlider(
                         volume = ds.openmptVolume,
                         onVolumeChange = { AudioPlayerController.updateDecoderSettings(ds.copy(openmptVolume = it)) },
                     )
                 }
 
-                HorizontalDivider()
-
-                // 3a2. FamiTracker (FTM / 0CC)
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        text = stringResource(R.string.settings_ftm_header),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Medium,
-                    )
+                // 6. FamiTracker
+                PluginSettingsCard(
+                    title = stringResource(R.string.settings_ftm_header),
+                    summary = "${(ds.ftmVolume * 100f).roundToInt()}%",
+                    expanded = expandedPlugin == "ftm",
+                    onToggle = { togglePlugin("ftm") },
+                ) {
                     DecoderVolumeSlider(
                         volume = ds.ftmVolume,
                         onVolumeChange = { AudioPlayerController.updateDecoderSettings(ds.copy(ftmVolume = it)) },
                     )
                 }
 
-                HorizontalDivider()
-
-                // 3b. Game Boy Advance GSF (viogsf)
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        text = stringResource(R.string.settings_gsf_header),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Medium,
-                    )
+                // 7. Game Boy Advance GSF (viogsf)
+                PluginSettingsCard(
+                    title = stringResource(R.string.settings_gsf_header),
+                    summary = "${(ds.gsfVolume * 100f).roundToInt()}%",
+                    expanded = expandedPlugin == "gsf",
+                    onToggle = { togglePlugin("gsf") },
+                ) {
                     SettingsSwitchRow(
                         title = stringResource(R.string.settings_gsf_interpolation),
                         subtitle = stringResource(R.string.settings_gsf_interpolation_desc),
@@ -690,7 +717,7 @@ fun FormatuneApp() {
                             value = ds.gsfFiltering.coerceIn(0f, 1f),
                             onValueChange = {
                                 AudioPlayerController.updateDecoderSettings(
-                                    ds.copy(gsfFiltering = it.coerceIn(0f, 1f))
+                                    ds.copy(gsfFiltering = it.coerceIn(0f, 1f)),
                                 )
                             },
                             valueRange = 0f..1f,
@@ -702,15 +729,13 @@ fun FormatuneApp() {
                     )
                 }
 
-                HorizontalDivider()
-
-                // 3c. Nintendo DS 2SF (vio2sf)
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = stringResource(R.string.settings_twosf_header),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Medium,
-                    )
+                // 8. Nintendo DS 2SF (vio2sf)
+                PluginSettingsCard(
+                    title = stringResource(R.string.settings_twosf_header),
+                    summary = "${(ds.twosfVolume * 100f).roundToInt()}%",
+                    expanded = expandedPlugin == "twosf",
+                    onToggle = { togglePlugin("twosf") },
+                ) {
                     Text(
                         text = stringResource(R.string.settings_twosf_interp),
                         style = MaterialTheme.typography.labelMedium,
@@ -737,15 +762,13 @@ fun FormatuneApp() {
                     )
                 }
 
-                HorizontalDivider()
-
-                // 3d. Nintendo 64 USF (lazyusf2)
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        text = stringResource(R.string.settings_usf_header),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Medium,
-                    )
+                // 9. Nintendo 64 USF (lazyusf2)
+                PluginSettingsCard(
+                    title = stringResource(R.string.settings_usf_header),
+                    summary = "${(ds.usfVolume * 100f).roundToInt()}%",
+                    expanded = expandedPlugin == "usf",
+                    onToggle = { togglePlugin("usf") },
+                ) {
                     SettingsSwitchRow(
                         title = stringResource(R.string.settings_usf_hle),
                         subtitle = stringResource(R.string.settings_usf_hle_desc),
@@ -760,26 +783,14 @@ fun FormatuneApp() {
                     )
                 }
 
-                HorizontalDivider()
-
-                // 4. PlayStation PSF / PSF2
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Icon(
-                            imageVector = if (snapshot.psfBiosLoaded) Icons.Rounded.CheckCircle else Icons.Rounded.Memory,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(20.dp),
-                        )
-                        Text(
-                            text = stringResource(R.string.settings_psf_header),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Medium,
-                        )
-                    }
+                // 10. PlayStation PSF / PSF2
+                PluginSettingsCard(
+                    title = stringResource(R.string.settings_psf_header),
+                    summary = "${(ds.psfVolume * 100f).roundToInt()}%",
+                    leadingIcon = if (snapshot.psfBiosLoaded) Icons.Rounded.CheckCircle else Icons.Rounded.Memory,
+                    expanded = expandedPlugin == "psf",
+                    onToggle = { togglePlugin("psf") },
+                ) {
                     SettingsSwitchRow(
                         title = stringResource(R.string.settings_psf_prefer_hle),
                         subtitle = stringResource(R.string.settings_psf_prefer_hle_desc),
@@ -791,7 +802,7 @@ fun FormatuneApp() {
                     Text(
                         text = stringResource(
                             if (snapshot.psfBiosLoaded) R.string.settings_psf_bios_loaded
-                            else R.string.settings_psf_bios_builtin
+                            else R.string.settings_psf_bios_builtin,
                         ),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -803,8 +814,8 @@ fun FormatuneApp() {
                         Text(
                             stringResource(
                                 if (snapshot.psfBiosLoaded) R.string.settings_psf_bios_replace
-                                else R.string.settings_psf_bios_load
-                            )
+                                else R.string.settings_psf_bios_load,
+                            ),
                         )
                     }
                     DecoderVolumeSlider(
@@ -813,26 +824,14 @@ fun FormatuneApp() {
                     )
                 }
 
-                HorizontalDivider()
-
-                // 5. MIDI SoundFont
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Icon(
-                            imageVector = if (snapshot.soundfontLoaded) Icons.Rounded.CheckCircle else Icons.Rounded.Piano,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(20.dp),
-                        )
-                        Text(
-                            text = stringResource(R.string.settings_midi_header),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Medium,
-                        )
-                    }
+                // 11. MIDI SoundFont
+                PluginSettingsCard(
+                    title = stringResource(R.string.settings_midi_header),
+                    summary = "${(ds.midiVolume * 100f).roundToInt()}%",
+                    leadingIcon = if (snapshot.soundfontLoaded) Icons.Rounded.CheckCircle else Icons.Rounded.Piano,
+                    expanded = expandedPlugin == "midi",
+                    onToggle = { togglePlugin("midi") },
+                ) {
                     Text(
                         text = if (snapshot.soundfontLoaded) {
                             stringResource(R.string.settings_midi_sf2_loaded, snapshot.soundfontName)
@@ -849,8 +848,8 @@ fun FormatuneApp() {
                         Text(
                             stringResource(
                                 if (snapshot.soundfontLoaded) R.string.settings_midi_sf2_change
-                                else R.string.settings_midi_sf2_select
-                            )
+                                else R.string.settings_midi_sf2_select,
+                            ),
                         )
                     }
                     DecoderVolumeSlider(
@@ -858,20 +857,74 @@ fun FormatuneApp() {
                         onVolumeChange = { AudioPlayerController.updateDecoderSettings(ds.copy(midiVolume = it)) },
                     )
                 }
+            }
+        }
+    }
+}
 
-                HorizontalDivider()
-
-                // 6. FFmpeg Audio (FLAC / MP3 / M4A / AAC / Opus / WMA / etc.)
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        text = stringResource(R.string.settings_ffmpeg_header),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Medium,
+@Composable
+private fun PluginSettingsCard(
+    title: String,
+    summary: String,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    leadingIcon: androidx.compose.ui.graphics.vector.ImageVector? = null,
+    content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
+) {
+    ElevatedCard(
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.elevatedCardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        ),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onToggle)
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (leadingIcon != null) {
+                    Icon(
+                        imageVector = leadingIcon,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp),
                     )
-                    DecoderVolumeSlider(
-                        volume = ds.ffmpegVolume,
-                        onVolumeChange = { AudioPlayerController.updateDecoderSettings(ds.copy(ffmpegVolume = it)) },
-                    )
+                }
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = summary,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Icon(
+                    imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            AnimatedVisibility(visible = expanded) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 14.dp, end = 14.dp, bottom = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                    content()
                 }
             }
         }
