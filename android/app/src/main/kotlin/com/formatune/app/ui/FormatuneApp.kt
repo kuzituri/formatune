@@ -860,31 +860,16 @@ fun FormatuneApp() {
 
                 HorizontalDivider()
 
-                // 6. MP3 Audio
+                // 6. FFmpeg Audio (FLAC / MP3 / M4A / AAC / Opus / WMA / etc.)
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        text = stringResource(R.string.settings_mp3_header),
+                        text = stringResource(R.string.settings_ffmpeg_header),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Medium,
                     )
                     DecoderVolumeSlider(
-                        volume = ds.mp3Volume,
-                        onVolumeChange = { AudioPlayerController.updateDecoderSettings(ds.copy(mp3Volume = it)) },
-                    )
-                }
-
-                HorizontalDivider()
-
-                // 7. FLAC Audio
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        text = stringResource(R.string.settings_flac_header),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Medium,
-                    )
-                    DecoderVolumeSlider(
-                        volume = ds.flacVolume,
-                        onVolumeChange = { AudioPlayerController.updateDecoderSettings(ds.copy(flacVolume = it)) },
+                        volume = ds.ffmpegVolume,
+                        onVolumeChange = { AudioPlayerController.updateDecoderSettings(ds.copy(ffmpegVolume = it)) },
                     )
                 }
             }

@@ -1,4 +1,4 @@
-use std::ffi::c_void;
+use std::ffi::{c_char, c_void, CStr, CString};
 use std::ptr;
 
 use formatune_vgmstream_sys as sys;
@@ -11,17 +11,56 @@ pub fn looks_like_flac(data: &[u8]) -> bool {
     data.len() >= 4 && &data[0..4] == b"fLaC"
 }
 
-/// Standalone FLAC decoder backed by `dr_flac` (Public Domain / MIT-0).
-pub struct FlacDecoder {
+/// Returns true for standalone general-purpose audio extensions handled directly by FFmpeg.
+/// Note: `.ogg`/`.wav` are intentionally left to `vgmstream` first (to preserve game loop tags),
+/// with FFmpeg used as a fallback if `vgmstream` cannot open them.
+pub fn is_ffmpeg_primary_extension(ext: &str) -> bool {
+    matches!(
+        ext,
+        "mp3"
+            | "mp2"
+            | "mp1"
+            | "flac"
+            | "fla"
+            | "m4a"
+            | "m4b"
+            | "mp4"
+            | "aac"
+            | "alac"
+            | "opus"
+            | "oga"
+            | "spx"
+            | "wma"
+            | "aiff"
+            | "aif"
+            | "aifc"
+            | "caf"
+            | "ape"
+            | "wv"
+            | "tta"
+            | "tak"
+            | "mpc"
+            | "mka"
+            | "webm"
+            | "ac3"
+            | "eac3"
+            | "dts"
+    )
+}
+
+/// Standalone audio decoder backed by FFmpeg (`libavformat` + `libavcodec` + `libswresample`).
+pub struct FfmpegDecoder {
     handle: *mut c_void,
-    /// Backing memory kept alive for `drflac_open_memory`
+    /// Backing memory kept alive for custom `AVIOContext`
     _data: Box<[u8]>,
     file_name: String,
     src_sample_rate: u32,
     output_sample_rate: u32,
     src_channels: usize,
     bits_per_sample: u32,
-    total_frames: u64,
+    duration_ms: u64,
+    codec_name: String,
+    container_name: String,
     tempo: f64,
     mute_mask: u32,
     resample_buf: Vec<[f32; 2]>,
@@ -37,73 +76,132 @@ pub struct FlacDecoder {
     channel_waves: Vec<[f32; CHANNEL_WAVE_SAMPLES]>,
 }
 
-unsafe impl Send for FlacDecoder {}
+unsafe impl Send for FfmpegDecoder {}
 
-impl Drop for FlacDecoder {
+impl Drop for FfmpegDecoder {
     fn drop(&mut self) {
         if !self.handle.is_null() {
             unsafe {
-                sys::drflac_bridge_close(self.handle);
+                sys::ffmpeg_bridge_close(self.handle);
             }
             self.handle = ptr::null_mut();
         }
     }
 }
 
-impl FlacDecoder {
+fn c_buf_to_string(buf: &[c_char]) -> String {
+    unsafe { CStr::from_ptr(buf.as_ptr()) }
+        .to_string_lossy()
+        .trim()
+        .to_string()
+}
+
+fn read_meta(handle: *mut c_void, keys: &[&str]) -> String {
+    let mut buf = [0 as c_char; 512];
+    for key in keys {
+        if let Ok(ckey) = CString::new(*key) {
+            let ok = unsafe {
+                sys::ffmpeg_bridge_get_meta(handle, ckey.as_ptr(), buf.as_mut_ptr(), buf.len())
+            };
+            if ok != 0 {
+                let s = c_buf_to_string(&buf);
+                if !s.is_empty() {
+                    return s;
+                }
+            }
+        }
+    }
+    String::new()
+}
+
+impl FfmpegDecoder {
     pub fn open_bytes(
         data: &[u8],
         output_sample_rate: u32,
         file_name: &str,
     ) -> Result<Self, String> {
         if data.len() < 4 {
-            return Err("File too small to be a FLAC".to_string());
+            return Err("File too small for FFmpeg".to_string());
         }
         let owned: Box<[u8]> = data.to_vec().into_boxed_slice();
-        let mut sr: u32 = 0;
-        let mut ch: u32 = 0;
-        let mut bps: u32 = 0;
-        let mut total_frames: u64 = 0;
+        let c_name = CString::new(file_name).unwrap_or_else(|_| CString::new("memory").unwrap());
+        let mut info = sys::FormatuneFfmpegInfo::default();
         let handle = unsafe {
-            sys::drflac_bridge_open(
-                owned.as_ptr(),
-                owned.len(),
-                &mut sr,
-                &mut ch,
-                &mut bps,
-                &mut total_frames,
-            )
+            sys::ffmpeg_bridge_open(owned.as_ptr(), owned.len(), c_name.as_ptr(), &mut info)
         };
-        if handle.is_null() || sr == 0 || ch == 0 {
-            return Err(format!("dr_flac could not decode '{}'", file_name));
+        if handle.is_null() || info.sample_rate == 0 || info.channels == 0 {
+            return Err(format!("FFmpeg could not decode '{}'", file_name));
         }
 
-        let tags = parse_flac_vorbis_comments(&owned);
-        let scope_ch = (ch as usize).clamp(1, 8);
+        let title = read_meta(handle, &["title", "TITLE"]);
+        let artist = read_meta(
+            handle,
+            &["artist", "ARTIST", "album_artist", "ALBUMARTIST", "composer", "COMPOSER"],
+        );
+        let album = read_meta(handle, &["album", "ALBUM"]);
+        let copyright = read_meta(handle, &["copyright", "COPYRIGHT"]);
+        let comment = read_meta(handle, &["comment", "COMMENT", "description", "DESCRIPTION"]);
+
+        let codec_name = c_buf_to_string(&info.codec_name);
+        let container_name = c_buf_to_string(&info.format_name);
+        let scope_ch = (info.channels as usize).clamp(1, 8);
 
         Ok(Self {
             handle,
             _data: owned,
             file_name: file_name.to_string(),
-            src_sample_rate: sr,
+            src_sample_rate: info.sample_rate,
             output_sample_rate: output_sample_rate.max(8000),
-            src_channels: ch as usize,
-            bits_per_sample: bps,
-            total_frames,
+            src_channels: info.channels as usize,
+            bits_per_sample: info.bits_per_sample,
+            duration_ms: info.duration_ms,
+            codec_name,
+            container_name,
             tempo: 1.0,
             mute_mask: 0,
             resample_buf: Vec::with_capacity(2048),
             resample_phase: 0.0,
             raw_scratch: Vec::new(),
-            title: tags.title,
-            artist: tags.artist,
-            album: tags.album,
-            copyright: tags.copyright,
-            comment: tags.comment,
+            title,
+            artist,
+            album,
+            copyright,
+            comment,
             scope_ring: vec![[0.0; 256]; scope_ch],
             scope_pos: 0,
             channel_waves: vec![[0.0; CHANNEL_WAVE_SAMPLES]; scope_ch],
         })
+    }
+
+    fn display_format_label(&self) -> String {
+        let codec_upper = self.codec_name.to_ascii_uppercase();
+        if codec_upper.starts_with("MP3") {
+            "MP3".to_string()
+        } else if codec_upper == "FLAC" {
+            "FLAC".to_string()
+        } else if codec_upper.starts_with("AAC") {
+            "AAC".to_string()
+        } else if codec_upper == "ALAC" {
+            "ALAC".to_string()
+        } else if codec_upper == "OPUS" {
+            "OPUS".to_string()
+        } else if codec_upper.starts_with("WMA") {
+            "WMA".to_string()
+        } else if codec_upper == "VORBIS" {
+            "OGG".to_string()
+        } else if codec_upper.starts_with("PCM_") {
+            let ext = self
+                .file_name
+                .rsplit('.')
+                .next()
+                .unwrap_or("PCM")
+                .to_ascii_uppercase();
+            if ext.len() <= 6 { ext } else { "PCM".to_string() }
+        } else if !codec_upper.is_empty() {
+            codec_upper
+        } else {
+            "AUDIO".to_string()
+        }
     }
 
     fn mix_frame_to_stereo(&self, frame_base: usize) -> (f32, f32) {
@@ -128,7 +226,6 @@ impl FlacDecoder {
             };
             (l, r)
         } else {
-            // Downmix 3..=8ch FLAC (FL, FR, FC, LFE, BL/SL, BR/SR, ...) to stereo
             let mut l = 0.0f32;
             let mut r = 0.0f32;
             for c in 0..ch {
@@ -137,14 +234,14 @@ impl FlacDecoder {
                 }
                 let s = self.raw_scratch[frame_base + c];
                 match c {
-                    0 => l += s,              // Front Left
-                    1 => r += s,              // Front Right
+                    0 => l += s,
+                    1 => r += s,
                     2 => {
-                        l += s * 0.7071;      // Front Center
+                        l += s * 0.7071;
                         r += s * 0.7071;
                     }
                     3 => {
-                        l += s * 0.5;         // LFE
+                        l += s * 0.5;
                         r += s * 0.5;
                     }
                     _ if c % 2 == 0 => l += s * 0.7071,
@@ -162,13 +259,12 @@ impl FlacDecoder {
             self.raw_scratch.resize(needed, 0.0);
         }
         let got = unsafe {
-            sys::drflac_bridge_read_f32(self.handle, self.raw_scratch.as_mut_ptr(), frames as u64)
+            sys::ffmpeg_bridge_read_f32(self.handle, self.raw_scratch.as_mut_ptr(), frames as u64)
         } as usize;
 
         if got == 0 {
-            // Loop cleanly if LoopFadeController keeps requesting
             unsafe {
-                sys::drflac_bridge_seek(self.handle, 0);
+                sys::ffmpeg_bridge_seek_ms(self.handle, 0);
             }
             for _ in 0..frames {
                 self.resample_buf.push([0.0, 0.0]);
@@ -212,9 +308,9 @@ impl FlacDecoder {
     }
 }
 
-impl AudioDecoder for FlacDecoder {
+impl AudioDecoder for FfmpegDecoder {
     fn format_name(&self) -> String {
-        "FLAC".to_string()
+        self.display_format_label()
     }
 
     fn track_count(&self) -> usize {
@@ -238,31 +334,45 @@ impl AudioDecoder for FlacDecoder {
             .rsplit_once('.')
             .map(|(stem, _)| stem)
             .filter(|s| !s.is_empty())
-            .unwrap_or("FLAC Track")
+            .unwrap_or("Audio Track")
             .to_string();
 
-        let duration_ms = if self.src_sample_rate > 0 && self.total_frames > 0 {
-            Some((self.total_frames.saturating_mul(1000)) / self.src_sample_rate as u64)
+        let fmt_label = self.display_format_label();
+        let duration_ms = if self.duration_ms > 0 {
+            Some(self.duration_ms)
         } else {
             None
         };
 
+        let codec_desc = if self.codec_name.is_empty() {
+            if self.container_name.is_empty() {
+                "FFmpeg".to_string()
+            } else {
+                self.container_name.clone()
+            }
+        } else {
+            self.codec_name.to_ascii_uppercase()
+        };
+
         let system = if self.bits_per_sample > 0 {
             format!(
-                "FLAC ({} Hz, {}-bit, {}ch)",
-                self.src_sample_rate, self.bits_per_sample, self.src_channels
+                "FFmpeg {} ({} Hz, {}-bit, {}ch)",
+                codec_desc, self.src_sample_rate, self.bits_per_sample, self.src_channels
             )
         } else {
-            format!("FLAC ({} Hz, {}ch)", self.src_sample_rate, self.src_channels)
+            format!(
+                "FFmpeg {} ({} Hz, {}ch)",
+                codec_desc, self.src_sample_rate, self.src_channels
+            )
         };
 
         TrackMetadata {
             track_index: 0,
             track_count: 1,
-            format: "FLAC".to_string(),
+            format: fmt_label.clone(),
             system,
             game: if self.album.is_empty() {
-                "FLAC Audio".to_string()
+                format!("{} Audio", fmt_label)
             } else {
                 self.album.clone()
             },
@@ -310,14 +420,8 @@ impl AudioDecoder for FlacDecoder {
     fn set_stereo_depth(&mut self, _depth: f64) {}
 
     fn seek_ms(&mut self, ms: u64) -> Result<(), String> {
-        let target_frame = (ms.saturating_mul(self.src_sample_rate as u64)) / 1000;
-        let clamped = if self.total_frames > 0 {
-            target_frame.min(self.total_frames.saturating_sub(1))
-        } else {
-            target_frame
-        };
         unsafe {
-            sys::drflac_bridge_seek(self.handle, clamped);
+            sys::ffmpeg_bridge_seek_ms(self.handle, ms);
         }
         self.resample_buf.clear();
         self.resample_phase = 0.0;
@@ -363,111 +467,6 @@ impl AudioDecoder for FlacDecoder {
     }
 }
 
-#[derive(Default)]
-struct FlacVorbisTags {
-    title: String,
-    artist: String,
-    album: String,
-    copyright: String,
-    comment: String,
-}
-
-/// Parses the FLAC `VORBIS_COMMENT` metadata block (type 4) from a native FLAC stream.
-fn parse_flac_vorbis_comments(data: &[u8]) -> FlacVorbisTags {
-    let mut tags = FlacVorbisTags::default();
-    if !looks_like_flac(data) {
-        return tags;
-    }
-
-    let mut pos = 4usize;
-    while pos + 4 <= data.len() {
-        let header = data[pos];
-        let is_last = (header & 0x80) != 0;
-        let block_type = header & 0x7F;
-        let block_len = ((data[pos + 1] as usize) << 16)
-            | ((data[pos + 2] as usize) << 8)
-            | (data[pos + 3] as usize);
-        pos += 4;
-        if pos + block_len > data.len() {
-            break;
-        }
-
-        if block_type == 4 {
-            let block = &data[pos..pos + block_len];
-            let mut off = 0usize;
-            if off + 4 <= block.len() {
-                let vendor_len = u32::from_le_bytes([
-                    block[off],
-                    block[off + 1],
-                    block[off + 2],
-                    block[off + 3],
-                ]) as usize;
-                off = off.saturating_add(4).saturating_add(vendor_len);
-            }
-            if off + 4 <= block.len() {
-                let count = u32::from_le_bytes([
-                    block[off],
-                    block[off + 1],
-                    block[off + 2],
-                    block[off + 3],
-                ]) as usize;
-                off += 4;
-                for _ in 0..count.min(256) {
-                    if off + 4 > block.len() {
-                        break;
-                    }
-                    let len = u32::from_le_bytes([
-                        block[off],
-                        block[off + 1],
-                        block[off + 2],
-                        block[off + 3],
-                    ]) as usize;
-                    off += 4;
-                    if off + len > block.len() {
-                        break;
-                    }
-                    if let Ok(entry) = std::str::from_utf8(&block[off..off + len]) {
-                        if let Some((k, v)) = entry.split_once('=') {
-                            let val = v.trim();
-                            if !val.is_empty() {
-                                match k.trim().to_ascii_uppercase().as_str() {
-                                    "TITLE" if tags.title.is_empty() => {
-                                        tags.title = val.to_string();
-                                    }
-                                    "ARTIST" | "ALBUMARTIST" | "COMPOSER"
-                                        if tags.artist.is_empty() =>
-                                    {
-                                        tags.artist = val.to_string();
-                                    }
-                                    "ALBUM" if tags.album.is_empty() => {
-                                        tags.album = val.to_string();
-                                    }
-                                    "COPYRIGHT" if tags.copyright.is_empty() => {
-                                        tags.copyright = val.to_string();
-                                    }
-                                    "COMMENT" | "DESCRIPTION" if tags.comment.is_empty() => {
-                                        tags.comment = val.to_string();
-                                    }
-                                    _ => {}
-                                }
-                            }
-                        }
-                    }
-                    off += len;
-                }
-            }
-            break;
-        }
-
-        pos += block_len;
-        if is_last {
-            break;
-        }
-    }
-
-    tags
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -502,34 +501,20 @@ mod tests {
         crc
     }
 
-    /// Builds a valid minimal 16-bit 44.1kHz stereo FLAC with VORBIS_COMMENT tags
-    /// and a single CONSTANT-subframe audio frame (192 samples: L = +10000, R = -8000).
     fn build_test_flac() -> Vec<u8> {
         let mut out = Vec::new();
         out.extend_from_slice(b"fLaC");
 
-        // 1. STREAMINFO metadata block (type 0, not last, length 34)
         let mut si = [0u8; 34];
         let block_size: u16 = 192;
-        si[0..2].copy_from_slice(&block_size.to_be_bytes()); // min block size
-        si[2..4].copy_from_slice(&block_size.to_be_bytes()); // max block size
-        // min/max frame size = 0 (bytes 4..10)
-        // sample_rate (20 bits) = 44100 (0x0AC44)
-        // channels-1 (3 bits) = 1 (stereo)
-        // bps-1 (5 bits) = 15 (16-bit)
-        // total_samples (36 bits) = 192
-        let sr: u64 = 44_100;
-        let ch_m1: u64 = 1;
-        let bps_m1: u64 = 15;
-        let total: u64 = 192;
-        let packed: u64 = (sr << 44) | (ch_m1 << 41) | (bps_m1 << 36) | total;
+        si[0..2].copy_from_slice(&block_size.to_be_bytes());
+        si[2..4].copy_from_slice(&block_size.to_be_bytes());
+        let packed: u64 = (44_100u64 << 44) | (1u64 << 41) | (15u64 << 36) | 192u64;
         si[10..18].copy_from_slice(&packed.to_be_bytes());
-        // MD5 = zeros (bytes 18..34)
-        out.push(0x00); // not last, type 0 (STREAMINFO)
+        out.push(0x00);
         out.extend_from_slice(&[0x00, 0x00, 34]);
         out.extend_from_slice(&si);
 
-        // 2. VORBIS_COMMENT metadata block (type 4, last)
         let mut vc = Vec::new();
         let vendor = b"formatune-test";
         vc.extend_from_slice(&(vendor.len() as u32).to_le_bytes());
@@ -546,44 +531,36 @@ mod tests {
             vc.extend_from_slice(&(c.len() as u32).to_le_bytes());
             vc.extend_from_slice(c.as_bytes());
         }
-        out.push(0x80 | 4); // last block, type 4 (VORBIS_COMMENT)
+        out.push(0x80 | 4);
         let vc_len = vc.len();
         out.push(((vc_len >> 16) & 0xFF) as u8);
         out.push(((vc_len >> 8) & 0xFF) as u8);
         out.push((vc_len & 0xFF) as u8);
         out.extend_from_slice(&vc);
 
-        // 3. Single FLAC audio frame: fixed blocksize=192, 44.1kHz, 2ch independent, 16-bit
         let mut frame = Vec::new();
         frame.push(0xFF);
-        frame.push(0xF8); // sync 14-bit + reserved 0 + blocking strategy 0 (fixed)
-        frame.push(0x19); // blocksize code 0b0001 (192) | sample rate code 0b1001 (44.1kHz)
-        frame.push(0x18); // channel assignment 0b0001 (2ch L/R) | sample size 0b100 (16-bit) | reserved 0
-        frame.push(0x00); // frame number 0 (UTF-8 coded)
-        let crc8 = crc8_flac(&frame);
-        frame.push(crc8);
-
-        // Subframe 0 (Left): 0-bit pad + type 0b000000 (CONSTANT) + wasted 0 = 0x00, then 16-bit signed +10000
+        frame.push(0xF8);
+        frame.push(0x19);
+        frame.push(0x18);
+        frame.push(0x00);
+        frame.push(crc8_flac(&frame));
         frame.push(0x00);
         frame.extend_from_slice(&(10000i16).to_be_bytes());
-        // Subframe 1 (Right): CONSTANT, 16-bit signed -8000
         frame.push(0x00);
         frame.extend_from_slice(&(-8000i16).to_be_bytes());
-
-        let crc16 = crc16_flac(&frame);
-        frame.extend_from_slice(&crc16.to_be_bytes());
+        frame.extend_from_slice(&crc16_flac(&frame).to_be_bytes());
         out.extend_from_slice(&frame);
-
         out
     }
 
     #[test]
-    fn flac_decodes_metadata_audio_mute_and_seek() {
+    fn ffmpeg_decodes_flac_metadata_audio_mute_and_seek() {
         let data = build_test_flac();
         assert!(looks_like_flac(&data));
 
-        let mut dec = FlacDecoder::open_bytes(&data, 44_100, "test_track.flac")
-            .expect("FlacDecoder should open valid FLAC");
+        let mut dec = FfmpegDecoder::open_bytes(&data, 44_100, "test_track.flac")
+            .expect("FfmpegDecoder should open valid FLAC");
 
         let meta = dec.track_metadata(0);
         assert_eq!(meta.format, "FLAC");
@@ -599,18 +576,11 @@ mod tests {
         assert!(pcm[0] > 5000, "left sample expected positive, got {}", pcm[0]);
         assert!(pcm[1] < -4000, "right sample expected negative, got {}", pcm[1]);
 
-        // Mute Left channel (bit 0) and seek back to 0
         dec.set_mute_mask(1);
         dec.seek_ms(0).expect("seek should succeed");
         let mut muted_pcm = vec![0i16; 32 * 2];
         dec.render_i16(&mut muted_pcm).expect("render after mute should succeed");
-        assert!(
-            muted_pcm.chunks_exact(2).all(|lr| lr[0] == 0),
-            "left channel should be muted"
-        );
-        assert!(
-            muted_pcm.chunks_exact(2).any(|lr| lr[1] < -4000),
-            "right channel should remain active"
-        );
+        assert!(muted_pcm.chunks_exact(2).all(|lr| lr[0] == 0), "left channel should be muted");
+        assert!(muted_pcm.chunks_exact(2).any(|lr| lr[1] < -4000), "right channel should remain active");
     }
 }

@@ -1,11 +1,10 @@
 pub mod aopsf;
 pub mod demo;
-pub mod flac;
+pub mod ffmpeg;
 pub mod ftm;
 pub mod gme;
 pub mod gsf;
 pub mod midi;
-pub mod mp3;
 pub mod openmpt;
 pub mod psf;
 pub mod sexypsf;

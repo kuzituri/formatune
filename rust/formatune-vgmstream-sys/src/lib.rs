@@ -106,28 +106,44 @@ extern "C" {
     );
     pub fn libstreamfile_close(libsf: *mut libstreamfile_t);
 
-    // Direct dr_mp3 bridge for standalone MP3 playback
-    pub fn drmp3_bridge_open(
+    // Direct FFmpeg bridge for standalone audio playback (FLAC, MP3, M4A/AAC/ALAC, Opus, WMA, etc.)
+    pub fn ffmpeg_bridge_open(
         data: *const u8,
         size: usize,
-        out_sample_rate: *mut u32,
-        out_channels: *mut u32,
-        out_total_frames: *mut u64,
+        file_name: *const c_char,
+        out_info: *mut FormatuneFfmpegInfo,
     ) -> *mut c_void;
-    pub fn drmp3_bridge_read_f32(handle: *mut c_void, out: *mut f32, frames: u64) -> u64;
-    pub fn drmp3_bridge_seek(handle: *mut c_void, frame_index: u64) -> c_int;
-    pub fn drmp3_bridge_close(handle: *mut c_void);
+    pub fn ffmpeg_bridge_read_f32(handle: *mut c_void, out: *mut f32, frames: u64) -> u64;
+    pub fn ffmpeg_bridge_seek_ms(handle: *mut c_void, ms: u64) -> c_int;
+    pub fn ffmpeg_bridge_close(handle: *mut c_void);
+    pub fn ffmpeg_bridge_get_meta(
+        handle: *mut c_void,
+        key: *const c_char,
+        out_buf: *mut c_char,
+        out_cap: usize,
+    ) -> c_int;
+}
 
-    // Direct dr_flac bridge for standalone FLAC playback
-    pub fn drflac_bridge_open(
-        data: *const u8,
-        size: usize,
-        out_sample_rate: *mut u32,
-        out_channels: *mut u32,
-        out_bits_per_sample: *mut u32,
-        out_total_frames: *mut u64,
-    ) -> *mut c_void;
-    pub fn drflac_bridge_read_f32(handle: *mut c_void, out: *mut f32, frames: u64) -> u64;
-    pub fn drflac_bridge_seek(handle: *mut c_void, frame_index: u64) -> c_int;
-    pub fn drflac_bridge_close(handle: *mut c_void);
+#[repr(C)]
+#[derive(Clone)]
+pub struct FormatuneFfmpegInfo {
+    pub sample_rate: u32,
+    pub channels: u32,
+    pub bits_per_sample: u32,
+    pub duration_ms: u64,
+    pub codec_name: [c_char; 64],
+    pub format_name: [c_char; 64],
+}
+
+impl Default for FormatuneFfmpegInfo {
+    fn default() -> Self {
+        Self {
+            sample_rate: 0,
+            channels: 0,
+            bits_per_sample: 0,
+            duration_ms: 0,
+            codec_name: [0; 64],
+            format_name: [0; 64],
+        }
+    }
 }

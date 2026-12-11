@@ -7,7 +7,7 @@ Formatune is built upon the following open-source libraries and projects. We are
 | **Game_Music_Emu (`libgme`)** | LGPL-2.1 | https://github.com/libgme/game-music-emu | SPC, NSF, NSFE, GBS, VGM, VGZ, HES, AY, GYM, KSS, SAP decoding |
 | **vgmstream** | MIT / ISC | https://github.com/vgmstream/vgmstream | Console stream audio (FSB, SVS, PSH, BRSTM, BCSTM, BFSTM, ADX, HCA, DSP, VAG, XA, WAV, WEM, etc.) |
 | **libogg & libvorbis** | BSD-3-Clause | https://github.com/xiph/vorbis | Ogg Vorbis & custom Vorbis decoding for vgmstream (FSB5 Vorbis, WEM, OGG) |
-| **dr_mp3 (`dr_libs`)** | Public Domain / MIT-0 | https://github.com/mackron/dr_libs | Standalone MP3 decoding and MPEG Layer III backend for vgmstream (FSB4/FSB5 MP3) |
+| **FFmpeg (`libavformat`, `libavcodec`, `libswresample`, `libavutil`)** | LGPL-2.1-or-later | https://ffmpeg.org/ | Audio-full standalone audio decoding (FLAC, MP3, M4A/AAC/ALAC, Opus, WMA, AIFF, CAF, APE, WavPack, etc.) and vgmstream FFmpeg/MPEG backend |
 | **Highly Experimental** | GPL-3.0 | https://gitlab.com/kode54/highly_experimental | PlayStation 1 & 2 (PSF / PSF2) emulation (with optional custom `hebios.bin`) |
 | **sexypsf** | GPL-2.0 | https://github.com/CoreDumpling/sexypsf | Built-in open-source HLE PS1 BIOS for zero-setup PSF1 / MINIPSF playback |
 | **aopsf** | BSD-3-Clause | https://github.com/derselbst/aopsf | Built-in open-source HLE PS2 IOP/SPU2 engine for zero-setup PSF2 / MINIPSF2 playback |

@@ -6,8 +6,7 @@ use crate::decoder::ftm::FtmDecoder;
 use crate::decoder::gme::GmeDecoder;
 use crate::decoder::gsf::GsfDecoder;
 use crate::decoder::midi::{has_soundfont, soundfont_name, MidiDecoder};
-use crate::decoder::flac::{looks_like_flac, FlacDecoder};
-use crate::decoder::mp3::Mp3Decoder;
+use crate::decoder::ffmpeg::{is_ffmpeg_primary_extension, looks_like_flac, FfmpegDecoder};
 use crate::decoder::openmpt::OpenMptDecoder;
 use crate::decoder::psf::{has_psf_bios, PsfDecoder};
 use crate::decoder::sexypsf::SexyPsfDecoder;
@@ -39,8 +38,7 @@ enum DecoderKind {
     Usf,
     Psf,
     Midi,
-    Mp3,
-    Flac,
+    Ffmpeg,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -201,18 +199,10 @@ impl FormatuneEngine {
             return Ok(self.snapshot());
         }
 
-        // 2c. Standalone MP3 (.mp3)
-        if ext == "mp3" {
-            if let Ok(dec) = Mp3Decoder::open_bytes(data, self.sample_rate, file_name) {
-                self.install_decoder(Box::new(dec), DecoderKind::Mp3, file_name.to_string())?;
-                return Ok(self.snapshot());
-            }
-        }
-
-        // 2d. Standalone FLAC (.flac / .fla / native fLaC header)
-        if ext == "flac" || ext == "fla" || looks_like_flac(data) {
-            if let Ok(dec) = FlacDecoder::open_bytes(data, self.sample_rate, file_name) {
-                self.install_decoder(Box::new(dec), DecoderKind::Flac, file_name.to_string())?;
+        // 2c. Standalone general audio via FFmpeg (.mp3, .flac, .m4a, .aac, .alac, .opus, .wma, .aiff, etc.)
+        if is_ffmpeg_primary_extension(ext.as_str()) || looks_like_flac(data) {
+            if let Ok(dec) = FfmpegDecoder::open_bytes(data, self.sample_rate, file_name) {
+                self.install_decoder(Box::new(dec), DecoderKind::Ffmpeg, file_name.to_string())?;
                 return Ok(self.snapshot());
             }
         }
@@ -289,7 +279,17 @@ impl FormatuneEngine {
                         )?;
                         Ok(self.snapshot())
                     }
-                    Err(_) => Err(vgm_err),
+                    Err(_) => {
+                        if let Ok(ff_dec) = FfmpegDecoder::open_bytes(data, self.sample_rate, file_name) {
+                            self.install_decoder(
+                                Box::new(ff_dec),
+                                DecoderKind::Ffmpeg,
+                                file_name.to_string(),
+                            )?;
+                            return Ok(self.snapshot());
+                        }
+                        Err(vgm_err)
+                    }
                 }
             }
         }
@@ -635,8 +635,7 @@ impl FormatuneEngine {
             DecoderKind::Usf => s.usf_volume,
             DecoderKind::Psf => s.psf_volume,
             DecoderKind::Midi => s.midi_volume,
-            DecoderKind::Mp3 => s.mp3_volume,
-            DecoderKind::Flac => s.flac_volume,
+            DecoderKind::Ffmpeg => s.ffmpeg_volume,
         };
         if raw.is_finite() {
             raw.clamp(0.0, 2.0)

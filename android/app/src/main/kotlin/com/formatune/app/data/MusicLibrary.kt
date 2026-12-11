@@ -68,8 +68,10 @@ object MusicLibrary {
         "ptm", "mdl", "imf", "amf", "dbm", "umx", "sfx", "m15", "digi", "gdm", "j2b",
         // MIDI (RustySynth)
         "mid", "midi", "smf", "rmi",
-        // Standard Audio (dr_mp3 / dr_flac / libvorbis / vgmstream)
-        "mp3", "flac", "fla", "ogg", "logg", "wav", "lwav",
+        // Standard & Lossless Audio (FFmpeg / libvorbis / vgmstream)
+        "mp3", "mp2", "mp1", "flac", "fla", "m4a", "m4b", "mp4", "aac", "alac",
+        "opus", "oga", "spx", "ogg", "logg", "wav", "lwav", "wma",
+        "aiff", "aif", "aifc", "caf", "ape", "wv", "tta", "tak", "mpc", "mka", "webm", "ac3", "eac3", "dts",
         // VGMStream (Console & PC game stream audio — FMOD, Wwise, CRI, Sony, Nintendo, Square Enix, etc.)
         "fsb", "wem", "svs", "psh", "vsv", "scd", "awb", "acb", "adx", "hca", "aix",
         "brstm", "bcstm", "bfstm", "bfwav", "bcwav", "brwav", "bwav", "dsp", "idsp",
