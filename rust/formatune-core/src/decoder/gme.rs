@@ -514,6 +514,31 @@ impl AudioDecoder for GmeDecoder {
     }
 
     fn seek_ms(&mut self, ms: u64) -> Result<(), String> {
+        if self.format_ext.eq_ignore_ascii_case("SPC") {
+            // SPC's Spc_Emu::skip_ uses apu.skip() which can violate Snes_Spc::end_frame
+            // cpu_lag_max assertion; restart track and advance in small normal render chunks.
+            self.start_track(self.current_track)?;
+            let capped_ms = ms.min(600_000);
+            let target_stereo_samples = ((capped_ms as u128)
+                * (self.sample_rate as u128)
+                * 2u128
+                / 1000u128) as usize;
+            let mut remaining = target_stereo_samples;
+            let mut scratch = [0i16; 2048];
+            while remaining > 0 {
+                let chunk = remaining.min(scratch.len());
+                let err = unsafe {
+                    sys::gme_play(self.emu, chunk as c_int, scratch.as_mut_ptr())
+                };
+                if !err.is_null() {
+                    let msg = unsafe { cstr_to_string(err) };
+                    return Err(format!("GME SPC seek failed: {msg}"));
+                }
+                remaining -= chunk;
+            }
+            return Ok(());
+        }
+
         let clamped = ms.min(i32::MAX as u64) as c_int;
         let err = unsafe { sys::gme_seek(self.emu, clamped) };
         if !err.is_null() {

@@ -859,7 +859,11 @@ object AudioPlayerController {
                                 engine.selectTrack(targetSub)
                             }
                             if (initialPositionMs > 0L) {
-                                engine.seekMs(initialPositionMs)
+                                try {
+                                    engine.seekMs(initialPositionMs)
+                                } catch (_: Throwable) {
+                                    runCatching { engine.seekMs(0L) }
+                                }
                             }
                             engine.setPlaying(autoPlay)
                         }
