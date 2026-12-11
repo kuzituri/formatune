@@ -79,6 +79,10 @@ impl LoopFadeController {
         ((self.position_frames * 1000.0) / (self.sample_rate as f64)).max(0.0) as u64
     }
 
+    pub fn position_ms_f64(&self) -> f64 {
+        ((self.position_frames * 1000.0) / (self.sample_rate as f64)).max(0.0)
+    }
+
     pub fn fade_start_ms(&self) -> Option<u64> {
         self.fade_start_ms
     }

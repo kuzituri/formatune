@@ -19,7 +19,7 @@ struct VizBuffer {
     falling_supported: bool,
     falling_note_count: usize,
     falling_speed: f32,
-    falling_update_seq: u64,
+    falling_pos_ms: f64,
     falling_notes: Vec<f32>,
 }
 
@@ -76,11 +76,11 @@ fn copy_engine_to_viz(eng: &FormatuneEngine, viz_mutex: &Mutex<VizBuffer>) {
         viz.note_channel_count = note_ch;
         viz.channel_notes.clear();
         viz.channel_notes.extend_from_slice(note_samples);
-        let (fsup, fcnt, fspd, fseq, fslice) = eng.falling_notes();
+        let (fsup, fcnt, fspd, fpos, fslice) = eng.falling_notes();
         viz.falling_supported = fsup;
         viz.falling_note_count = fcnt;
         viz.falling_speed = fspd;
-        viz.falling_update_seq = fseq;
+        viz.falling_pos_ms = fpos;
         viz.falling_notes.clear();
         viz.falling_notes.extend_from_slice(fslice);
     }
@@ -724,20 +724,22 @@ pub extern "system" fn Java_com_formatune_app_audio_NativeEngine_nativeGetFallin
     out_buf: JFloatArray,
 ) -> jint {
     let out_len = match env.get_array_length(&out_buf) {
-        Ok(n) if n >= 2 => n as usize,
+        Ok(n) if n >= 3 => n as usize,
         _ => return -1,
     };
     with_viz(handle, |viz| {
         if !viz.falling_supported {
             return -1;
         }
-        let header = [viz.falling_speed, (viz.falling_update_seq & 0xFFFF) as f32];
+        let pos_sec = (viz.falling_pos_ms / 1000.0).floor();
+        let pos_rem_ms = (viz.falling_pos_ms - pos_sec * 1000.0) as f32;
+        let header = [viz.falling_speed, pos_sec as f32, pos_rem_ms];
         let _ = env.set_float_array_region(&out_buf, 0, &header);
-        let max_notes = (out_len - 2) / 5;
+        let max_notes = (out_len - 3) / 5;
         let copy_notes = viz.falling_note_count.min(max_notes);
         let float_cnt = (copy_notes * 5).min(viz.falling_notes.len());
         if float_cnt > 0 {
-            let _ = env.set_float_array_region(&out_buf, 2, &viz.falling_notes[..float_cnt]);
+            let _ = env.set_float_array_region(&out_buf, 3, &viz.falling_notes[..float_cnt]);
         }
         copy_notes as jint
     })

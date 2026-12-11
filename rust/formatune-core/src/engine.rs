@@ -80,7 +80,7 @@ pub struct FormatuneEngine {
     falling_notes_supported: bool,
     falling_notes: Vec<f32>,
     falling_note_count: usize,
-    falling_update_seq: u64,
+    falling_pos_ms: f64,
     master_mono_ring: Vec<f32>,
     master_l_ring: Vec<f32>,
     master_r_ring: Vec<f32>,
@@ -112,7 +112,7 @@ impl FormatuneEngine {
             falling_notes_supported: false,
             falling_notes: Vec::new(),
             falling_note_count: 0,
-            falling_update_seq: 0,
+            falling_pos_ms: 0.0,
             master_mono_ring: vec![0.0; MASTER_RING_LEN],
             master_l_ring: vec![0.0; MASTER_RING_LEN],
             master_r_ring: vec![0.0; MASTER_RING_LEN],
@@ -825,18 +825,23 @@ impl FormatuneEngine {
                 }
                 if dec.supports_falling_notes() {
                     self.falling_notes_supported = true;
-                    let fcount = dec.falling_notes_at(self.loop_fade.position_ms(), 2600, &mut self.falling_notes);
-                    if semitones.abs() > 0.01 {
-                        let shift = semitones as f32;
-                        for i in 0..fcount {
-                            let idx = i * 5 + 1;
-                            if idx < self.falling_notes.len() {
-                                self.falling_notes[idx] = (self.falling_notes[idx] + shift).clamp(12.0, 115.0);
+                    let pos_f64 = self.loop_fade.position_ms_f64();
+                    let pos_ms = pos_f64 as u64;
+                    let frac_ms = (pos_f64 - pos_ms as f64) as f32;
+                    let fcount = dec.falling_notes_at(pos_ms, 2800, &mut self.falling_notes);
+                    let shift = semitones as f32;
+                    for i in 0..fcount {
+                        let base = i * 5;
+                        if base + 4 < self.falling_notes.len() {
+                            if shift.abs() > 0.01 {
+                                self.falling_notes[base + 1] = (self.falling_notes[base + 1] + shift).clamp(12.0, 115.0);
                             }
+                            self.falling_notes[base + 3] -= frac_ms;
+                            self.falling_notes[base + 4] -= frac_ms;
                         }
                     }
                     self.falling_note_count = fcount;
-                    self.falling_update_seq = self.falling_update_seq.wrapping_add(1);
+                    self.falling_pos_ms = pos_f64;
                 } else {
                     self.falling_notes_supported = false;
                     self.falling_notes.clear();
@@ -926,19 +931,23 @@ impl FormatuneEngine {
             return;
         }
         self.falling_notes_supported = true;
-        let pos_ms = self.loop_fade.position_ms();
-        let count = dec.falling_notes_at(pos_ms, 2600, &mut self.falling_notes);
+        let pos_f64 = self.loop_fade.position_ms_f64();
+        let pos_ms = pos_f64 as u64;
+        let frac_ms = (pos_f64 - pos_ms as f64) as f32;
+        let count = dec.falling_notes_at(pos_ms, 2800, &mut self.falling_notes);
         let shift = self.config.pitch_semitones as f32;
-        if shift.abs() > 0.01 {
-            for i in 0..count {
-                let idx = i * 5 + 1;
-                if idx < self.falling_notes.len() {
-                    self.falling_notes[idx] = (self.falling_notes[idx] + shift).clamp(12.0, 115.0);
+        for i in 0..count {
+            let base = i * 5;
+            if base + 4 < self.falling_notes.len() {
+                if shift.abs() > 0.01 {
+                    self.falling_notes[base + 1] = (self.falling_notes[base + 1] + shift).clamp(12.0, 115.0);
                 }
+                self.falling_notes[base + 3] -= frac_ms;
+                self.falling_notes[base + 4] -= frac_ms;
             }
         }
         self.falling_note_count = count;
-        self.falling_update_seq = self.falling_update_seq.wrapping_add(1);
+        self.falling_pos_ms = pos_f64;
     }
 
     pub fn channel_notes(&self) -> (usize, &[f32]) {
@@ -950,9 +959,9 @@ impl FormatuneEngine {
         }
     }
 
-    pub fn falling_notes(&self) -> (bool, usize, f32, u64, &[f32]) {
+    pub fn falling_notes(&self) -> (bool, usize, f32, f64, &[f32]) {
         if !self.falling_notes_supported {
-            return (false, 0, 1.0, self.falling_update_seq, &[]);
+            return (false, 0, 1.0, 0.0, &[]);
         }
         let len = self.falling_note_count * 5;
         let slice = if len <= self.falling_notes.len() {
@@ -961,7 +970,7 @@ impl FormatuneEngine {
             &[]
         };
         let speed = self.config.tempo.clamp(0.25, 4.0) as f32;
-        (true, self.falling_note_count, speed, self.falling_update_seq, slice)
+        (true, self.falling_note_count, speed, self.falling_pos_ms, slice)
     }
 
     pub fn snapshot(&self) -> EngineSnapshot {
