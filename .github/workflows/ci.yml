@@ -30,12 +30,27 @@ jobs:
           workspaces: "rust -> target"
           key: rust-test
 
-      - name: Install FFmpeg development libraries
+      - name: Cache prebuilt FFmpeg Linux libraries
+        uses: actions/cache@v4
+        with:
+          path: rust/prebuilt/ffmpeg/linux-x86_64
+          key: ffmpeg-linux-7.1.1-${{ hashFiles('scripts/build-ffmpeg-linux.sh') }}
+
+      - name: Build FFmpeg (audio-full) for Linux host
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libavformat-dev libavcodec-dev libswresample-dev libavutil-dev
+          if ! dpkg -s zlib1g-dev >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends zlib1g-dev
+          fi
+          if [ ! -f rust/prebuilt/ffmpeg/linux-x86_64/lib/libavcodec.a ]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends nasm
+            bash scripts/build-ffmpeg-linux.sh
+          fi
 
       - name: Run formatune-core unit tests
+        env:
+          FFMPEG_DIR: ${{ github.workspace }}/rust/prebuilt/ffmpeg/linux-x86_64
         run: cargo test --manifest-path rust/Cargo.toml -p formatune-core
 
   android-build:
@@ -90,14 +105,18 @@ jobs:
       - name: Cache prebuilt FFmpeg Android libraries
         uses: actions/cache@v4
         with:
-          path: rust/prebuilt/ffmpeg
+          path: |
+            rust/prebuilt/ffmpeg/arm64-v8a
+            rust/prebuilt/ffmpeg/x86_64
           key: ffmpeg-android-7.1.1-${{ hashFiles('scripts/build-ffmpeg-android.sh') }}
 
       - name: Build FFmpeg (audio-full) for Android NDK
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends nasm
-          bash scripts/build-ffmpeg-android.sh
+          if [ ! -f rust/prebuilt/ffmpeg/arm64-v8a/lib/libavcodec.a ] || [ ! -f rust/prebuilt/ffmpeg/x86_64/lib/libavcodec.a ]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends nasm
+            bash scripts/build-ffmpeg-android.sh
+          fi
 
       - name: Build native JNI libraries (cargo-ndk)
         working-directory: rust
