@@ -17,6 +17,7 @@ use crate::decoder::xmp::XmpDecoder;
 use crate::decoder::{capture_triggered_wave, AudioDecoder, CHANNEL_WAVE_SAMPLES};
 use crate::dsp::loop_fade::LoopFadeController;
 use crate::dsp::mixer::ChannelMixer;
+use crate::dsp::eq::{EqConfig, GraphicEq10};
 use crate::dsp::pitch::PitchResampler;
 use crate::metadata::{
     DecoderSettings, EngineSnapshot, LoopMode, PlaybackConfig, SubtrackSummary, TrackMetadata,
@@ -59,6 +60,7 @@ pub struct FormatuneEngine {
     config: PlaybackConfig,
     mixer: ChannelMixer,
     resampler: PitchResampler,
+    eq: GraphicEq10,
     loop_fade: LoopFadeController,
     current_metadata: TrackMetadata,
     subtracks: Vec<SubtrackSummary>,
@@ -86,6 +88,7 @@ impl FormatuneEngine {
             config: PlaybackConfig::default(),
             mixer: ChannelMixer::default(),
             resampler: PitchResampler::new(),
+            eq: GraphicEq10::new(sample_rate),
             loop_fade: LoopFadeController::new(sample_rate),
             current_metadata: TrackMetadata::default(),
             subtracks: Vec::new(),
@@ -466,6 +469,7 @@ impl FormatuneEngine {
             .ok_or_else(|| "No music file loaded".to_string())?;
         dec.seek_ms(ms)?;
         self.resampler.reset();
+        self.eq.reset_states();
         self.loop_fade.seek_ms(ms);
         Ok(())
     }
@@ -602,6 +606,12 @@ impl FormatuneEngine {
         }
     }
 
+    pub fn set_eq_config(&mut self, config: EqConfig) {
+        let normalized = config.normalized();
+        self.config.eq = normalized;
+        self.eq.set_config(normalized);
+    }
+
     fn reconfigure_loop_fade(&mut self) {
         self.loop_fade
             .reconfigure(&self.current_metadata, &self.config);
@@ -683,6 +693,7 @@ impl FormatuneEngine {
         };
 
         let ended = self.loop_fade.process_in_place(out, musical_speed);
+        self.eq.process_in_place(out);
 
         if (decoder_gain - 1.0).abs() > 0.0005 {
             for sample in out.iter_mut() {

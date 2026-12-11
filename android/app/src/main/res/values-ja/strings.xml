@@ -78,6 +78,13 @@
     <string name="controls_loop_count">ループ回数（ループ情報がある場合）</string>
     <string name="controls_fade_duration">フェードアウト時間</string>
     <string name="controls_default_length">デフォルト再生時間</string>
+    <string name="controls_eq_title">10バンドイコライザー</string>
+    <string name="controls_eq_subtitle">32 Hz ～ 16 kHz（-12 dB ～ +12 dB）</string>
+    <string name="controls_eq_preset_flat">フラット</string>
+    <string name="controls_eq_preset_bass">低音ブースト</string>
+    <string name="controls_eq_preset_vocal">ボーカル / 中音</string>
+    <string name="controls_eq_preset_treble">高音ブースト</string>
+    <string name="controls_eq_preset_vshape">ドンシャリ (V字)</string>
 
     <!-- ライブラリ（フォルダブラウザ） -->
     <string name="library_add_folder">フォルダを追加</string>

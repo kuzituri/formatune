@@ -65,6 +65,11 @@ class NativeEngine(sampleRate: Int = 44_100) {
 
     fun setStereoDepth(depth: Double) = nativeSetStereoDepth(handle, depth)
 
+    fun setEqConfig(config: EqConfig): Boolean {
+        val encoded = json.encodeToString(config.normalized())
+        return nativeSetEqConfig(handle, encoded)
+    }
+
     fun setDecoderSettings(settings: DecoderSettings): Boolean {
         val encoded = json.encodeToString(settings)
         return nativeSetDecoderSettings(handle, encoded)
@@ -174,6 +179,7 @@ class NativeEngine(sampleRate: Int = 44_100) {
         @JvmStatic private external fun nativeSetDefaultLengthSecs(handle: Long, secs: Int)
         @JvmStatic private external fun nativeSetFadeSecs(handle: Long, secs: Int)
         @JvmStatic private external fun nativeSetStereoDepth(handle: Long, depth: Double)
+        @JvmStatic private external fun nativeSetEqConfig(handle: Long, json: String): Boolean
         @JvmStatic private external fun nativeRenderPcm(
             handle: Long,
             outBuf: ShortArray,

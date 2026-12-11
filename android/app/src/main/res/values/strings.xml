@@ -78,6 +78,13 @@
     <string name="controls_loop_count">Loop Count (when loop metadata exists)</string>
     <string name="controls_fade_duration">Fade-out Duration</string>
     <string name="controls_default_length">Default Track Length</string>
+    <string name="controls_eq_title">10-Band Equalizer</string>
+    <string name="controls_eq_subtitle">32 Hz – 16 kHz (-12 dB to +12 dB)</string>
+    <string name="controls_eq_preset_flat">Flat</string>
+    <string name="controls_eq_preset_bass">Bass Boost</string>
+    <string name="controls_eq_preset_vocal">Vocal / Mid</string>
+    <string name="controls_eq_preset_treble">Treble Boost</string>
+    <string name="controls_eq_preset_vshape">V-Shape</string>
 
     <!-- Library Folder Browser -->
     <string name="library_add_folder">Add Folder</string>

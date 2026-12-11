@@ -313,6 +313,7 @@ fun FormatuneApp() {
                     onFadeSecsChange = { AudioPlayerController.setFadeSecs(it) },
                     onStereoDepthChange = { AudioPlayerController.setStereoDepth(it) },
                     onEchoEnabledChange = { AudioPlayerController.setEchoEnabled(it) },
+                    onEqConfigChange = { AudioPlayerController.setEqConfig(it) },
                     onOpenFullscreenScopes = { showFullscreenScopes = true },
                 )
 

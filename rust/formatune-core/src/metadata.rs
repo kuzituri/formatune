@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+use crate::dsp::eq::EqConfig;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TrackMetadata {
@@ -196,6 +198,9 @@ pub struct PlaybackConfig {
     pub stereo_depth: f64,
     /// Hardware echo / reverb toggle (SNES SPC echo, PS1/PS2 SPU reverb).
     pub echo_enabled: bool,
+    /// 10-band graphic equalizer (32 Hz .. 16 kHz).
+    #[serde(default)]
+    pub eq: EqConfig,
     /// Per-decoder advanced settings.
     #[serde(default)]
     pub decoder_settings: DecoderSettings,
@@ -213,6 +218,7 @@ impl Default for PlaybackConfig {
             fade_secs: 8,
             stereo_depth: 0.2,
             echo_enabled: true,
+            eq: EqConfig::default(),
             decoder_settings: DecoderSettings::default(),
         }
     }

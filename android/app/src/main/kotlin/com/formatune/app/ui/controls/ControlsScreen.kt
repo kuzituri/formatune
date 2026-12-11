@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -25,6 +26,7 @@ import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ElevatedCard
@@ -54,6 +56,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.formatune.app.R
 import com.formatune.app.audio.EngineSnapshot
+import com.formatune.app.audio.EqConfig
 import com.formatune.app.audio.LoopMode
 import com.formatune.app.audio.VoiceInfo
 import java.util.Locale
@@ -76,6 +79,7 @@ fun ControlsScreen(
     onFadeSecsChange: (Int) -> Unit,
     onStereoDepthChange: (Double) -> Unit,
     onEchoEnabledChange: (Boolean) -> Unit,
+    onEqConfigChange: (EqConfig) -> Unit,
     onOpenFullscreenScopes: () -> Unit,
 ) {
     val cfg = snapshot.config
@@ -395,7 +399,15 @@ fun ControlsScreen(
             }
         }
 
-        // 3. Loop & Fade Control
+        // 3. 10-Band Graphic Equalizer (32 Hz - 16 kHz)
+        item {
+            EqualizerCard(
+                eq = cfg.eq.normalized(),
+                onEqConfigChange = onEqConfigChange,
+            )
+        }
+
+        // 4. Loop & Fade Control
         item {
             ElevatedCard(
                 shape = RoundedCornerShape(24.dp),
@@ -603,6 +615,175 @@ private fun VoiceRow(
             },
         ) {
             Text("S", fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
+private data class EqPreset(
+    val labelRes: Int,
+    val gainsDb: List<Float>,
+)
+
+private val EQ_PRESETS = listOf(
+    EqPreset(R.string.controls_eq_preset_flat, listOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f)),
+    EqPreset(R.string.controls_eq_preset_bass, listOf(6f, 5f, 4f, 2f, 0f, 0f, 0f, 0f, 0f, 0f)),
+    EqPreset(R.string.controls_eq_preset_vocal, listOf(-2f, -1f, 0f, 2f, 4f, 4f, 3f, 1f, 0f, -1f)),
+    EqPreset(R.string.controls_eq_preset_treble, listOf(0f, 0f, 0f, 0f, 0f, 1f, 2f, 4f, 5f, 6f)),
+    EqPreset(R.string.controls_eq_preset_vshape, listOf(5f, 4f, 2f, 0f, -2f, -2f, 0f, 2f, 4f, 5f)),
+)
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun EqualizerCard(
+    eq: EqConfig,
+    onEqConfigChange: (EqConfig) -> Unit,
+) {
+    ElevatedCard(
+        shape = RoundedCornerShape(24.dp),
+        colors = CardDefaults.elevatedCardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        ),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(
+                        Icons.Rounded.Tune,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                    Column {
+                        Text(
+                            text = stringResource(R.string.controls_eq_title),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = stringResource(R.string.controls_eq_subtitle),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    TextButton(
+                        onClick = {
+                            onEqConfigChange(eq.copy(gainsDb = List(10) { 0f }))
+                        },
+                    ) {
+                        Icon(
+                            Icons.Rounded.Refresh,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.size(4.dp))
+                        Text(stringResource(R.string.btn_reset))
+                    }
+                    Switch(
+                        checked = eq.enabled,
+                        onCheckedChange = { enabled ->
+                            onEqConfigChange(eq.copy(enabled = enabled))
+                        },
+                    )
+                }
+            }
+
+            // Preset Chips
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                EQ_PRESETS.forEach { preset ->
+                    val matches = eq.gainsDb.size == preset.gainsDb.size &&
+                        eq.gainsDb.indices.all { i ->
+                            kotlin.math.abs(eq.gainsDb[i] - preset.gainsDb[i]) < 0.05f
+                        }
+                    FilterChip(
+                        selected = eq.enabled && matches,
+                        onClick = {
+                            val isFlatPreset = preset.gainsDb.all { kotlin.math.abs(it) < 0.01f }
+                            onEqConfigChange(
+                                eq.copy(
+                                    enabled = if (isFlatPreset) eq.enabled else true,
+                                    gainsDb = preset.gainsDb,
+                                ),
+                            )
+                        },
+                        label = { Text(stringResource(preset.labelRes)) },
+                    )
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+
+            // 10 Band Sliders (32Hz .. 16kHz)
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                EqConfig.BAND_FREQUENCIES_HZ.forEachIndexed { idx, freqHz ->
+                    val gain = eq.gainsDb.getOrElse(idx) { 0f }.coerceIn(-12f, 12f)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = EqConfig.formatBandLabel(freqHz),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = if (eq.enabled) {
+                                MaterialTheme.colorScheme.onSurface
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.width(46.dp),
+                        )
+                        Slider(
+                            value = gain,
+                            enabled = eq.enabled,
+                            onValueChange = { raw ->
+                                val snapped = (raw * 2f).roundToInt() / 2f
+                                val updated = eq.gainsDb.toMutableList()
+                                while (updated.size < 10) updated.add(0f)
+                                updated[idx] = snapped.coerceIn(-12f, 12f)
+                                onEqConfigChange(eq.copy(gainsDb = updated))
+                            },
+                            valueRange = -12f..12f,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = String.format(Locale.US, "%+.1fdB", gain),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = if (eq.enabled && kotlin.math.abs(gain) >= 0.1f) {
+                                FontWeight.Bold
+                            } else {
+                                FontWeight.Normal
+                            },
+                            color = if (eq.enabled && kotlin.math.abs(gain) >= 0.1f) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.width(50.dp),
+                        )
+                    }
+                }
+            }
         }
     }
 }

@@ -12,3 +12,4 @@ pub use metadata::{
     DecoderSettings, EngineSnapshot, LoopMode, PlaybackConfig, SubtrackSummary, TrackMetadata,
     VoiceInfo,
 };
+pub use dsp::eq::{EqConfig, EQ_BAND_COUNT, EQ_FREQUENCIES_HZ, EQ_MAX_DB, EQ_MIN_DB};

@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use formatune_core::{
-    set_psf_bios, set_soundfont, DecoderSettings, FormatuneEngine, LoopMode, RenderStatus,
+    set_psf_bios, set_soundfont, DecoderSettings, EqConfig, FormatuneEngine, LoopMode, RenderStatus,
 };
 use jni::objects::{JByteArray, JClass, JFloatArray, JObjectArray, JShortArray, JString};
 use jni::sys::{jboolean, jdouble, jint, jlong, jstring, JNI_FALSE, JNI_TRUE};
@@ -441,6 +441,27 @@ pub extern "system" fn Java_com_formatune_app_audio_NativeEngine_nativeSetStereo
     depth: jdouble,
 ) {
     let _ = with_engine(handle, |eng| eng.set_stereo_depth(depth));
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_formatune_app_audio_NativeEngine_nativeSetEqConfig(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    config_json: JString,
+) -> jboolean {
+    let Ok(raw) = env.get_string(&config_json) else {
+        return JNI_FALSE;
+    };
+    let s: String = raw.into();
+    let Ok(cfg) = serde_json::from_str::<EqConfig>(&s) else {
+        return JNI_FALSE;
+    };
+    let applied = with_engine(handle, |eng| {
+        eng.set_eq_config(cfg);
+    })
+    .is_some();
+    if applied { JNI_TRUE } else { JNI_FALSE }
 }
 
 /// Renders stereo interleaved PCM into `out_buf`.

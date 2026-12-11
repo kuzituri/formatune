@@ -67,6 +67,35 @@ data class DecoderSettings(
 )
 
 @Serializable
+data class EqConfig(
+    val enabled: Boolean = false,
+    val gainsDb: List<Float> = List(10) { 0f },
+) {
+    fun normalized(): EqConfig {
+        val fixed = (0 until 10).map { idx ->
+            val g = gainsDb.getOrElse(idx) { 0f }
+            if (g.isFinite()) g.coerceIn(-12f, 12f) else 0f
+        }
+        return EqConfig(enabled = enabled, gainsDb = fixed)
+    }
+
+    companion object {
+        val BAND_FREQUENCIES_HZ: List<Int> = listOf(
+            32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000,
+        )
+
+        fun formatBandLabel(hz: Int): String =
+            if (hz >= 1000) {
+                val k = hz / 1000.0
+                if (k == k.toLong().toDouble()) "${k.toLong()}kHz"
+                else String.format(java.util.Locale.US, "%.1fkHz", k)
+            } else {
+                "${hz}Hz"
+            }
+    }
+}
+
+@Serializable
 data class PlaybackConfig(
     val tempo: Double = 1.0,
     val pitchSemitones: Double = 0.0,
@@ -77,6 +106,7 @@ data class PlaybackConfig(
     val fadeSecs: Int = 8,
     val stereoDepth: Double = 0.2,
     val echoEnabled: Boolean = true,
+    val eq: EqConfig = EqConfig(),
     val decoderSettings: DecoderSettings = DecoderSettings(),
 )
 

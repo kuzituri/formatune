@@ -55,6 +55,7 @@ object AudioPlayerController {
         val fadeSecs: Int = 8,
         val stereoDepth: Double = 0.2,
         val echoEnabled: Boolean = true,
+        val eq: EqConfig = EqConfig(),
         val showAllFiles: Boolean = false,
         val shuffleEnabled: Boolean = false,
         val selectedPlaylistId: String? = null,
@@ -516,6 +517,12 @@ object AudioPlayerController {
         persistPlaybackSettings()
     }
 
+    fun setEqConfig(config: EqConfig) {
+        engine.setEqConfig(config.normalized())
+        _snapshot.value = engine.getSnapshot()
+        persistPlaybackSettings()
+    }
+
     private fun persistPlaybackSettings(sync: Boolean = false) {
         if (!::appContext.isInitialized || !::engine.isInitialized) return
         val cfg = engine.getSnapshot().config
@@ -529,6 +536,7 @@ object AudioPlayerController {
             fadeSecs = cfg.fadeSecs,
             stereoDepth = cfg.stereoDepth,
             echoEnabled = cfg.echoEnabled,
+            eq = cfg.eq,
             showAllFiles = _showAllFiles.value,
             shuffleEnabled = _shuffleEnabled.value,
             selectedPlaylistId = _selectedPlaylistId.value,
@@ -567,6 +575,7 @@ object AudioPlayerController {
             engine.setFadeSecs(settings.fadeSecs)
             engine.setStereoDepth(settings.stereoDepth)
             engine.setEchoEnabled(settings.echoEnabled)
+            engine.setEqConfig(settings.eq)
             _snapshot.value = engine.getSnapshot()
         }
     }
