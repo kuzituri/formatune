@@ -223,26 +223,58 @@ fun FormatuneApp() {
                     NavigationBarItem(
                         selected = selectedTab == FormatuneTab.PLAYER,
                         onClick = { selectedTab = FormatuneTab.PLAYER },
+                        alwaysShowLabel = true,
                         icon = { Icon(Icons.Rounded.GraphicEq, contentDescription = stringResource(R.string.tab_player)) },
-                        label = { Text(stringResource(FormatuneTab.PLAYER.labelRes)) },
+                        label = {
+                            Text(
+                                text = stringResource(FormatuneTab.PLAYER.labelRes),
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
                     )
                     NavigationBarItem(
                         selected = selectedTab == FormatuneTab.CONTROLS,
                         onClick = { selectedTab = FormatuneTab.CONTROLS },
+                        alwaysShowLabel = true,
                         icon = { Icon(Icons.Rounded.Tune, contentDescription = stringResource(R.string.tab_controls)) },
-                        label = { Text(stringResource(FormatuneTab.CONTROLS.labelRes)) },
+                        label = {
+                            Text(
+                                text = stringResource(FormatuneTab.CONTROLS.labelRes),
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
                     )
                     NavigationBarItem(
                         selected = selectedTab == FormatuneTab.PLAYLISTS,
                         onClick = { selectedTab = FormatuneTab.PLAYLISTS },
+                        alwaysShowLabel = true,
                         icon = { Icon(Icons.AutoMirrored.Rounded.QueueMusic, contentDescription = stringResource(R.string.tab_playlists)) },
-                        label = { Text(stringResource(FormatuneTab.PLAYLISTS.labelRes)) },
+                        label = {
+                            Text(
+                                text = stringResource(FormatuneTab.PLAYLISTS.labelRes),
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
                     )
                     NavigationBarItem(
                         selected = selectedTab == FormatuneTab.LIBRARY,
                         onClick = { selectedTab = FormatuneTab.LIBRARY },
+                        alwaysShowLabel = true,
                         icon = { Icon(Icons.Rounded.LibraryMusic, contentDescription = stringResource(R.string.tab_library)) },
-                        label = { Text(stringResource(FormatuneTab.LIBRARY.labelRes)) },
+                        label = {
+                            Text(
+                                text = stringResource(FormatuneTab.LIBRARY.labelRes),
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
                     )
                 }
             }
@@ -281,6 +313,7 @@ fun FormatuneApp() {
                         val isInf = snapshot.config.loopMode == com.formatune.app.audio.LoopMode.INFINITE
                         AudioPlayerController.setLoopMode(!isInf)
                     },
+                    showTempoPitchChip = controlsVisibility.showTempoPitch,
                     onOpenControls = { selectedTab = FormatuneTab.CONTROLS },
                     onOpenFullscreenScopes = { showFullscreenScopes = true },
                     onChannelScopeVisibleChanged = { inlineChannelsVisible = it },
@@ -427,7 +460,6 @@ fun FormatuneApp() {
             onThemeModeChange = { AudioPlayerController.setThemeMode(it) },
             onUpdateControlsVisibility = { AudioPlayerController.updateControlsVisibility(it) },
             onUpdateDecoderSettings = { AudioPlayerController.updateDecoderSettings(it) },
-            onEchoEnabledChange = { AudioPlayerController.setEchoEnabled(it) },
             onOpenBiosPicker = { openBiosLauncher.launch(arrayOf("*/*")) },
             onOpenSoundFontPicker = { openSoundFontLauncher.launch(arrayOf("*/*")) },
         )

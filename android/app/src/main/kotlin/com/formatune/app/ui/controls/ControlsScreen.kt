@@ -31,6 +31,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SegmentedButton
@@ -48,6 +49,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
 import kotlin.math.abs
 import androidx.compose.ui.Alignment
@@ -247,15 +249,15 @@ fun ControlsScreen(
                             OutlinedButton(
                                 onClick = { onPitchChange((cfg.pitchSemitones - 1.0).coerceAtLeast(-12.0)) },
                                 modifier = Modifier.weight(1f),
-                            ) { Text("-1 st") }
+                            ) { Text("-1 st", maxLines = 1, softWrap = false) }
                             FilledTonalButton(
                                 onClick = { onPitchChange(0.0) },
                                 modifier = Modifier.weight(1f),
-                            ) { Text("0 st") }
+                            ) { Text("0 st", maxLines = 1, softWrap = false) }
                             OutlinedButton(
                                 onClick = { onPitchChange((cfg.pitchSemitones + 1.0).coerceAtMost(12.0)) },
                                 modifier = Modifier.weight(1f),
-                            ) { Text("+1 st") }
+                            ) { Text("+1 st", maxLines = 1, softWrap = false) }
                         }
                     }
 
@@ -324,14 +326,14 @@ fun ControlsScreen(
                             onClick = { onLoopModeChange(false) },
                             shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
                             icon = { Icon(Icons.Rounded.Repeat, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                            label = { Text(stringResource(R.string.controls_loop_finite)) },
+                            label = { Text(stringResource(R.string.controls_loop_finite), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
                         )
                         SegmentedButton(
                             selected = isInfinite,
                             onClick = { onLoopModeChange(true) },
                             shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
                             icon = { Icon(Icons.Rounded.AllInclusive, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                            label = { Text(stringResource(R.string.controls_loop_infinite)) },
+                            label = { Text(stringResource(R.string.controls_loop_infinite), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
                         )
                     }
 
@@ -474,50 +476,57 @@ private fun EqualizerCard(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.weight(1f),
                 ) {
-                    Icon(
-                        Icons.Rounded.Tune,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                    )
-                    Column {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(
+                            Icons.Rounded.Tune,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
                         Text(
                             text = stringResource(R.string.controls_eq_title),
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            text = stringResource(R.string.controls_eq_subtitle),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
-                }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    TextButton(
-                        onClick = { onEqConfigChange(eq.copy(gainsDb = List(10) { 0f })) },
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.size(4.dp))
-                        Text(stringResource(R.string.btn_reset))
+                        IconButton(
+                            onClick = { onEqConfigChange(eq.copy(gainsDb = List(10) { 0f })) },
+                            modifier = Modifier.size(36.dp),
+                        ) {
+                            Icon(
+                                Icons.Rounded.Refresh,
+                                contentDescription = stringResource(R.string.btn_reset),
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                        Switch(
+                            checked = eq.enabled,
+                            onCheckedChange = { enabled -> onEqConfigChange(eq.copy(enabled = enabled)) },
+                        )
                     }
-                    Switch(
-                        checked = eq.enabled,
-                        onCheckedChange = { enabled -> onEqConfigChange(eq.copy(enabled = enabled)) },
-                    )
                 }
+                Text(
+                    text = stringResource(R.string.controls_eq_subtitle),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
 
             FlowRow(
@@ -561,8 +570,11 @@ private fun EqualizerCard(
                     ) {
                         Text(
                             text = formatCompactDb(gain),
-                            fontSize = 10.sp,
+                            fontSize = 9.5.sp,
+                            lineHeight = 12.sp,
                             maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Visible,
                             textAlign = TextAlign.Center,
                             fontWeight = if (eq.enabled && abs(gain) >= 0.1f) FontWeight.Bold else FontWeight.Normal,
                             color = if (eq.enabled && abs(gain) >= 0.1f) {
@@ -588,8 +600,11 @@ private fun EqualizerCard(
 
                         Text(
                             text = EQ_COMPACT_LABELS[idx],
-                            fontSize = 10.sp,
+                            fontSize = 9.5.sp,
+                            lineHeight = 12.sp,
                             maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Visible,
                             textAlign = TextAlign.Center,
                             fontWeight = FontWeight.Medium,
                             color = if (eq.enabled) {

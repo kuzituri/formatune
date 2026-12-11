@@ -70,9 +70,15 @@ pub struct DecoderSettings {
     /// GME: enable high-accuracy synthesis (SPC700 / NES / etc.).
     #[serde(default = "default_true")]
     pub gme_accuracy: bool,
+    /// GME (SPC700): enable SNES DSP hardware echo.
+    #[serde(default = "default_true")]
+    pub gme_echo_enabled: bool,
     /// PSF1: force built-in open-source HLE BIOS (sexypsf) even if a custom hebios.bin is loaded.
     #[serde(default)]
     pub psf_prefer_hle: bool,
+    /// PSF / PSF2 (SPU): enable PlayStation SPU hardware reverb.
+    #[serde(default = "default_true")]
+    pub psf_reverb_enabled: bool,
     /// libxmp: interpolation mode (0 = Nearest, 1 = Linear, 2 = Cubic Spline).
     #[serde(default = "default_xmp_interp")]
     pub xmp_interp: u32,
@@ -151,7 +157,9 @@ impl Default for DecoderSettings {
     fn default() -> Self {
         Self {
             gme_accuracy: true,
+            gme_echo_enabled: true,
             psf_prefer_hle: false,
+            psf_reverb_enabled: true,
             xmp_interp: 2,
             xmp_dsp_lowpass: true,
             xmp_stereo_mix: 70,

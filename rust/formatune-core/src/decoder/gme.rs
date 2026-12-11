@@ -512,6 +512,7 @@ impl AudioDecoder for GmeDecoder {
     fn apply_decoder_settings(&mut self, settings: &DecoderSettings) {
         unsafe {
             sys::gme_enable_accuracy(self.emu, if settings.gme_accuracy { 1 } else { 0 });
+            sys::gme_disable_echo(self.emu, if settings.gme_echo_enabled { 0 } else { 1 });
         }
     }
 

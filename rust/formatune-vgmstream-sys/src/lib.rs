@@ -115,6 +115,7 @@ extern "C" {
     ) -> *mut c_void;
     pub fn ffmpeg_bridge_read_f32(handle: *mut c_void, out: *mut f32, frames: u64) -> u64;
     pub fn ffmpeg_bridge_seek_ms(handle: *mut c_void, ms: u64) -> c_int;
+    pub fn ffmpeg_bridge_seek_sample(handle: *mut c_void, target_sample: u64) -> c_int;
     pub fn ffmpeg_bridge_close(handle: *mut c_void);
     pub fn ffmpeg_bridge_get_meta(
         handle: *mut c_void,

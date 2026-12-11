@@ -4,6 +4,8 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -20,6 +22,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Piano
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -143,37 +146,31 @@ fun SettingsScreen(
     onThemeModeChange: (AppThemeMode) -> Unit,
     onUpdateControlsVisibility: (ControlsVisibility) -> Unit,
     onUpdateDecoderSettings: (DecoderSettings) -> Unit,
-    onEchoEnabledChange: (Boolean) -> Unit,
     onOpenBiosPicker: () -> Unit,
     onOpenSoundFontPicker: () -> Unit,
 ) {
     var selectedPluginName by rememberSaveable { mutableStateOf<String?>(null) }
+    var showDspDisplayPage by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     val selectedPlugin = selectedPluginName?.let { name ->
         DecoderPluginId.entries.firstOrNull { it.name == name }
     }
 
-    BackHandler {
-        if (selectedPlugin != null) {
-            selectedPluginName = null
-        } else {
-            onClose()
+    fun navigateBack() {
+        when {
+            selectedPlugin != null -> selectedPluginName = null
+            showDspDisplayPage -> showDspDisplayPage = false
+            else -> onClose()
         }
     }
+
+    BackHandler { navigateBack() }
 
     Scaffold(
         topBar = {
             TopAppBar(
                 navigationIcon = {
-                    IconButton(
-                        onClick = {
-                            if (selectedPlugin != null) {
-                                selectedPluginName = null
-                            } else {
-                                onClose()
-                            }
-                        },
-                    ) {
+                    IconButton(onClick = { navigateBack() }) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                             contentDescription = stringResource(R.string.cd_back),
@@ -182,10 +179,10 @@ fun SettingsScreen(
                 },
                 title = {
                     Text(
-                        text = if (selectedPlugin != null) {
-                            stringResource(selectedPlugin.titleRes)
-                        } else {
-                            stringResource(R.string.settings_title)
+                        text = when {
+                            selectedPlugin != null -> stringResource(selectedPlugin.titleRes)
+                            showDspDisplayPage -> stringResource(R.string.settings_controls_visibility_header)
+                            else -> stringResource(R.string.settings_title)
                         },
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
@@ -199,35 +196,47 @@ fun SettingsScreen(
         },
         modifier = Modifier.fillMaxSize(),
     ) { innerPadding ->
-        if (selectedPlugin == null) {
-            SettingsOverviewContent(
-                snapshot = snapshot,
-                themeMode = themeMode,
-                controlsVisibility = controlsVisibility,
-                searchQuery = searchQuery,
-                onSearchQueryChange = { searchQuery = it },
-                onThemeModeChange = onThemeModeChange,
-                onUpdateControlsVisibility = onUpdateControlsVisibility,
-                onSelectPlugin = { selectedPluginName = it.name },
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding),
-            )
-        } else {
-            PluginDetailContent(
-                plugin = selectedPlugin,
-                snapshot = snapshot,
-                onUpdateDecoderSettings = onUpdateDecoderSettings,
-                onEchoEnabledChange = onEchoEnabledChange,
-                onOpenBiosPicker = onOpenBiosPicker,
-                onOpenSoundFontPicker = onOpenSoundFontPicker,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding),
-            )
+        when {
+            selectedPlugin != null -> {
+                PluginDetailContent(
+                    plugin = selectedPlugin,
+                    snapshot = snapshot,
+                    onUpdateDecoderSettings = onUpdateDecoderSettings,
+                    onOpenBiosPicker = onOpenBiosPicker,
+                    onOpenSoundFontPicker = onOpenSoundFontPicker,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding),
+                )
+            }
+            showDspDisplayPage -> {
+                DspDisplaySettingsContent(
+                    controlsVisibility = controlsVisibility,
+                    onUpdateControlsVisibility = onUpdateControlsVisibility,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding),
+                )
+            }
+            else -> {
+                SettingsOverviewContent(
+                    snapshot = snapshot,
+                    themeMode = themeMode,
+                    controlsVisibility = controlsVisibility,
+                    searchQuery = searchQuery,
+                    onSearchQueryChange = { searchQuery = it },
+                    onThemeModeChange = onThemeModeChange,
+                    onOpenDspDisplaySettings = { showDspDisplayPage = true },
+                    onSelectPlugin = { selectedPluginName = it.name },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding),
+                )
+            }
         }
     }
 }
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SettingsOverviewContent(
     snapshot: EngineSnapshot,
@@ -236,7 +245,7 @@ private fun SettingsOverviewContent(
     searchQuery: String,
     onSearchQueryChange: (String) -> Unit,
     onThemeModeChange: (AppThemeMode) -> Unit,
-    onUpdateControlsVisibility: (ControlsVisibility) -> Unit,
+    onOpenDspDisplaySettings: () -> Unit,
     onSelectPlugin: (DecoderPluginId) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -284,7 +293,7 @@ private fun SettingsOverviewContent(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     listOf(
                         AppThemeMode.SYSTEM to R.string.settings_theme_system,
                         AppThemeMode.LIGHT to R.string.settings_theme_light,
@@ -293,14 +302,19 @@ private fun SettingsOverviewContent(
                         FilterChip(
                             selected = themeMode == mode,
                             onClick = { onThemeModeChange(mode) },
-                            label = { Text(stringResource(labelRes)) },
+                            label = { Text(stringResource(labelRes), maxLines = 1, softWrap = false) },
                         )
                     }
                 }
             }
         }
 
-        // Mixer & DSP Display visibility toggles
+        // DSP & EQ Display Settings menu item (opens dedicated page)
+        val enabledDspPanels = listOf(
+            controlsVisibility.showEq,
+            controlsVisibility.showTempoPitch,
+            controlsVisibility.showLoopFade,
+        ).count { it }
         ElevatedCard(
             shape = RoundedCornerShape(20.dp),
             colors = CardDefaults.elevatedCardColors(
@@ -308,39 +322,45 @@ private fun SettingsOverviewContent(
             ),
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Column(
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                    .clickable(onClick = onOpenDspDisplaySettings)
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                Icon(
+                    imageVector = Icons.Rounded.Tune,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(22.dp),
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.settings_controls_visibility_header),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = stringResource(R.string.settings_controls_visibility_desc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 Text(
-                    text = stringResource(R.string.settings_controls_visibility_header),
-                    style = MaterialTheme.typography.titleMedium,
+                    text = "$enabledDspPanels/3",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
                     fontWeight = FontWeight.SemiBold,
                 )
-                Text(
-                    text = stringResource(R.string.settings_controls_visibility_desc),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                SettingsSwitchRow(
-                    title = stringResource(R.string.controls_eq_title),
-                    subtitle = stringResource(R.string.controls_eq_subtitle),
-                    checked = controlsVisibility.showEq,
-                    onCheckedChange = { onUpdateControlsVisibility(controlsVisibility.copy(showEq = it)) },
-                )
-                SettingsSwitchRow(
-                    title = stringResource(R.string.controls_tempo_pitch),
-                    subtitle = stringResource(R.string.controls_link_off_desc),
-                    checked = controlsVisibility.showTempoPitch,
-                    onCheckedChange = { onUpdateControlsVisibility(controlsVisibility.copy(showTempoPitch = it)) },
-                )
-                SettingsSwitchRow(
-                    title = stringResource(R.string.controls_loop_fade),
-                    subtitle = stringResource(R.string.controls_loop_finite),
-                    checked = controlsVisibility.showLoopFade,
-                    onCheckedChange = { onUpdateControlsVisibility(controlsVisibility.copy(showLoopFade = it)) },
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp),
                 )
             }
         }
@@ -545,12 +565,12 @@ private fun DecoderVolumeSlider(
         )
     }
 }
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PluginDetailContent(
     plugin: DecoderPluginId,
     snapshot: EngineSnapshot,
     onUpdateDecoderSettings: (DecoderSettings) -> Unit,
-    onEchoEnabledChange: (Boolean) -> Unit,
     onOpenBiosPicker: () -> Unit,
     onOpenSoundFontPicker: () -> Unit,
     modifier: Modifier = Modifier,
@@ -592,10 +612,10 @@ private fun PluginDetailContent(
                             onCheckedChange = { onUpdateDecoderSettings(ds.copy(gmeAccuracy = it)) },
                         )
                         SettingsSwitchRow(
-                            title = stringResource(R.string.controls_hardware_echo),
-                            subtitle = stringResource(R.string.controls_hardware_echo_desc),
-                            checked = snapshot.config.echoEnabled,
-                            onCheckedChange = onEchoEnabledChange,
+                            title = stringResource(R.string.settings_gme_echo),
+                            subtitle = stringResource(R.string.settings_gme_echo_desc),
+                            checked = ds.gmeEchoEnabled,
+                            onCheckedChange = { onUpdateDecoderSettings(ds.copy(gmeEchoEnabled = it)) },
                         )
                         DecoderVolumeSlider(
                             volume = ds.gmeVolume,
@@ -649,7 +669,7 @@ private fun PluginDetailContent(
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             listOf(
                                 0 to R.string.settings_xmp_interp_nearest,
                                 1 to R.string.settings_xmp_interp_linear,
@@ -658,7 +678,7 @@ private fun PluginDetailContent(
                                 FilterChip(
                                     selected = ds.xmpInterp == mode,
                                     onClick = { onUpdateDecoderSettings(ds.copy(xmpInterp = mode)) },
-                                    label = { Text(stringResource(labelRes)) },
+                                    label = { Text(stringResource(labelRes), maxLines = 1, softWrap = false) },
                                 )
                             }
                         }
@@ -759,7 +779,7 @@ private fun PluginDetailContent(
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             listOf(
                                 0 to R.string.settings_twosf_interp_none,
                                 1 to R.string.settings_twosf_interp_linear,
@@ -768,7 +788,7 @@ private fun PluginDetailContent(
                                 FilterChip(
                                     selected = ds.twosfInterp == mode,
                                     onClick = { onUpdateDecoderSettings(ds.copy(twosfInterp = mode)) },
-                                    label = { Text(stringResource(labelRes)) },
+                                    label = { Text(stringResource(labelRes), maxLines = 1, softWrap = false) },
                                 )
                             }
                         }
@@ -799,10 +819,10 @@ private fun PluginDetailContent(
                             onCheckedChange = { onUpdateDecoderSettings(ds.copy(psfPreferHle = it)) },
                         )
                         SettingsSwitchRow(
-                            title = stringResource(R.string.controls_hardware_echo),
-                            subtitle = stringResource(R.string.controls_hardware_echo_desc),
-                            checked = snapshot.config.echoEnabled,
-                            onCheckedChange = onEchoEnabledChange,
+                            title = stringResource(R.string.settings_psf_reverb),
+                            subtitle = stringResource(R.string.settings_psf_reverb_desc),
+                            checked = ds.psfReverbEnabled,
+                            onCheckedChange = { onUpdateDecoderSettings(ds.copy(psfReverbEnabled = it)) },
                         )
                         Text(
                             text = stringResource(
@@ -856,6 +876,63 @@ private fun PluginDetailContent(
                         )
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DspDisplaySettingsContent(
+    controlsVisibility: ControlsVisibility,
+    onUpdateControlsVisibility: (ControlsVisibility) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(
+            text = stringResource(R.string.settings_controls_visibility_desc),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 4.dp),
+        )
+
+        ElevatedCard(
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.elevatedCardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            ),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                SettingsSwitchRow(
+                    title = stringResource(R.string.controls_eq_title),
+                    subtitle = stringResource(R.string.controls_eq_subtitle),
+                    checked = controlsVisibility.showEq,
+                    onCheckedChange = { onUpdateControlsVisibility(controlsVisibility.copy(showEq = it)) },
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                SettingsSwitchRow(
+                    title = stringResource(R.string.controls_tempo_pitch),
+                    subtitle = stringResource(R.string.controls_link_off_desc),
+                    checked = controlsVisibility.showTempoPitch,
+                    onCheckedChange = { onUpdateControlsVisibility(controlsVisibility.copy(showTempoPitch = it)) },
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                SettingsSwitchRow(
+                    title = stringResource(R.string.controls_loop_fade),
+                    subtitle = stringResource(R.string.controls_loop_finite),
+                    checked = controlsVisibility.showLoopFade,
+                    onCheckedChange = { onUpdateControlsVisibility(controlsVisibility.copy(showLoopFade = it)) },
+                )
             }
         }
     }

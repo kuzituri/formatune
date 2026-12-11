@@ -3,7 +3,7 @@
 
     <!-- ナビゲーションタブ -->
     <string name="tab_player">プレーヤー</string>
-    <string name="tab_controls">ミキサー &amp; DSP</string>
+    <string name="tab_controls">DSP &amp; EQ</string>
     <string name="tab_playlists">プレイリスト</string>
     <string name="tab_library">ライブラリ</string>
 
@@ -16,7 +16,7 @@
     <string name="cd_favorite">お気に入り</string>
     <string name="cd_track_details">曲の詳細</string>
     <string name="cd_toggle_infinite_loop">無限ループ切替</string>
-    <string name="cd_open_mixer">ミキサー &amp; DSP を開く</string>
+    <string name="cd_open_mixer">DSP &amp; EQ を開く</string>
     <string name="cd_prev_subtrack">前のサブトラック</string>
     <string name="cd_next_subtrack">次のサブトラック</string>
     <string name="cd_clear_search">検索をクリア</string>
@@ -136,8 +136,8 @@
 
     <!-- デコーダー・エンジン設定シート -->
     <string name="settings_title">デコーダー・エンジン設定</string>
-    <string name="settings_controls_visibility_header">ミキサー &amp; DSP 表示設定</string>
-    <string name="settings_controls_visibility_desc">ミキサー &amp; DSP タブに表示するメニューを切り替えます</string>
+    <string name="settings_controls_visibility_header">DSP &amp; EQ 表示設定</string>
+    <string name="settings_controls_visibility_desc">DSP &amp; EQ タブに表示するメニューを切り替えます</string>
     <string name="controls_all_hidden">表示中のメニューがありません。設定画面から表示を有効にできます。</string>
     <string name="settings_plugins_section">デコーダープラグイン</string>
     <string name="settings_search_plugins_placeholder">プラグイン名・フォーマット名で検索 (例: SPC, FLAC, MP3)</string>
@@ -155,6 +155,8 @@
     <string name="settings_gme_header">GME (SPC / NSF / GBS / VGM)</string>
     <string name="settings_gme_accuracy">高精度エミュレーション</string>
     <string name="settings_gme_accuracy_desc">SPC700 / NES 音源をより高精度に合成します</string>
+    <string name="settings_gme_echo">SPC700 ハードウェアエコー</string>
+    <string name="settings_gme_echo_desc">SNES SPC700 DSP のハードウェアエコーを有効にします</string>
     <string name="settings_vgmstream_header">VGMStream (FSB / SVS / PSH / BRSTM / ADX)</string>
     <string name="settings_vgmstream_ignore_loop">埋め込みループを無視</string>
     <string name="settings_vgmstream_ignore_loop_desc">ループせず 1 回のみ再生します</string>
@@ -185,6 +187,8 @@
     <string name="settings_psf_header">PlayStation PSF / PSF2</string>
     <string name="settings_psf_prefer_hle">内蔵 HLE BIOS (sexypsf) を優先</string>
     <string name="settings_psf_prefer_hle_desc">カスタム BIOS 読込済みでも PSF1 は内蔵オープンソース HLE BIOS を使用します</string>
+    <string name="settings_psf_reverb">SPU ハードウェアリバーブ</string>
+    <string name="settings_psf_reverb_desc">PlayStation 1 / 2 SPU のハードウェアリバーブを有効にします</string>
     <string name="settings_psf_bios_loaded">カスタム hebios.bin 読込済み（PSF1 / PSF2 で利用可能）。</string>
     <string name="settings_psf_bios_builtin">PSF1 は内蔵オープンソース HLE BIOS で動作中です。カスタム hebios.bin は PSF2 再生時のみ必要です。</string>
     <string name="settings_psf_bios_replace">カスタム BIOS を変更</string>

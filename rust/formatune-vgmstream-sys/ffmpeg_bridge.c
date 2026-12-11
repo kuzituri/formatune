@@ -360,6 +360,121 @@ int ffmpeg_bridge_seek_ms(void *handle, uint64_t ms) {
     return rc >= 0 ? 1 : 0;
 }
 
+int ffmpeg_bridge_seek_sample(void *handle, uint64_t target_sample) {
+    if (!handle) return 0;
+    FormatuneFfmpeg *ctx = (FormatuneFfmpeg *)handle;
+    if (!ctx->fmt_ctx || ctx->stream_index < 0 || ctx->sample_rate == 0) return 0;
+
+    AVStream *st = ctx->fmt_ctx->streams[ctx->stream_index];
+    AVRational sample_tb;
+    sample_tb.num = 1;
+    sample_tb.den = (int)ctx->sample_rate;
+
+    int rc = -1;
+    if (st && st->time_base.num > 0 && st->time_base.den > 0) {
+        int64_t target_pts = av_rescale_q((int64_t)target_sample, sample_tb, st->time_base);
+        rc = avformat_seek_file(ctx->fmt_ctx, ctx->stream_index, INT64_MIN, target_pts, target_pts, AVSEEK_FLAG_BACKWARD);
+    }
+    if (rc < 0) {
+        int64_t target_us = av_rescale_q((int64_t)target_sample, sample_tb, AV_TIME_BASE_Q);
+        rc = avformat_seek_file(ctx->fmt_ctx, -1, INT64_MIN, target_us, target_us, AVSEEK_FLAG_BACKWARD);
+    }
+    if (rc < 0) {
+        rc = av_seek_frame(ctx->fmt_ctx, ctx->stream_index, 0, AVSEEK_FLAG_BACKWARD);
+    }
+
+    avcodec_flush_buffers(ctx->dec_ctx);
+    ctx->pcm_pos = 0;
+    ctx->pcm_len = 0;
+    ctx->eof = 0;
+
+    if (target_sample == 0) {
+        return rc >= 0 ? 1 : 0;
+    }
+
+    /* Fine-align to exact target_sample by trimming any pre-roll decoded before target_sample */
+    int64_t cur_sample = -1;
+    while (!ctx->eof) {
+        int got = avcodec_receive_frame(ctx->dec_ctx, ctx->frame);
+        if (got == 0) {
+            int nb = ctx->frame->nb_samples;
+            if (cur_sample < 0) {
+                int64_t pts = ctx->frame->best_effort_timestamp;
+                if (pts != AV_NOPTS_VALUE && st && st->time_base.num > 0 && st->time_base.den > 0) {
+                    cur_sample = av_rescale_q(pts, st->time_base, sample_tb);
+                    if (cur_sample < 0) cur_sample = 0;
+                } else {
+                    cur_sample = 0;
+                }
+            }
+            if (nb > 0 && (uint64_t)(cur_sample + nb) <= target_sample) {
+                cur_sample += nb;
+                av_frame_unref(ctx->frame);
+                continue;
+            }
+            if (nb > 0 && ensure_swr(ctx, ctx->frame) == 0) {
+                int max_out = swr_get_out_samples(ctx->swr, nb);
+                if (max_out < nb) max_out = nb;
+                float *tmp = (float *)malloc((size_t)max_out * (size_t)ctx->channels * sizeof(float));
+                if (tmp) {
+                    uint8_t *out_planes[1] = { (uint8_t *)tmp };
+                    int converted = swr_convert(
+                        ctx->swr,
+                        out_planes,
+                        max_out,
+                        (const uint8_t **)ctx->frame->extended_data,
+                        nb
+                    );
+                    if (converted > 0) {
+                        size_t skip = 0;
+                        if (cur_sample >= 0 && (uint64_t)cur_sample < target_sample) {
+                            uint64_t diff = target_sample - (uint64_t)cur_sample;
+                            skip = (diff < (uint64_t)converted) ? (size_t)diff : (size_t)converted;
+                        }
+                        size_t keep = (size_t)converted - skip;
+                        if (keep > 0) {
+                            size_t need = keep * (size_t)ctx->channels;
+                            if (ctx->pcm_cap < need) {
+                                float *grown = (float *)realloc(ctx->pcm, need * sizeof(float));
+                                if (grown) {
+                                    ctx->pcm = grown;
+                                    ctx->pcm_cap = need;
+                                }
+                            }
+                            if (ctx->pcm && ctx->pcm_cap >= need) {
+                                memcpy(ctx->pcm, tmp + skip * (size_t)ctx->channels, need * sizeof(float));
+                                ctx->pcm_pos = 0;
+                                ctx->pcm_len = keep;
+                            }
+                        }
+                    }
+                    free(tmp);
+                }
+            }
+            av_frame_unref(ctx->frame);
+            break;
+        }
+        if (got == AVERROR_EOF) {
+            ctx->eof = 1;
+            break;
+        }
+        if (got != AVERROR(EAGAIN)) {
+            break;
+        }
+        int rrc = av_read_frame(ctx->fmt_ctx, ctx->pkt);
+        if (rrc < 0) {
+            avcodec_send_packet(ctx->dec_ctx, NULL);
+            continue;
+        }
+        if (ctx->pkt->stream_index == ctx->stream_index) {
+            avcodec_send_packet(ctx->dec_ctx, ctx->pkt);
+        }
+        av_packet_unref(ctx->pkt);
+    }
+
+    return 1;
+}
+
 int ffmpeg_bridge_get_meta(void *handle, const char *key, char *out_buf, size_t out_cap) {
     if (!handle || !key || !out_buf || out_cap == 0) return 0;
     out_buf[0] = '\0';

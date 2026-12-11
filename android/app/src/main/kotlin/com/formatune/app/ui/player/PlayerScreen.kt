@@ -117,6 +117,7 @@ fun PlayerScreen(
     onSeek: (Long) -> Unit,
     onSelectSubtrack: (Int) -> Unit,
     onToggleInfiniteLoop: () -> Unit,
+    showTempoPitchChip: Boolean = true,
     onOpenControls: () -> Unit,
     onOpenFullscreenScopes: () -> Unit,
     onChannelScopeVisibleChanged: (Boolean) -> Unit,
@@ -545,7 +546,7 @@ fun PlayerScreen(
             ) {
                 Icon(
                     Icons.Rounded.Tune,
-                    contentDescription = "Open Mixer & DSP",
+                    contentDescription = stringResource(R.string.cd_open_mixer),
                 )
             }
         }
@@ -563,22 +564,24 @@ fun PlayerScreen(
                     Icon(Icons.Rounded.GraphicEq, contentDescription = null, modifier = Modifier.size(18.dp))
                 },
             )
-            AssistChip(
-                onClick = onOpenControls,
-                label = {
-                    Text(
-                        String.format(
-                            Locale.US,
-                            "%.2fx • %+.1f st",
-                            snapshot.config.tempo,
-                            snapshot.config.pitchSemitones,
-                        ),
-                    )
-                },
-                leadingIcon = {
-                    Icon(Icons.Rounded.Speed, contentDescription = null, modifier = Modifier.size(18.dp))
-                },
-            )
+            if (showTempoPitchChip) {
+                AssistChip(
+                    onClick = onOpenControls,
+                    label = {
+                        Text(
+                            String.format(
+                                Locale.US,
+                                "%.2fx • %+.1f st",
+                                snapshot.config.tempo,
+                                snapshot.config.pitchSemitones,
+                            ),
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(Icons.Rounded.Speed, contentDescription = null, modifier = Modifier.size(18.dp))
+                    },
+                )
+            }
             AssistChip(
                 onClick = onOpenControls,
                 label = {

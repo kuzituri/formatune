@@ -3,7 +3,7 @@
 
     <!-- Navigation Tabs -->
     <string name="tab_player">Player</string>
-    <string name="tab_controls">Mixer &amp; DSP</string>
+    <string name="tab_controls">DSP &amp; EQ</string>
     <string name="tab_playlists">Playlists</string>
     <string name="tab_library">Library</string>
 
@@ -16,7 +16,7 @@
     <string name="cd_favorite">Favorite</string>
     <string name="cd_track_details">Track Details</string>
     <string name="cd_toggle_infinite_loop">Toggle Infinite Loop</string>
-    <string name="cd_open_mixer">Open Mixer &amp; DSP</string>
+    <string name="cd_open_mixer">Open DSP &amp; EQ</string>
     <string name="cd_prev_subtrack">Previous subtrack</string>
     <string name="cd_next_subtrack">Next subtrack</string>
     <string name="cd_clear_search">Clear search</string>
@@ -136,9 +136,9 @@
 
     <!-- Decoder & Engine Settings Sheet -->
     <string name="settings_title">Decoder &amp; Engine Settings</string>
-    <string name="settings_controls_visibility_header">Mixer &amp; DSP Display</string>
-    <string name="settings_controls_visibility_desc">Choose which panels are shown in the Mixer &amp; DSP tab</string>
-    <string name="controls_all_hidden">All Mixer &amp; DSP panels are hidden. Enable them in Settings.</string>
+    <string name="settings_controls_visibility_header">DSP &amp; EQ Display</string>
+    <string name="settings_controls_visibility_desc">Choose which panels are shown in the DSP &amp; EQ tab</string>
+    <string name="controls_all_hidden">All DSP &amp; EQ panels are hidden. Enable them in Settings.</string>
     <string name="settings_plugins_section">Decoder Plugins</string>
     <string name="settings_search_plugins_placeholder">Search by plugin or format (e.g. SPC, FLAC, MP3)</string>
     <string name="settings_search_no_results">No matching plugins found</string>
@@ -155,6 +155,8 @@
     <string name="settings_gme_header">GME (SPC / NSF / GBS / VGM)</string>
     <string name="settings_gme_accuracy">High-Accuracy Synthesis</string>
     <string name="settings_gme_accuracy_desc">Higher precision SPC700 / NES chip emulation</string>
+    <string name="settings_gme_echo">SPC700 Hardware Echo</string>
+    <string name="settings_gme_echo_desc">Enable SNES SPC700 DSP echo effect</string>
     <string name="settings_vgmstream_header">VGMStream (FSB / SVS / PSH / BRSTM / ADX)</string>
     <string name="settings_vgmstream_ignore_loop">Ignore Embedded Loop</string>
     <string name="settings_vgmstream_ignore_loop_desc">Play stream once without looping</string>
@@ -185,6 +187,8 @@
     <string name="settings_psf_header">PlayStation PSF / PSF2</string>
     <string name="settings_psf_prefer_hle">Prefer Built-in HLE BIOS (sexypsf)</string>
     <string name="settings_psf_prefer_hle_desc">Use built-in open-source HLE BIOS for PSF1 even when custom BIOS is loaded</string>
+    <string name="settings_psf_reverb">SPU Hardware Reverb</string>
+    <string name="settings_psf_reverb_desc">Enable PlayStation 1 / 2 SPU reverb effect</string>
     <string name="settings_psf_bios_loaded">Custom hebios.bin loaded (available for PSF1 &amp; PSF2).</string>
     <string name="settings_psf_bios_builtin">Built-in open-source HLE BIOS active for PSF1. Optional custom hebios.bin is only needed for PSF2.</string>
     <string name="settings_psf_bios_replace">Replace Custom BIOS</string>

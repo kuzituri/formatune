@@ -5,7 +5,7 @@ use std::sync::Once;
 use formatune_he_sys as sys;
 
 use crate::decoder::{AudioDecoder, CHANNEL_WAVE_SAMPLES};
-use crate::metadata::TrackMetadata;
+use crate::metadata::{DecoderSettings, TrackMetadata};
 use crate::psf_common::{resolve_psf_chain, Psf2Vfs, PsfContainer};
 
 static HE_INIT: Once = Once::new();
@@ -425,6 +425,10 @@ impl AudioDecoder for PsfDecoder {
 
     fn set_echo_enabled(&mut self, enabled: bool) {
         self.set_reverb(enabled);
+    }
+
+    fn apply_decoder_settings(&mut self, settings: &DecoderSettings) {
+        self.set_reverb(settings.psf_reverb_enabled);
     }
 
     fn seek_ms(&mut self, ms: u64) -> Result<(), String> {

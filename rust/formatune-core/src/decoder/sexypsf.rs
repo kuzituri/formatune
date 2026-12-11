@@ -4,7 +4,7 @@ use std::sync::Mutex;
 use formatune_sexypsf_sys as sys;
 
 use crate::decoder::{AudioDecoder, CHANNEL_WAVE_SAMPLES};
-use crate::metadata::TrackMetadata;
+use crate::metadata::{DecoderSettings, TrackMetadata};
 use crate::psf_common::{resolve_psf_chain, PsfContainer};
 
 /// sexypsf uses process-global emulator state, so we serialize all FFI access
@@ -262,6 +262,10 @@ impl AudioDecoder for SexyPsfDecoder {
                 sys::spsf_set_reverb(if enabled { 1 } else { 0 });
             }
         }
+    }
+
+    fn apply_decoder_settings(&mut self, settings: &DecoderSettings) {
+        self.set_echo_enabled(settings.psf_reverb_enabled);
     }
 
     fn seek_ms(&mut self, ms: u64) -> Result<(), String> {

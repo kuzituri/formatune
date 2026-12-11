@@ -59,6 +59,9 @@ pub struct FfmpegDecoder {
     src_channels: usize,
     bits_per_sample: u32,
     duration_ms: u64,
+    loop_start_sample: Option<u64>,
+    loop_end_sample: Option<u64>,
+    current_sample: u64,
     codec_name: String,
     container_name: String,
     tempo: f64,
@@ -114,6 +117,35 @@ fn read_meta(handle: *mut c_void, keys: &[&str]) -> String {
     String::new()
 }
 
+/// Parses a loop tag value (sample count integer, fractional seconds, or HH:MM:SS.mmm / MM:SS.mmm)
+/// into a sample index at `sample_rate`.
+fn parse_loop_tag_samples(raw: &str, sample_rate: u32) -> Option<u64> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || sample_rate == 0 {
+        return None;
+    }
+    if trimmed.contains(':') {
+        let mut total_secs = 0.0f64;
+        for part in trimmed.split(':') {
+            let v: f64 = part.trim().parse().ok()?;
+            if !v.is_finite() || v < 0.0 {
+                return None;
+            }
+            total_secs = total_secs * 60.0 + v;
+        }
+        return Some((total_secs * (sample_rate as f64)).round().max(0.0) as u64);
+    }
+    if trimmed.contains('.') {
+        let secs: f64 = trimmed.parse().ok()?;
+        if !secs.is_finite() || secs < 0.0 {
+            return None;
+        }
+        return Some((secs * (sample_rate as f64)).round().max(0.0) as u64);
+    }
+    let digits = trimmed.split_whitespace().next().unwrap_or(trimmed);
+    digits.parse::<u64>().ok()
+}
+
 impl FfmpegDecoder {
     pub fn open_bytes(
         data: &[u8],
@@ -142,6 +174,33 @@ impl FfmpegDecoder {
         let copyright = read_meta(handle, &["copyright", "COPYRIGHT"]);
         let comment = read_meta(handle, &["comment", "COMMENT", "description", "DESCRIPTION"]);
 
+        let loop_start_raw = read_meta(handle, &["LOOPSTART", "LOOP_START", "LOOP-START", "LoopStart"]);
+        let loop_len_raw = read_meta(handle, &["LOOPLENGTH", "LOOP_LENGTH", "LOOP-LENGTH", "LoopLength"]);
+        let loop_end_raw = read_meta(handle, &["LOOPEND", "LOOP_END", "LOOP-END", "LoopEnd"]);
+
+        let parsed_start = parse_loop_tag_samples(&loop_start_raw, info.sample_rate);
+        let parsed_len = parse_loop_tag_samples(&loop_len_raw, info.sample_rate);
+        let parsed_end = parse_loop_tag_samples(&loop_end_raw, info.sample_rate);
+        let total_samples = ((info.duration_ms as u128) * (info.sample_rate as u128) / 1000u128) as u64;
+
+        let (loop_start_sample, loop_end_sample) = if let Some(start) = parsed_start {
+            let end = if let Some(len) = parsed_len.filter(|&l| l > 0) {
+                Some(start.saturating_add(len))
+            } else if let Some(e) = parsed_end.filter(|&e| e > start) {
+                Some(e)
+            } else if total_samples > start {
+                Some(total_samples)
+            } else {
+                None
+            };
+            match end {
+                Some(e) if e > start => (Some(start), Some(e)),
+                _ => (None, None),
+            }
+        } else {
+            (None, None)
+        };
+
         let codec_name = c_buf_to_string(&info.codec_name);
         let container_name = c_buf_to_string(&info.format_name);
         let scope_ch = (info.channels as usize).clamp(1, 8);
@@ -155,6 +214,9 @@ impl FfmpegDecoder {
             src_channels: info.channels as usize,
             bits_per_sample: info.bits_per_sample,
             duration_ms: info.duration_ms,
+            loop_start_sample,
+            loop_end_sample,
+            current_sample: 0,
             codec_name,
             container_name,
             tempo: 1.0,
@@ -254,23 +316,69 @@ impl FfmpegDecoder {
 
     fn pull_source_frames(&mut self, frames: usize) {
         let ch = self.src_channels.max(1);
-        let needed = frames * ch;
+        let mut req_frames = frames;
+        if let (Some(loop_start), Some(loop_end)) = (self.loop_start_sample, self.loop_end_sample) {
+            if self.current_sample >= loop_end {
+                unsafe {
+                    sys::ffmpeg_bridge_seek_sample(self.handle, loop_start);
+                }
+                self.current_sample = loop_start;
+            }
+            let until_loop = (loop_end - self.current_sample) as usize;
+            if until_loop > 0 && req_frames > until_loop {
+                req_frames = until_loop;
+            }
+        }
+
+        let needed = req_frames * ch;
         if self.raw_scratch.len() < needed {
             self.raw_scratch.resize(needed, 0.0);
         }
         let got = unsafe {
-            sys::ffmpeg_bridge_read_f32(self.handle, self.raw_scratch.as_mut_ptr(), frames as u64)
+            sys::ffmpeg_bridge_read_f32(self.handle, self.raw_scratch.as_mut_ptr(), req_frames as u64)
         } as usize;
 
         if got == 0 {
-            unsafe {
-                sys::ffmpeg_bridge_seek_ms(self.handle, 0);
+            if let Some(loop_start) = self.loop_start_sample {
+                unsafe {
+                    sys::ffmpeg_bridge_seek_sample(self.handle, loop_start);
+                }
+                self.current_sample = loop_start;
+                let retry = unsafe {
+                    sys::ffmpeg_bridge_read_f32(self.handle, self.raw_scratch.as_mut_ptr(), req_frames as u64)
+                } as usize;
+                if retry > 0 {
+                    self.current_sample = self.current_sample.saturating_add(retry as u64);
+                    self.push_decoded_frames(retry);
+                    return;
+                }
+            } else {
+                unsafe {
+                    sys::ffmpeg_bridge_seek_ms(self.handle, 0);
+                }
+                self.current_sample = 0;
             }
             for _ in 0..frames {
                 self.resample_buf.push([0.0, 0.0]);
             }
             return;
         }
+
+        self.current_sample = self.current_sample.saturating_add(got as u64);
+        self.push_decoded_frames(got);
+
+        if let (Some(loop_start), Some(loop_end)) = (self.loop_start_sample, self.loop_end_sample) {
+            if self.current_sample >= loop_end {
+                unsafe {
+                    sys::ffmpeg_bridge_seek_sample(self.handle, loop_start);
+                }
+                self.current_sample = loop_start;
+            }
+        }
+    }
+
+    fn push_decoded_frames(&mut self, got: usize) {
+        let ch = self.src_channels.max(1);
 
         let scope_ch = self.scope_ring.len();
         let step = (got / 256).max(1);
@@ -385,10 +493,28 @@ impl AudioDecoder for FfmpegDecoder {
             copyright: self.copyright.clone(),
             comment: self.comment.clone(),
             length_ms: duration_ms,
-            intro_length_ms: None,
-            loop_length_ms: None,
-            play_length_ms: duration_ms.unwrap_or(180_000),
-            fade_length_ms: Some(0),
+            intro_length_ms: self.loop_start_sample.map(|s| {
+                ((s as u128) * 1000u128 / (self.src_sample_rate.max(1) as u128)) as u64
+            }),
+            loop_length_ms: match (self.loop_start_sample, self.loop_end_sample) {
+                (Some(s), Some(e)) if e > s => Some(
+                    (((e - s) as u128) * 1000u128 / (self.src_sample_rate.max(1) as u128)) as u64
+                ),
+                _ => None,
+            },
+            play_length_ms: match (self.loop_start_sample, self.loop_end_sample) {
+                (Some(s), Some(e)) if e > s => {
+                    let intro = ((s as u128) * 1000u128 / (self.src_sample_rate.max(1) as u128)) as u64;
+                    let loop_len = (((e - s) as u128) * 1000u128 / (self.src_sample_rate.max(1) as u128)) as u64;
+                    intro.saturating_add(loop_len.saturating_mul(2))
+                }
+                _ => duration_ms.unwrap_or(180_000),
+            },
+            fade_length_ms: if self.loop_start_sample.is_some() && self.loop_end_sample.is_some() {
+                None
+            } else {
+                Some(0)
+            },
         }
     }
 
@@ -420,9 +546,17 @@ impl AudioDecoder for FfmpegDecoder {
     fn set_stereo_depth(&mut self, _depth: f64) {}
 
     fn seek_ms(&mut self, ms: u64) -> Result<(), String> {
-        unsafe {
-            sys::ffmpeg_bridge_seek_ms(self.handle, ms);
+        let mut target_sample = ((ms as u128) * (self.src_sample_rate as u128) / 1000u128) as u64;
+        if let (Some(loop_start), Some(loop_end)) = (self.loop_start_sample, self.loop_end_sample) {
+            if loop_end > loop_start && target_sample >= loop_end {
+                let loop_len = loop_end - loop_start;
+                target_sample = loop_start + ((target_sample - loop_start) % loop_len);
+            }
         }
+        unsafe {
+            sys::ffmpeg_bridge_seek_sample(self.handle, target_sample);
+        }
+        self.current_sample = target_sample;
         self.resample_buf.clear();
         self.resample_phase = 0.0;
         for ring in &mut self.scope_ring {
@@ -582,5 +716,65 @@ mod tests {
         dec.render_i16(&mut muted_pcm).expect("render after mute should succeed");
         assert!(muted_pcm.chunks_exact(2).all(|lr| lr[0] == 0), "left channel should be muted");
         assert!(muted_pcm.chunks_exact(2).any(|lr| lr[1] < -4000), "right channel should remain active");
+    }
+
+    #[test]
+    fn ffmpeg_parses_loop_tag_formats_and_flac_vorbis_loop_tags() {
+        assert_eq!(parse_loop_tag_samples("44100", 44_100), Some(44_100));
+        assert_eq!(parse_loop_tag_samples("1.5", 44_100), Some(66_150));
+        assert_eq!(parse_loop_tag_samples("01:02.500", 44_100), Some(2_756_250));
+
+        // Build a synthetic FLAC with LOOPSTART and LOOPLENGTH Vorbis Comments
+        let mut out = Vec::new();
+        out.extend_from_slice(b"fLaC");
+        let mut si = [0u8; 34];
+        let block_size: u16 = 192;
+        si[0..2].copy_from_slice(&block_size.to_be_bytes());
+        si[2..4].copy_from_slice(&block_size.to_be_bytes());
+        let packed: u64 = (44_100u64 << 44) | (1u64 << 41) | (15u64 << 36) | 44_100u64;
+        si[10..18].copy_from_slice(&packed.to_be_bytes());
+        out.push(0x00);
+        out.extend_from_slice(&[0x00, 0x00, 34]);
+        out.extend_from_slice(&si);
+
+        let mut vc = Vec::new();
+        let vendor = b"formatune-test";
+        vc.extend_from_slice(&(vendor.len() as u32).to_le_bytes());
+        vc.extend_from_slice(vendor);
+        let comments = ["TITLE=Loop Test", "LOOPSTART=4410", "LOOPLENGTH=22050"];
+        vc.extend_from_slice(&(comments.len() as u32).to_le_bytes());
+        for c in comments {
+            vc.extend_from_slice(&(c.len() as u32).to_le_bytes());
+            vc.extend_from_slice(c.as_bytes());
+        }
+        out.push(0x80 | 4);
+        let vc_len = vc.len();
+        out.push(((vc_len >> 16) & 0xFF) as u8);
+        out.push(((vc_len >> 8) & 0xFF) as u8);
+        out.push((vc_len & 0xFF) as u8);
+        out.extend_from_slice(&vc);
+
+        let mut frame = Vec::new();
+        frame.push(0xFF);
+        frame.push(0xF8);
+        frame.push(0x19);
+        frame.push(0x18);
+        frame.push(0x00);
+        frame.push(crc8_flac(&frame));
+        frame.push(0x00);
+        frame.extend_from_slice(&(8000i16).to_be_bytes());
+        frame.push(0x00);
+        frame.extend_from_slice(&(8000i16).to_be_bytes());
+        let crc16 = crc16_flac(&frame);
+        frame.extend_from_slice(&crc16.to_be_bytes());
+        out.extend_from_slice(&frame);
+
+        let dec = FfmpegDecoder::open_bytes(&out, 44_100, "loop_test.flac").unwrap();
+        assert_eq!(dec.loop_start_sample, Some(4410));
+        assert_eq!(dec.loop_end_sample, Some(26460));
+        let meta = dec.track_metadata(0);
+        assert_eq!(meta.intro_length_ms, Some(100));
+        assert_eq!(meta.loop_length_ms, Some(500));
+        assert_eq!(meta.fade_length_ms, None);
     }
 }

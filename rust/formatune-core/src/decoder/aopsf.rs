@@ -4,7 +4,7 @@ use std::ptr;
 use formatune_aopsf_sys as sys;
 
 use crate::decoder::{AudioDecoder, CHANNEL_WAVE_SAMPLES};
-use crate::metadata::TrackMetadata;
+use crate::metadata::{DecoderSettings, TrackMetadata};
 use crate::psf_common::{resolve_psf_chain, Psf2Vfs, PsfContainer};
 
 unsafe extern "C" fn aopsf_vfs_read_cb(
@@ -294,6 +294,10 @@ impl AudioDecoder for AoPsf2Decoder {
                 sys::fm_aopsf_set_reverb(self.handle, if enabled { 1 } else { 0 });
             }
         }
+    }
+
+    fn apply_decoder_settings(&mut self, settings: &DecoderSettings) {
+        self.set_echo_enabled(settings.psf_reverb_enabled);
     }
 
     fn seek_ms(&mut self, ms: u64) -> Result<(), String> {

@@ -42,7 +42,9 @@ enum class LoopMode {
 @Serializable
 data class DecoderSettings(
     val gmeAccuracy: Boolean = true,
+    val gmeEchoEnabled: Boolean = true,
     val psfPreferHle: Boolean = false,
+    val psfReverbEnabled: Boolean = true,
     val xmpInterp: Int = 2,
     val xmpDspLowpass: Boolean = true,
     val xmpStereoMix: Int = 70,
