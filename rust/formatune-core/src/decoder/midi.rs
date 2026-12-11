@@ -179,6 +179,16 @@ impl AudioDecoder for MidiDecoder {
         }
     }
 
+    fn supports_falling_notes(&self) -> bool { self.sequence.is_some() }
+
+    fn falling_notes_at(&self, pos_ms: u64, lookahead_ms: u64, out: &mut Vec<f32>) -> usize {
+        if let Some(seq) = &self.sequence {
+            seq.collect_window_notes(pos_ms, lookahead_ms, self.mute_mask, out, 256)
+        } else {
+            0
+        }
+    }
+
     fn set_mute_mask(&mut self, mask: u32) {
         self.mute_mask = mask;
         self.apply_mute_mask();

@@ -863,4 +863,212 @@ int ftm_get_channel_notes(void *handle, float *out, int max_channels) {
     }
     return n;
 }
+
+int ftm_extract_notes(
+    void *handle,
+    int track_index,
+    float *out_events,
+    int max_events,
+    uint64_t *loop_start_ms_out,
+    uint64_t *total_ms_out
+) {
+    if (!handle || !out_events || max_events <= 0 || !loop_start_ms_out || !total_ms_out) return 0;
+    FtmContext *ctx = reinterpret_cast<FtmContext *>(handle);
+    if (track_index < 0 || track_index >= (int)ctx->doc.GetTrackCount()) return 0;
+
+    unsigned int orig_track = ctx->doc.GetSelectedTrack();
+    try {
+        ctx->doc.SelectTrack((unsigned int)track_index);
+
+        unsigned int num_frames = ctx->doc.GetFrameCount();
+        unsigned int pat_len = ctx->doc.GetPatternLength();
+        int channels = ctx->doc.GetAvailableChannels();
+        if (channels < 0) channels = 0;
+        if (channels > MAX_CHANNELS) channels = MAX_CHANNELS;
+        unsigned int frame_rate = ctx->doc.GetFrameRate();
+        if (frame_rate == 0) frame_rate = 60;
+        unsigned int split_point = ctx->doc.GetSpeedSplitPoint();
+
+        if (num_frames == 0 || pat_len == 0) {
+            ctx->doc.SelectTrack(orig_track);
+            return 0;
+        }
+
+        const std::vector<int> &chs = ctx->doc.getChannelsFromChip();
+
+        DocGrooveData local_groove;
+        {
+            std::lock_guard<std::mutex> lock(g_groove_mutex);
+            auto it = g_groove_registry.find(&ctx->doc);
+            if (it != g_groove_registry.end()) {
+                local_groove = it->second;
+            }
+        }
+        bool g_active = false;
+        int g_idx = 0;
+        int g_pos = -1;
+        unsigned int tempo = ctx->doc.GetSongTempo();
+        unsigned int speed = ctx->doc.GetSongSpeed();
+        if (speed == 0) speed = 6;
+        if ((unsigned int)track_index < MAX_TRACKS
+            && local_groove.track_uses_groove[track_index]
+            && speed < (unsigned int)FTM_MAX_GROOVES
+            && !local_groove.grooves[speed].empty()) {
+            g_active = true;
+            g_idx = (int)speed;
+            g_pos = -1;
+            speed = (unsigned int)local_groove.grooves[g_idx][0];
+        }
+
+        const double ms_per_tick = 1000.0 / (double)frame_rate;
+        double elapsed_ms = 0.0;
+        long accum = 0;
+        unsigned int frame = 0;
+        unsigned int row = 0;
+
+        struct ActiveNote {
+            bool on = false;
+            int midi = 0;
+            float vel = 0.8f;
+            double start_ms = 0.0;
+        };
+        ActiveNote active[MAX_CHANNELS];
+        int out_count = 0;
+
+        auto flush_note = [&](int ch, double end_ms) {
+            if (!active[ch].on) return;
+            active[ch].on = false;
+            if (out_count >= max_events) return;
+            double dur = end_ms - active[ch].start_ms;
+            if (dur < 15.0) end_ms = active[ch].start_ms + 15.0;
+            out_events[out_count * 5 + 0] = (float)ch;
+            out_events[out_count * 5 + 1] = (float)active[ch].midi;
+            out_events[out_count * 5 + 2] = active[ch].vel;
+            out_events[out_count * 5 + 3] = (float)active[ch].start_ms;
+            out_events[out_count * 5 + 4] = (float)end_ms;
+            out_count++;
+        };
+
+        std::unordered_map<uint64_t, double> visited;
+        visited.reserve(2048);
+
+        uint64_t loop_start_ms = 0;
+        const int max_rows = 24000;
+        for (int step = 0; step < max_rows; ++step) {
+            uint64_t key = ((uint64_t)frame << 16) | (uint64_t)row;
+            auto seen = visited.find(key);
+            if (seen != visited.end()) {
+                loop_start_ms = (uint64_t)llround(seen->second);
+                break;
+            }
+            visited.emplace(key, elapsed_ms);
+
+            if (g_active && !local_groove.grooves[g_idx].empty()) {
+                g_pos = (g_pos + 1) % (int)local_groove.grooves[g_idx].size();
+                speed = (unsigned int)local_groove.grooves[g_idx][(size_t)g_pos];
+            }
+
+            int jump_target = -1;
+            int skip_target = -1;
+            bool halted = false;
+
+            for (int ch = 0; ch < channels; ++ch) {
+                stChanNote note;
+                unsigned int pat = ctx->doc.GetPatternAtFrame(frame, ch);
+                ctx->doc.GetDataAtPattern((unsigned int)track_index, pat, ch, row, &note);
+
+                bool is_noise = ((size_t)ch < chs.size() && chs[(size_t)ch] == CHANID_NOISE);
+                if (!is_noise) {
+                    if (note.Note >= 1 && note.Note <= 12) {
+                        flush_note(ch, elapsed_ms);
+                        int midi = ((int)note.Octave + 1) * 12 + ((int)note.Note - 1);
+                        if (midi < 12) midi = 12;
+                        if (midi > 115) midi = 115;
+                        float vel = (note.Vol < 16) ? ((float)note.Vol / 15.0f) : active[ch].vel;
+                        if (vel < 0.25f) vel = 0.25f;
+                        if (vel > 1.0f) vel = 1.0f;
+                        active[ch].on = true;
+                        active[ch].midi = midi;
+                        active[ch].vel = vel;
+                        active[ch].start_ms = elapsed_ms;
+                    } else if (note.Note == 13 || note.Note == 14) {
+                        flush_note(ch, elapsed_ms);
+                    } else if (note.Vol < 16) {
+                        if (note.Vol == 0) {
+                            flush_note(ch, elapsed_ms);
+                        } else {
+                            active[ch].vel = ((float)note.Vol / 15.0f);
+                        }
+                    }
+                }
+
+                int eff_cols = (int)ctx->doc.GetEffColumns(ch) + 1;
+                if (eff_cols > MAX_EFFECT_COLUMNS) eff_cols = MAX_EFFECT_COLUMNS;
+                for (int c = 0; c < eff_cols; ++c) {
+                    unsigned char en = note.EffNumber[c];
+                    unsigned char ep = note.EffParam[c];
+                    switch (en) {
+                        case EF_SPEED:
+                            if (ep == 0) ep = 1;
+                            if (ep >= split_point) tempo = ep;
+                            else { g_active = false; speed = ep; }
+                            break;
+                        case EF_GROOVE:
+                            if (ep < (unsigned char)FTM_MAX_GROOVES && !local_groove.grooves[ep].empty()) {
+                                g_active = true;
+                                g_idx = (int)ep;
+                                g_pos = 0;
+                                speed = (unsigned int)local_groove.grooves[g_idx][0];
+                            }
+                            break;
+                        case EF_JUMP: jump_target = (int)ep; break;
+                        case EF_SKIP: skip_target = (int)ep; break;
+                        case EF_HALT: halted = true; break;
+                        default: break;
+                    }
+                }
+            }
+
+            accum += 60L * (long)frame_rate;
+            int dec = compute_sim_decrement(tempo, speed, frame_rate);
+            int row_ticks = 0;
+            do {
+                accum -= dec;
+                row_ticks++;
+            } while (accum > 0 && row_ticks < 10000);
+            elapsed_ms += (double)row_ticks * ms_per_tick;
+
+            if (halted) break;
+
+            if (jump_target >= 0) {
+                frame = ((unsigned int)jump_target < num_frames) ? (unsigned int)jump_target : 0;
+                row = (skip_target >= 0 && (unsigned int)skip_target < pat_len) ? (unsigned int)skip_target : 0;
+            } else if (skip_target >= 0) {
+                frame = (frame + 1 < num_frames) ? (frame + 1) : 0;
+                row = ((unsigned int)skip_target < pat_len) ? (unsigned int)skip_target : 0;
+            } else {
+                row++;
+                if (row >= pat_len) {
+                    row = 0;
+                    frame++;
+                    if (frame >= num_frames) {
+                        frame = 0;
+                    }
+                }
+            }
+        }
+
+        for (int ch = 0; ch < channels; ++ch) {
+            flush_note(ch, elapsed_ms);
+        }
+
+        *loop_start_ms_out = loop_start_ms;
+        *total_ms_out = (uint64_t)llround(elapsed_ms);
+        ctx->doc.SelectTrack(orig_track);
+        return out_count;
+    } catch (...) {
+        ctx->doc.SelectTrack(orig_track);
+        return 0;
+    }
+}
 }

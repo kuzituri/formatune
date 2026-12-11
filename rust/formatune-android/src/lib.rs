@@ -16,6 +16,11 @@ struct VizBuffer {
     channel_waveforms: Vec<f32>,
     note_channel_count: usize,
     channel_notes: Vec<f32>,
+    falling_supported: bool,
+    falling_note_count: usize,
+    falling_speed: f32,
+    falling_update_seq: u64,
+    falling_notes: Vec<f32>,
 }
 
 struct EngineHandle {
@@ -71,6 +76,13 @@ fn copy_engine_to_viz(eng: &FormatuneEngine, viz_mutex: &Mutex<VizBuffer>) {
         viz.note_channel_count = note_ch;
         viz.channel_notes.clear();
         viz.channel_notes.extend_from_slice(note_samples);
+        let (fsup, fcnt, fspd, fseq, fslice) = eng.falling_notes();
+        viz.falling_supported = fsup;
+        viz.falling_note_count = fcnt;
+        viz.falling_speed = fspd;
+        viz.falling_update_seq = fseq;
+        viz.falling_notes.clear();
+        viz.falling_notes.extend_from_slice(fslice);
     }
 }
 
@@ -702,4 +714,32 @@ pub extern "system" fn Java_com_formatune_app_audio_NativeEngine_nativeGetChanne
         copy_ch as jint
     })
     .unwrap_or(0)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_formatune_app_audio_NativeEngine_nativeGetFallingNotes(
+    env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    out_buf: JFloatArray,
+) -> jint {
+    let out_len = match env.get_array_length(&out_buf) {
+        Ok(n) if n >= 2 => n as usize,
+        _ => return -1,
+    };
+    with_viz(handle, |viz| {
+        if !viz.falling_supported {
+            return -1;
+        }
+        let header = [viz.falling_speed, (viz.falling_update_seq & 0xFFFF) as f32];
+        let _ = env.set_float_array_region(&out_buf, 0, &header);
+        let max_notes = (out_len - 2) / 5;
+        let copy_notes = viz.falling_note_count.min(max_notes);
+        let float_cnt = (copy_notes * 5).min(viz.falling_notes.len());
+        if float_cnt > 0 {
+            let _ = env.set_float_array_region(&out_buf, 2, &viz.falling_notes[..float_cnt]);
+        }
+        copy_notes as jint
+    })
+    .unwrap_or(-1)
 }

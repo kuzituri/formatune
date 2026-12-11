@@ -15,6 +15,7 @@ struct FtmTrackTiming {
 }
 
 use crate::decoder::{AudioDecoder, CHANNEL_WAVE_SAMPLES, MAX_SCOPE_CHANNELS};
+use crate::dsp::sequence::{NoteEvent, SequenceTimeline};
 use crate::metadata::TrackMetadata;
 
 /// FamiTracker (.ftm) module decoder powered by open-source `famitracker-cx` (GPL-2.0).
@@ -40,6 +41,7 @@ pub struct FtmDecoder {
     channel_waves: Vec<f32>,
     channel_note_scratch: Vec<f32>,
     channel_notes_cache: Vec<f32>,
+    sequence: Option<SequenceTimeline>,
 }
 
 unsafe impl Send for FtmDecoder {}
@@ -74,6 +76,51 @@ fn normalize_ftm_header(data: &[u8]) -> Option<&[u8]> {
 
 pub fn looks_like_ftm(data: &[u8]) -> bool {
     normalize_ftm_header(data).is_some()
+}
+
+fn extract_ftm_timeline(handle: *mut c_void, track_index: usize, channel_count: usize) -> Option<SequenceTimeline> {
+    if handle.is_null() || channel_count == 0 {
+        return None;
+    }
+    const MAX_EV: usize = 32_768;
+    let mut raw = vec![0.0f32; MAX_EV * 5];
+    let mut loop_start_ms: u64 = 0;
+    let mut total_ms: u64 = 0;
+    let count = unsafe {
+        sys::ftm_extract_notes(
+            handle,
+            track_index as i32,
+            raw.as_mut_ptr(),
+            MAX_EV as i32,
+            &mut loop_start_ms,
+            &mut total_ms,
+        )
+    }
+    .max(0) as usize;
+    if count == 0 || total_ms == 0 {
+        return None;
+    }
+    let mut events = Vec::with_capacity(count);
+    for i in 0..count {
+        let ch = raw[i * 5].round().clamp(0.0, 31.0) as u8;
+        let midi = raw[i * 5 + 1].round().clamp(12.0, 115.0) as u8;
+        let vel = raw[i * 5 + 2].clamp(0.15, 1.0);
+        let start_ms = raw[i * 5 + 3].max(0.0).round() as u64;
+        let end_ms = raw[i * 5 + 4].max(start_ms as f32 + 15.0).round() as u64;
+        events.push(NoteEvent {
+            channel: ch,
+            midi_note: midi,
+            velocity: vel,
+            start_ms,
+            end_ms,
+        });
+    }
+    Some(SequenceTimeline {
+        channel_count: channel_count.clamp(1, 32),
+        events,
+        loop_start_ms: Some(loop_start_ms.min(total_ms.saturating_sub(1))),
+        total_ms,
+    })
 }
 
 impl FtmDecoder {
@@ -176,6 +223,7 @@ impl FtmDecoder {
                 cname
             });
         }
+        let sequence = extract_ftm_timeline(handle, 0, ch_count);
         drop(_guard);
 
         Ok(Self {
@@ -198,6 +246,7 @@ impl FtmDecoder {
             channel_waves: vec![0.0; ch_count.min(MAX_SCOPE_CHANNELS) * CHANNEL_WAVE_SAMPLES],
             channel_note_scratch: vec![0.0; ch_count.min(MAX_SCOPE_CHANNELS) * 2],
             channel_notes_cache: vec![-1.0; ch_count.min(MAX_SCOPE_CHANNELS) * 3],
+            sequence,
         })
     }
 
@@ -273,6 +322,7 @@ impl AudioDecoder for FtmDecoder {
             sys::ftm_select_track(self.handle, idx as i32);
             sys::ftm_set_mute_mask(self.handle, self.mute_mask);
         }
+        self.sequence = extract_ftm_timeline(self.handle, idx, self.voice_names.len());
         drop(_guard);
         self.current_track = idx;
         self.resample_buf.clear();
@@ -364,6 +414,16 @@ impl AudioDecoder for FtmDecoder {
         out.clear();
         out.extend_from_slice(&self.channel_notes_cache[..ch * 3]);
         ch
+    }
+
+    fn supports_falling_notes(&self) -> bool { self.sequence.is_some() }
+
+    fn falling_notes_at(&self, pos_ms: u64, lookahead_ms: u64, out: &mut Vec<f32>) -> usize {
+        if let Some(seq) = &self.sequence {
+            seq.collect_window_notes(pos_ms, lookahead_ms, self.mute_mask, out, 256)
+        } else {
+            0
+        }
     }
 
     fn set_mute_mask(&mut self, mask: u32) {

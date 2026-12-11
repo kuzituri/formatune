@@ -77,6 +77,10 @@ pub struct FormatuneEngine {
     has_per_channel_waveforms: bool,
     channel_notes: Vec<f32>,
     channel_note_count: usize,
+    falling_notes_supported: bool,
+    falling_notes: Vec<f32>,
+    falling_note_count: usize,
+    falling_update_seq: u64,
     master_mono_ring: Vec<f32>,
     master_l_ring: Vec<f32>,
     master_r_ring: Vec<f32>,
@@ -105,6 +109,10 @@ impl FormatuneEngine {
             has_per_channel_waveforms: false,
             channel_notes: Vec::new(),
             channel_note_count: 0,
+            falling_notes_supported: false,
+            falling_notes: Vec::new(),
+            falling_note_count: 0,
+            falling_update_seq: 0,
             master_mono_ring: vec![0.0; MASTER_RING_LEN],
             master_l_ring: vec![0.0; MASTER_RING_LEN],
             master_r_ring: vec![0.0; MASTER_RING_LEN],
@@ -362,6 +370,7 @@ impl FormatuneEngine {
         self.waveform_preview.fill(0.0);
         self.spectrum_preview.fill(0.0);
         self.is_playing = true;
+        self.refresh_falling_notes();
         Ok(())
     }
 
@@ -490,6 +499,7 @@ impl FormatuneEngine {
         self.stretcher.reset();
         self.eq.reset_states();
         self.loop_fade.seek_ms(ms);
+        self.refresh_falling_notes();
         Ok(())
     }
 
@@ -813,9 +823,31 @@ impl FormatuneEngine {
                         }
                     }
                 }
+                if dec.supports_falling_notes() {
+                    self.falling_notes_supported = true;
+                    let fcount = dec.falling_notes_at(self.loop_fade.position_ms(), 2600, &mut self.falling_notes);
+                    if semitones.abs() > 0.01 {
+                        let shift = semitones as f32;
+                        for i in 0..fcount {
+                            let idx = i * 5 + 1;
+                            if idx < self.falling_notes.len() {
+                                self.falling_notes[idx] = (self.falling_notes[idx] + shift).clamp(12.0, 115.0);
+                            }
+                        }
+                    }
+                    self.falling_note_count = fcount;
+                    self.falling_update_seq = self.falling_update_seq.wrapping_add(1);
+                } else {
+                    self.falling_notes_supported = false;
+                    self.falling_notes.clear();
+                    self.falling_note_count = 0;
+                }
             } else {
                 self.channel_notes.clear();
                 self.channel_note_count = 0;
+                self.falling_notes_supported = false;
+                self.falling_notes.clear();
+                self.falling_note_count = 0;
             }
 
             // Capture smooth zero-crossing-triggered 128-point mono oscilloscope + 24-band spectrum
@@ -880,6 +912,35 @@ impl FormatuneEngine {
         }
     }
 
+    fn refresh_falling_notes(&mut self) {
+        let Some(dec) = self.decoder.as_ref() else {
+            self.falling_notes_supported = false;
+            self.falling_notes.clear();
+            self.falling_note_count = 0;
+            return;
+        };
+        if !dec.supports_falling_notes() {
+            self.falling_notes_supported = false;
+            self.falling_notes.clear();
+            self.falling_note_count = 0;
+            return;
+        }
+        self.falling_notes_supported = true;
+        let pos_ms = self.loop_fade.position_ms();
+        let count = dec.falling_notes_at(pos_ms, 2600, &mut self.falling_notes);
+        let shift = self.config.pitch_semitones as f32;
+        if shift.abs() > 0.01 {
+            for i in 0..count {
+                let idx = i * 5 + 1;
+                if idx < self.falling_notes.len() {
+                    self.falling_notes[idx] = (self.falling_notes[idx] + shift).clamp(12.0, 115.0);
+                }
+            }
+        }
+        self.falling_note_count = count;
+        self.falling_update_seq = self.falling_update_seq.wrapping_add(1);
+    }
+
     pub fn channel_notes(&self) -> (usize, &[f32]) {
         let len = self.channel_note_count * 3;
         if self.channel_note_count == 0 || self.channel_notes.len() < len {
@@ -887,6 +948,20 @@ impl FormatuneEngine {
         } else {
             (self.channel_note_count, &self.channel_notes[..len])
         }
+    }
+
+    pub fn falling_notes(&self) -> (bool, usize, f32, u64, &[f32]) {
+        if !self.falling_notes_supported {
+            return (false, 0, 1.0, self.falling_update_seq, &[]);
+        }
+        let len = self.falling_note_count * 5;
+        let slice = if len <= self.falling_notes.len() {
+            &self.falling_notes[..len]
+        } else {
+            &[]
+        };
+        let speed = self.config.tempo.clamp(0.25, 4.0) as f32;
+        (true, self.falling_note_count, speed, self.falling_update_seq, slice)
     }
 
     pub fn snapshot(&self) -> EngineSnapshot {

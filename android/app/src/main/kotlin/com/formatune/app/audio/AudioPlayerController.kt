@@ -131,6 +131,9 @@ object AudioPlayerController {
     fun fillChannelNotes(outBuf: FloatArray): Int =
         if (::engine.isInitialized) engine.getChannelNotes(outBuf) else 0
 
+    fun fillFallingNotes(outBuf: FloatArray): Int =
+        if (::engine.isInitialized) engine.getFallingNotes(outBuf) else -1
+
     @Volatile
     private var notificationThemeColorArgb: Int = 0
 

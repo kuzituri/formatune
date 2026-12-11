@@ -351,6 +351,16 @@ impl AudioDecoder for TwoSfDecoder {
         }
     }
 
+    fn supports_falling_notes(&self) -> bool { self.sseq_sequence.is_some() }
+
+    fn falling_notes_at(&self, pos_ms: u64, lookahead_ms: u64, out: &mut Vec<f32>) -> usize {
+        if let Some(seq) = &self.sseq_sequence {
+            seq.collect_window_notes(pos_ms, lookahead_ms, self.mute_mask, out, 256)
+        } else {
+            0
+        }
+    }
+
     fn set_mute_mask(&mut self, mask: u32) {
         self.mute_mask = mask;
         if !self.handle.is_null() {

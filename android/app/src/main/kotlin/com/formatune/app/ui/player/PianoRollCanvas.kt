@@ -28,6 +28,8 @@ private const val PIANO_MAX_MIDI = 108 // C8
 private const val PIANO_KEY_COUNT = PIANO_MAX_MIDI - PIANO_MIN_MIDI + 1 // 61 keys
 private const val PIANO_MAX_CHANNELS = 32
 private const val PIANO_HISTORY_FRAMES = 150 // ~2.5s at 60Hz
+private const val PIANO_FALLING_MAX_NOTES = 256
+private const val PIANO_LOOKAHEAD_MS = 2400f
 
 private fun isBlackKey(midi: Int): Boolean {
     return when (midi % 12) {
@@ -68,15 +70,21 @@ fun PianoRollCanvas(
     val trackKey = "${snapshot.fileName}#${snapshot.metadata.trackIndex}"
     val latestActiveMask = rememberUpdatedState(buildActiveChannelMask(snapshot))
 
-    // Scratch buffer for JNI: [midi0, vel0, noteId0, midi1, vel1, noteId1, ...]
+    // Scratch buffer for live-history JNI: [midi0, vel0, noteId0, ...]
     val rawNotes = remember { FloatArray(PIANO_MAX_CHANNELS * 3) }
-    // Ring buffer of historical frames: each frame stores midi (-1 = off), velocity, and trigger noteId
+    // Scratch buffer for falling-notes JNI: [speed, updateSeq, ch0, midi0, vel0, relStart0, relEnd0, ...]
+    val rawFalling = remember { FloatArray(2 + PIANO_FALLING_MAX_NOTES * 5) }
+    // Ring buffer of historical frames (used when format does not support lookahead falling notes)
     val histMidi = remember { IntArray(PIANO_HISTORY_FRAMES * PIANO_MAX_CHANNELS) { -1 } }
     val histVel = remember { FloatArray(PIANO_HISTORY_FRAMES * PIANO_MAX_CHANNELS) }
     val histId = remember { IntArray(PIANO_HISTORY_FRAMES * PIANO_MAX_CHANNELS) { -1 } }
     val activeKeyCh = remember { IntArray(PIANO_KEY_COUNT) { -1 } }
     var headIndex by remember { mutableLongStateOf(0L) }
     var activeChannelCount by remember { mutableLongStateOf(0L) }
+    var fallingCount by remember { mutableLongStateOf(-1L) } // -1 = history mode, >=0 = falling mode
+    var fallingLastSeq by remember { mutableLongStateOf(-1L) }
+    var fallingSnapNanos by remember { mutableLongStateOf(0L) }
+    var fallingInterpMs by remember { mutableLongStateOf(0L) } // stored as tenths of ms for smooth animation
     var frameTick by remember { mutableLongStateOf(0L) }
 
     LaunchedEffect(trackKey) {
@@ -85,43 +93,71 @@ fun PianoRollCanvas(
         histId.fill(-1)
         activeKeyCh.fill(-1)
         headIndex = 0L
+        fallingLastSeq = -1L
+        fallingSnapNanos = 0L
+        fallingInterpMs = 0L
+        val fc = AudioPlayerController.fillFallingNotes(rawFalling)
+        fallingCount = fc.toLong()
         frameTick++
     }
 
     LaunchedEffect(snapshot.isPlaying, trackKey) {
         if (snapshot.isPlaying) {
             while (true) {
-                withFrameNanos {
-                    val chCount = AudioPlayerController.fillChannelNotes(rawNotes)
-                        .coerceIn(0, PIANO_MAX_CHANNELS)
-                    activeChannelCount = chCount.toLong()
-                    val mask = latestActiveMask.value
-                    val slot = ((headIndex + 1L) % PIANO_HISTORY_FRAMES).toInt()
-                    val base = slot * PIANO_MAX_CHANNELS
-                    for (c in 0 until PIANO_MAX_CHANNELS) {
-                        if (c < chCount && ((mask ushr c) and 1L) != 0L) {
-                            val midiF = rawNotes[c * 3]
-                            val vel = rawNotes[c * 3 + 1].coerceIn(0f, 1f)
-                            val noteId = rawNotes[c * 3 + 2].roundToInt()
-                            if (midiF >= 12f && vel >= 0.04f) {
-                                histMidi[base + c] = midiF.roundToInt().coerceIn(PIANO_MIN_MIDI, PIANO_MAX_MIDI)
-                                histVel[base + c] = vel
-                                histId[base + c] = noteId
+                withFrameNanos { frameNanos ->
+                    val fc = AudioPlayerController.fillFallingNotes(rawFalling)
+                    if (fc >= 0) {
+                        fallingCount = fc.toLong()
+                        val speed = rawFalling[0].coerceIn(0.25f, 4.0f)
+                        val seq = rawFalling[1].roundToInt().toLong()
+                        if (seq != fallingLastSeq || fallingSnapNanos == 0L) {
+                            fallingLastSeq = seq
+                            fallingSnapNanos = frameNanos
+                            fallingInterpMs = 0L
+                        } else {
+                            val dtMs = ((frameNanos - fallingSnapNanos) / 1_000_000f)
+                                .coerceIn(0f, 65f) * speed
+                            fallingInterpMs = (dtMs * 10f).roundToInt().toLong()
+                        }
+                        frameTick++
+                    } else {
+                        fallingCount = -1L
+                        val chCount = AudioPlayerController.fillChannelNotes(rawNotes)
+                            .coerceIn(0, PIANO_MAX_CHANNELS)
+                        activeChannelCount = chCount.toLong()
+                        val mask = latestActiveMask.value
+                        val slot = ((headIndex + 1L) % PIANO_HISTORY_FRAMES).toInt()
+                        val base = slot * PIANO_MAX_CHANNELS
+                        for (c in 0 until PIANO_MAX_CHANNELS) {
+                            if (c < chCount && ((mask ushr c) and 1L) != 0L) {
+                                val midiF = rawNotes[c * 3]
+                                val vel = rawNotes[c * 3 + 1].coerceIn(0f, 1f)
+                                val noteId = rawNotes[c * 3 + 2].roundToInt()
+                                if (midiF >= 12f && vel >= 0.04f) {
+                                    histMidi[base + c] = midiF.roundToInt().coerceIn(PIANO_MIN_MIDI, PIANO_MAX_MIDI)
+                                    histVel[base + c] = vel
+                                    histId[base + c] = noteId
+                                } else {
+                                    histMidi[base + c] = -1
+                                    histVel[base + c] = 0f
+                                    histId[base + c] = -1
+                                }
                             } else {
                                 histMidi[base + c] = -1
                                 histVel[base + c] = 0f
                                 histId[base + c] = -1
                             }
-                        } else {
-                            histMidi[base + c] = -1
-                            histVel[base + c] = 0f
-                            histId[base + c] = -1
                         }
+                        headIndex++
+                        frameTick++
                     }
-                    headIndex++
-                    frameTick++
                 }
             }
+        } else {
+            val fc = AudioPlayerController.fillFallingNotes(rawFalling)
+            fallingCount = fc.toLong()
+            fallingInterpMs = 0L
+            frameTick++
         }
     }
 
@@ -176,7 +212,68 @@ fun PianoRollCanvas(
 
         activeKeyCh.fill(-1)
 
-        if (validFrames > 0 && chLimit > 0) {
+        val fCount = fallingCount.toInt()
+        if (fCount >= 0) {
+            // 2A. Falling lookahead mode (MIDI / 2SF / FTM): notes fall top -> bottom onto the keyboard
+            val mask = latestActiveMask.value
+            val interpMs = fallingInterpMs / 10f
+            val outlineStroke = Stroke(width = 1.dp.toPx())
+            val capH = 2.5.dp.toPx()
+            val gapPx = 2.0.dp.toPx()
+            val nNotes = minOf(fCount, PIANO_FALLING_MAX_NOTES)
+            for (i in 0 until nNotes) {
+                val off = 2 + i * 5
+                val ch = rawFalling[off].roundToInt().coerceIn(0, PIANO_MAX_CHANNELS - 1)
+                if (((mask ushr ch) and 1L) == 0L) continue
+                val midi = rawFalling[off + 1].roundToInt()
+                if (midi < PIANO_MIN_MIDI || midi > PIANO_MAX_MIDI) continue
+                val vel = rawFalling[off + 2].coerceIn(0.2f, 1f)
+                val relStart = rawFalling[off + 3] - interpMs
+                val relEnd = rawFalling[off + 4] - interpMs
+                if (relEnd <= 0f || relStart >= PIANO_LOOKAHEAD_MS) continue
+
+                val k = midi - PIANO_MIN_MIDI
+                if (relStart <= 0f && relEnd > 0f) {
+                    activeKeyCh[k] = ch
+                }
+
+                val x = k * keyW + (keyW * 0.08f)
+                val bw = (keyW * 0.84f).coerceAtLeast(1.5f)
+                val rawBottom = (rollHeight * (1f - (relStart / PIANO_LOOKAHEAD_MS))).coerceIn(0f, rollHeight)
+                val rawTop = (rollHeight * (1f - (relEnd / PIANO_LOOKAHEAD_MS))).coerceIn(0f, rollHeight)
+                val rawH = (rawBottom - rawTop).coerceAtLeast(2.0f)
+                val gap = if (rawH > 4.0f) minOf(gapPx, rawH * 0.25f) else 0f
+                val yTop = rawTop + gap * 0.5f
+                val bh = (rawH - gap).coerceAtLeast(1.8f)
+                val baseColor = scopeColorForChannel(ch, darkTheme)
+
+                drawRoundRect(
+                    color = baseColor.copy(alpha = 0.50f + vel * 0.50f),
+                    topLeft = Offset(x, yTop),
+                    size = Size(bw, bh),
+                    cornerRadius = barCorner,
+                )
+                if (bh >= 3.5f) {
+                    drawRoundRect(
+                        color = bgColor.copy(alpha = 0.85f),
+                        topLeft = Offset(x, yTop),
+                        size = Size(bw, bh),
+                        cornerRadius = barCorner,
+                        style = outlineStroke,
+                    )
+                }
+                // Leading (bottom) onset edge highlight — hits the keyboard first
+                if (bh >= 5.0f) {
+                    val hlH = minOf(capH, bh * 0.28f)
+                    drawRoundRect(
+                        color = Color.White.copy(alpha = 0.42f),
+                        topLeft = Offset(x + 0.5f, (yTop + bh - hlH - 0.5f).coerceAtLeast(yTop)),
+                        size = Size((bw - 1f).coerceAtLeast(1f), hlH),
+                        cornerRadius = barCorner,
+                    )
+                }
+            }
+        } else if (validFrames > 0 && chLimit > 0) {
             for (c in 0 until chLimit) {
                 val baseColor = scopeColorForChannel(c, darkTheme)
                 var runMidi = -1

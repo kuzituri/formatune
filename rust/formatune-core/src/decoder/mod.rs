@@ -94,6 +94,10 @@ pub trait AudioDecoder: Send {
     fn channel_notes_at(&self, _pos_ms: u64, out: &mut Vec<f32>) -> usize {
         self.channel_notes(out)
     }
+    fn supports_falling_notes(&self) -> bool { false }
+    fn falling_notes_at(&self, _pos_ms: u64, _lookahead_ms: u64, _out: &mut Vec<f32>) -> usize {
+        0
+    }
     fn set_mute_mask(&mut self, mask: u32);
     /// Returns true if set_tempo changes musical tempo without altering pitch.
     fn supports_independent_tempo(&self) -> bool { false }
