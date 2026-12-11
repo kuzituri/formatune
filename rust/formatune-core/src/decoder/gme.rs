@@ -527,13 +527,7 @@ impl AudioDecoder for GmeDecoder {
             let mut scratch = [0i16; 2048];
             while remaining > 0 {
                 let chunk = remaining.min(scratch.len());
-                let err = unsafe {
-                    sys::gme_play(self.emu, chunk as c_int, scratch.as_mut_ptr())
-                };
-                if !err.is_null() {
-                    let msg = unsafe { cstr_to_string(err) };
-                    return Err(format!("GME SPC seek failed: {msg}"));
-                }
+                self.render_i16(&mut scratch[..chunk])?;
                 remaining -= chunk;
             }
             return Ok(());
