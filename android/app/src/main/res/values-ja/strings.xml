@@ -133,6 +133,7 @@
     <string name="settings_openmpt_header">OpenMPT (MPTM / モジュール)</string>
     <string name="settings_ftm_header">FamiTracker (FTM / 0CC)</string>
     <string name="settings_mp3_header">MP3 オーディオ</string>
+    <string name="settings_flac_header">FLAC オーディオ</string>
     <string name="settings_appearance_header">外観・テーマ</string>
     <string name="settings_theme_desc">既定では端末のダークテーマとシステムカラーに自動追従します</string>
     <string name="settings_theme_system">システム設定</string>

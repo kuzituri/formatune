@@ -872,6 +872,21 @@ fun FormatuneApp() {
                         onVolumeChange = { AudioPlayerController.updateDecoderSettings(ds.copy(mp3Volume = it)) },
                     )
                 }
+
+                HorizontalDivider()
+
+                // 7. FLAC Audio
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = stringResource(R.string.settings_flac_header),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    DecoderVolumeSlider(
+                        volume = ds.flacVolume,
+                        onVolumeChange = { AudioPlayerController.updateDecoderSettings(ds.copy(flacVolume = it)) },
+                    )
+                }
             }
         }
     }

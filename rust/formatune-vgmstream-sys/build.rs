@@ -26,6 +26,7 @@ fn main() {
 
     println!("cargo:rerun-if-changed={}", src_dir.display());
     println!("cargo:rerun-if-changed=mpg123_drmp3_shim.c");
+    println!("cargo:rerun-if-changed=drflac_bridge.c");
     println!("cargo:rerun-if-changed=svs_fixed.c");
 
     let target = env::var("TARGET").unwrap_or_default();
@@ -64,6 +65,8 @@ fn main() {
 
     // dr_mp3-backed mpg123 shim
     codec_build.file(manifest_dir.join("mpg123_drmp3_shim.c"));
+    // dr_flac bridge for standalone FLAC playback
+    codec_build.file(manifest_dir.join("drflac_bridge.c"));
     codec_build.compile("vgmstream_codecs");
 
     // 2. Build vgmstream with VGM_USE_VORBIS & VGM_USE_MPEG enabled

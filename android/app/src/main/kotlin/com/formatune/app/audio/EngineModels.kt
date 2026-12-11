@@ -64,6 +64,7 @@ data class DecoderSettings(
     val psfVolume: Float = 1.0f,
     val midiVolume: Float = 1.0f,
     val mp3Volume: Float = 1.0f,
+    val flacVolume: Float = 1.0f,
 )
 
 @Serializable

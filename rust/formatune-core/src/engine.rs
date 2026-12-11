@@ -6,6 +6,7 @@ use crate::decoder::ftm::FtmDecoder;
 use crate::decoder::gme::GmeDecoder;
 use crate::decoder::gsf::GsfDecoder;
 use crate::decoder::midi::{has_soundfont, soundfont_name, MidiDecoder};
+use crate::decoder::flac::{looks_like_flac, FlacDecoder};
 use crate::decoder::mp3::Mp3Decoder;
 use crate::decoder::openmpt::OpenMptDecoder;
 use crate::decoder::psf::{has_psf_bios, PsfDecoder};
@@ -39,6 +40,7 @@ enum DecoderKind {
     Psf,
     Midi,
     Mp3,
+    Flac,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -203,6 +205,14 @@ impl FormatuneEngine {
         if ext == "mp3" {
             if let Ok(dec) = Mp3Decoder::open_bytes(data, self.sample_rate, file_name) {
                 self.install_decoder(Box::new(dec), DecoderKind::Mp3, file_name.to_string())?;
+                return Ok(self.snapshot());
+            }
+        }
+
+        // 2d. Standalone FLAC (.flac / .fla / native fLaC header)
+        if ext == "flac" || ext == "fla" || looks_like_flac(data) {
+            if let Ok(dec) = FlacDecoder::open_bytes(data, self.sample_rate, file_name) {
+                self.install_decoder(Box::new(dec), DecoderKind::Flac, file_name.to_string())?;
                 return Ok(self.snapshot());
             }
         }
@@ -626,6 +636,7 @@ impl FormatuneEngine {
             DecoderKind::Psf => s.psf_volume,
             DecoderKind::Midi => s.midi_volume,
             DecoderKind::Mp3 => s.mp3_volume,
+            DecoderKind::Flac => s.flac_volume,
         };
         if raw.is_finite() {
             raw.clamp(0.0, 2.0)

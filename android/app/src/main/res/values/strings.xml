@@ -133,6 +133,7 @@
     <string name="settings_openmpt_header">OpenMPT (MPTM / Modules)</string>
     <string name="settings_ftm_header">FamiTracker (FTM / 0CC)</string>
     <string name="settings_mp3_header">MP3 Audio</string>
+    <string name="settings_flac_header">FLAC Audio</string>
     <string name="settings_appearance_header">Appearance</string>
     <string name="settings_theme_desc">Defaults to your device\'s system Dark theme and Material You colors</string>
     <string name="settings_theme_system">System</string>

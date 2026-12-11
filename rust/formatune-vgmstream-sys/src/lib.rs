@@ -117,4 +117,17 @@ extern "C" {
     pub fn drmp3_bridge_read_f32(handle: *mut c_void, out: *mut f32, frames: u64) -> u64;
     pub fn drmp3_bridge_seek(handle: *mut c_void, frame_index: u64) -> c_int;
     pub fn drmp3_bridge_close(handle: *mut c_void);
+
+    // Direct dr_flac bridge for standalone FLAC playback
+    pub fn drflac_bridge_open(
+        data: *const u8,
+        size: usize,
+        out_sample_rate: *mut u32,
+        out_channels: *mut u32,
+        out_bits_per_sample: *mut u32,
+        out_total_frames: *mut u64,
+    ) -> *mut c_void;
+    pub fn drflac_bridge_read_f32(handle: *mut c_void, out: *mut f32, frames: u64) -> u64;
+    pub fn drflac_bridge_seek(handle: *mut c_void, frame_index: u64) -> c_int;
+    pub fn drflac_bridge_close(handle: *mut c_void);
 }

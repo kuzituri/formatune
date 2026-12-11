@@ -1,5 +1,6 @@
 pub mod aopsf;
 pub mod demo;
+pub mod flac;
 pub mod ftm;
 pub mod gme;
 pub mod gsf;

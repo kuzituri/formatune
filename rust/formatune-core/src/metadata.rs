@@ -124,6 +124,8 @@ pub struct DecoderSettings {
     pub midi_volume: f32,
     #[serde(default = "default_volume")]
     pub mp3_volume: f32,
+    #[serde(default = "default_volume")]
+    pub flac_volume: f32,
 }
 
 fn default_true() -> bool {
@@ -171,6 +173,7 @@ impl Default for DecoderSettings {
             psf_volume: 1.0,
             midi_volume: 1.0,
             mp3_volume: 1.0,
+            flac_volume: 1.0,
         }
     }
 }
