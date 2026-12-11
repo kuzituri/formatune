@@ -285,4 +285,29 @@ int gme_scope_get_waveforms(int mode, float *out, int max_channels, int samples_
     return 0;
 }
 
+
+int gme_scope_get_ring(int mode, int ch, float *out, int out_len) {
+    if (!out || out_len <= 0 || ch < 0) return 0;
+    const RingBuf *src = nullptr;
+    int native_sr = 0;
+    if (mode == 1 && ch < 8) {
+        src = &g_spc_rings[ch];
+        native_sr = 32000;
+    } else if (mode == 2) {
+        if (ch < 6) {
+            src = &g_ym_rings[ch];
+            native_sr = 44100;
+        } else if (ch == 6) {
+            src = &g_pcm_ring;
+            native_sr = 44100;
+        }
+    }
+    if (!src) return 0;
+    int n = out_len < RING_CAP ? out_len : RING_CAP;
+    int start = (src->write_pos - n) & (RING_CAP - 1);
+    for (int i = 0; i < n; ++i) {
+        out[i] = src->buf[(start + i) & (RING_CAP - 1)];
+    }
+    return native_sr;
+}
 } // extern "C"

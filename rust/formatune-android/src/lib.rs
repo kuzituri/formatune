@@ -14,6 +14,8 @@ struct VizBuffer {
     spectrum: Vec<f32>,
     channel_count: usize,
     channel_waveforms: Vec<f32>,
+    note_channel_count: usize,
+    channel_notes: Vec<f32>,
 }
 
 struct EngineHandle {
@@ -65,6 +67,10 @@ fn copy_engine_to_viz(eng: &FormatuneEngine, viz_mutex: &Mutex<VizBuffer>) {
         viz.channel_count = ch_count;
         viz.channel_waveforms.clear();
         viz.channel_waveforms.extend_from_slice(ch_samples);
+        let (note_ch, note_samples) = eng.channel_notes();
+        viz.note_channel_count = note_ch;
+        viz.channel_notes.clear();
+        viz.channel_notes.extend_from_slice(note_samples);
     }
 }
 
@@ -670,4 +676,30 @@ fn extract_libs_map(
 
 fn escape_json(s: &str) -> String {
     s.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_formatune_app_audio_NativeEngine_nativeGetChannelNotes(
+    env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    out_buf: JFloatArray,
+) -> jint {
+    let out_len = match env.get_array_length(&out_buf) {
+        Ok(l) if l > 0 => l as usize,
+        _ => return 0,
+    };
+    with_viz(handle, |viz| {
+        if viz.note_channel_count == 0 || viz.channel_notes.is_empty() {
+            return 0;
+        }
+        let max_ch = out_len / 2;
+        let copy_ch = viz.note_channel_count.min(max_ch);
+        let count = (copy_ch * 2).min(viz.channel_notes.len());
+        if count > 0 {
+            let _ = env.set_float_array_region(&out_buf, 0, &viz.channel_notes[..count]);
+        }
+        copy_ch as jint
+    })
+    .unwrap_or(0)
 }

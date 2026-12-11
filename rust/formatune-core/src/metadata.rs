@@ -254,6 +254,8 @@ pub struct EngineSnapshot {
     pub voices: Vec<VoiceInfo>,
     #[serde(default)]
     pub has_per_channel_waveforms: bool,
+    #[serde(default)]
+    pub is_sequence_format: bool,
     pub config: PlaybackConfig,
     pub subtracks: Vec<SubtrackSummary>,
     pub psf_bios_loaded: bool,

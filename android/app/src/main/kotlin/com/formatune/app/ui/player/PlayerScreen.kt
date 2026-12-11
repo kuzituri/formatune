@@ -96,6 +96,7 @@ import java.util.Locale
 private enum class VisualizerMode(val badge: String) {
     OSCILLOSCOPE("SCOPE"),
     CHANNELS("CH"),
+    PIANO_ROLL("PIANO"),
     SPECTRUM("SPEC"),
 }
 
@@ -126,8 +127,14 @@ fun PlayerScreen(
     var showTrackInfoSheet by remember { mutableStateOf(false) }
     var vizMode by rememberSaveable { mutableStateOf(VisualizerMode.OSCILLOSCOPE) }
 
+    LaunchedEffect(snapshot.isSequenceFormat) {
+        if (!snapshot.isSequenceFormat && vizMode == VisualizerMode.PIANO_ROLL) {
+            vizMode = VisualizerMode.OSCILLOSCOPE
+        }
+    }
+
     DisposableEffect(vizMode) {
-        onChannelScopeVisibleChanged(vizMode == VisualizerMode.CHANNELS)
+        onChannelScopeVisibleChanged(vizMode == VisualizerMode.CHANNELS || vizMode == VisualizerMode.PIANO_ROLL)
         onDispose {
             onChannelScopeVisibleChanged(false)
         }
@@ -272,6 +279,7 @@ fun PlayerScreen(
                             when (vizMode) {
                                 VisualizerMode.OSCILLOSCOPE -> 188.dp
                                 VisualizerMode.CHANNELS -> 196.dp
+                                VisualizerMode.PIANO_ROLL -> 204.dp
                                 VisualizerMode.SPECTRUM -> 148.dp
                             },
                         )
@@ -280,7 +288,12 @@ fun PlayerScreen(
                         .clickable {
                             vizMode = when (vizMode) {
                                 VisualizerMode.OSCILLOSCOPE -> VisualizerMode.CHANNELS
-                                VisualizerMode.CHANNELS -> VisualizerMode.SPECTRUM
+                                VisualizerMode.CHANNELS -> if (snapshot.isSequenceFormat) {
+                                    VisualizerMode.PIANO_ROLL
+                                } else {
+                                    VisualizerMode.SPECTRUM
+                                }
+                                VisualizerMode.PIANO_ROLL -> VisualizerMode.SPECTRUM
                                 VisualizerMode.SPECTRUM -> VisualizerMode.OSCILLOSCOPE
                             }
                         },
@@ -299,6 +312,13 @@ fun PlayerScreen(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .padding(start = 8.dp, end = 8.dp, top = 34.dp, bottom = 8.dp),
+                        )
+                        VisualizerMode.PIANO_ROLL -> PianoRollCanvas(
+                            snapshot = snapshot,
+                            keyboardHeight = 32.dp,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(start = 6.dp, end = 6.dp, top = 34.dp, bottom = 6.dp),
                         )
                         VisualizerMode.SPECTRUM -> SpectrumCanvas(
                             isPlaying = snapshot.isPlaying,

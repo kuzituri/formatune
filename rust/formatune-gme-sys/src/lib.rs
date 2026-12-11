@@ -122,6 +122,7 @@ extern "C" {
     pub fn gme_identify_header(header: *const c_void) -> *const c_char;
 
     pub fn gme_scope_reset();
+    pub fn gme_scope_get_ring(mode: c_int, ch: c_int, out: *mut f32, out_len: c_int) -> c_int;
     pub fn gme_scope_get_waveforms(
         mode: c_int,
         out: *mut f32,

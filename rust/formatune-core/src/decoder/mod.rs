@@ -85,6 +85,11 @@ pub trait AudioDecoder: Send {
     fn channel_waveforms(&self, _out: &mut Vec<f32>) -> usize {
         0
     }
+    /// Writes packed per-channel [midi_note, velocity] pairs (count * 2 floats)
+    /// into out and returns count (0 to fall back to engine waveform pitch estimation).
+    fn channel_notes(&self, _out: &mut Vec<f32>) -> usize {
+        0
+    }
     fn set_mute_mask(&mut self, mask: u32);
     /// Returns true if set_tempo changes musical tempo without altering pitch.
     fn supports_independent_tempo(&self) -> bool { false }

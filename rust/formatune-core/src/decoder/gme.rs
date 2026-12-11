@@ -6,6 +6,7 @@ use flate2::read::GzDecoder;
 use formatune_gme_sys as sys;
 
 use crate::decoder::{capture_triggered_wave, AudioDecoder, CHANNEL_WAVE_SAMPLES};
+use crate::dsp::pitch_detect::detect_midi_note_and_amp;
 use crate::metadata::{DecoderSettings, TrackMetadata};
 
 const GME_CHANNEL_RING_LEN: usize = 1024;
@@ -480,6 +481,55 @@ impl AudioDecoder for GmeDecoder {
             out.extend_from_slice(ch);
         }
         self.channel_waves.len()
+    }
+
+    fn channel_notes(&self, out: &mut Vec<f32>) -> usize {
+        out.clear();
+        if self.multi_channel && !self.channel_mono_scratch.is_empty() {
+            let count = self.channel_mono_scratch.len();
+            let sr = self.sample_rate as f32;
+            for v in 0..count {
+                if ((self.mute_mask >> v) & 1) != 0 {
+                    out.push(-1.0);
+                    out.push(0.0);
+                } else {
+                    let (midi, vel) = detect_midi_note_and_amp(&self.channel_mono_scratch[v], sr);
+                    out.push(midi);
+                    out.push(vel);
+                }
+            }
+            return count;
+        }
+        if self.internal_scope_mode > 0 && !self.channel_waves.is_empty() {
+            let count = self.channel_waves.len();
+            let mut ring = [0.0f32; 1024];
+            for v in 0..count {
+                if ((self.mute_mask >> v) & 1) != 0 {
+                    out.push(-1.0);
+                    out.push(0.0);
+                    continue;
+                }
+                let native_sr = unsafe {
+                    sys::gme_scope_get_ring(
+                        self.internal_scope_mode,
+                        v as c_int,
+                        ring.as_mut_ptr(),
+                        ring.len() as c_int,
+                    )
+                };
+                if native_sr > 0 {
+                    let (midi, vel) = detect_midi_note_and_amp(&ring, native_sr as f32);
+                    out.push(midi);
+                    out.push(vel);
+                } else {
+                    let (midi, vel) = detect_midi_note_and_amp(&self.channel_waves[v], 11_025.0);
+                    out.push(midi);
+                    out.push(vel);
+                }
+            }
+            return count;
+        }
+        0
     }
 
     fn set_mute_mask(&mut self, mask: u32) {

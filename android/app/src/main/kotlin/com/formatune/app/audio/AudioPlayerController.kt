@@ -128,6 +128,9 @@ object AudioPlayerController {
     fun fillChannelWaveforms(outBuf: FloatArray): Int =
         if (::engine.isInitialized) engine.getChannelWaveforms(outBuf) else 0
 
+    fun fillChannelNotes(outBuf: FloatArray): Int =
+        if (::engine.isInitialized) engine.getChannelNotes(outBuf) else 0
+
     @Volatile
     private var notificationThemeColorArgb: Int = 0
 

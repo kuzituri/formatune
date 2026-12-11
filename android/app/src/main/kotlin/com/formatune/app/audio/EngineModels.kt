@@ -131,6 +131,7 @@ data class EngineSnapshot(
     val metadata: TrackMetadata = TrackMetadata(),
     val voices: List<VoiceInfo> = emptyList(),
     val hasPerChannelWaveforms: Boolean = false,
+    val isSequenceFormat: Boolean = false,
     val config: PlaybackConfig = PlaybackConfig(),
     val subtracks: List<SubtrackSummary> = emptyList(),
     val psfBiosLoaded: Boolean = false,

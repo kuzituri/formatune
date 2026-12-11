@@ -3,6 +3,8 @@ package com.formatune.app.ui.player
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,7 +27,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.FullscreenExit
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.Piano
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
@@ -49,6 +53,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -423,6 +428,13 @@ fun FullscreenChannelScopeOverlay(
 
     // columnOverride: 0 = Auto, 1 = 1 col, 2 = 2 cols, 3 = 3 cols, 4 = 4 cols
     var columnOverride by rememberSaveable { mutableIntStateOf(0) }
+    var showPianoRoll by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(snapshot.isSequenceFormat) {
+        if (!snapshot.isSequenceFormat && showPianoRoll) {
+            showPianoRoll = false
+        }
+    }
     val config = LocalConfiguration.current
     val isLandscape = config.screenWidthDp > config.screenHeightDp
 
@@ -507,34 +519,141 @@ fun FullscreenChannelScopeOverlay(
                     )
                 }
 
-                FilledTonalButton(
-                    onClick = { columnOverride = (columnOverride + 1) % 5 },
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                    shape = RoundedCornerShape(12.dp),
-                ) {
-                    Icon(
-                        Icons.Rounded.GridView,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Spacer(modifier = Modifier.size(4.dp))
-                    Text(
-                        text = when (columnOverride) {
-                            1 -> stringResource(R.string.scope_cols_1)
-                            2 -> stringResource(R.string.scope_cols_2)
-                            3 -> stringResource(R.string.scope_cols_3)
-                            4 -> stringResource(R.string.scope_cols_4)
-                            else -> stringResource(R.string.scope_cols_auto, columns)
-                        },
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                    )
+                if (snapshot.isSequenceFormat) {
+                    FilledTonalButton(
+                        onClick = { showPianoRoll = !showPianoRoll },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (showPianoRoll) Icons.Rounded.GraphicEq else Icons.Rounded.Piano,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.size(4.dp))
+                        Text(
+                            text = stringResource(
+                                if (showPianoRoll) R.string.scope_mode_scopes else R.string.scope_mode_piano,
+                            ),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+
+                if (!showPianoRoll) {
+                    FilledTonalButton(
+                        onClick = { columnOverride = (columnOverride + 1) % 5 },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Icon(
+                            Icons.Rounded.GridView,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.size(4.dp))
+                        Text(
+                            text = when (columnOverride) {
+                                1 -> stringResource(R.string.scope_cols_1)
+                                2 -> stringResource(R.string.scope_cols_2)
+                                3 -> stringResource(R.string.scope_cols_3)
+                                4 -> stringResource(R.string.scope_cols_4)
+                                else -> stringResource(R.string.scope_cols_auto, columns)
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
                 }
 
             }
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
 
+            if (showPianoRoll && snapshot.isSequenceFormat) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                ) {
+                    PianoRollCanvas(
+                        snapshot = snapshot,
+                        keyboardHeight = if (isLandscape) 44.dp else 54.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .padding(horizontal = 8.dp, vertical = 8.dp),
+                    )
+
+                    if (snapshot.voices.isNotEmpty()) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            snapshot.voices.forEachIndexed { idx, voice ->
+                                val chColor = scopeColorForChannel(idx, darkTheme)
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (voice.active) {
+                                        MaterialTheme.colorScheme.surfaceContainerLow
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.55f)
+                                    },
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(8.dp)
+                                                .clip(CircleShape)
+                                                .background(if (voice.active) chColor else MaterialTheme.colorScheme.outlineVariant),
+                                        )
+                                        Text(
+                                            text = "${idx + 1}. ${voice.name.ifBlank { "Ch ${idx + 1}" }}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Medium,
+                                            color = if (voice.active) {
+                                                MaterialTheme.colorScheme.onSurface
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                        ScopePillToggle(
+                                            label = "M",
+                                            active = voice.muted,
+                                            activeContainer = MaterialTheme.colorScheme.errorContainer,
+                                            activeContent = MaterialTheme.colorScheme.onErrorContainer,
+                                            onClick = { onToggleMute(voice.index) },
+                                        )
+                                        ScopePillToggle(
+                                            label = "S",
+                                            active = voice.solo,
+                                            activeContainer = MaterialTheme.colorScheme.tertiaryContainer,
+                                            activeContent = MaterialTheme.colorScheme.onTertiaryContainer,
+                                            onClick = { onToggleSolo(voice.index) },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
             // Multi-channel scope grid
             LazyVerticalGrid(
                 columns = GridCells.Fixed(columns),
@@ -705,6 +824,7 @@ fun FullscreenChannelScopeOverlay(
                         }
                     }
                 }
+            }
             }
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))

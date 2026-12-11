@@ -38,6 +38,9 @@
     <string name="cd_fullscreen_scopes">各チャンネル波形を全画面表示</string>
     <string name="cd_exit_fullscreen_scopes">全画面波形を閉じる</string>
     <string name="scope_inline_more">他 %1$d ch（左上の「全画面」ですべて表示）</string>
+    <string name="scope_mode_piano">ピアノロール</string>
+    <string name="scope_mode_scopes">波形</string>
+    <string name="cd_toggle_piano_roll">ピアノロール切替</string>
     <string name="scope_cols_auto">自動 (%1$d列)</string>
     <string name="scope_cols_1">1列</string>
     <string name="scope_cols_2">2列</string>

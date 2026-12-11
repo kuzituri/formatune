@@ -19,6 +19,7 @@ use crate::dsp::loop_fade::LoopFadeController;
 use crate::dsp::mixer::ChannelMixer;
 use crate::dsp::eq::{EqConfig, GraphicEq10};
 use crate::dsp::pitch::PitchResampler;
+use crate::dsp::pitch_detect::detect_midi_note_and_amp;
 use crate::dsp::time_stretch::WsolaStretcher;
 use crate::metadata::{
     DecoderSettings, EngineSnapshot, LoopMode, PlaybackConfig, SubtrackSummary, TrackMetadata,
@@ -74,6 +75,8 @@ pub struct FormatuneEngine {
     channel_waveforms: Vec<f32>,
     channel_wave_count: usize,
     has_per_channel_waveforms: bool,
+    channel_notes: Vec<f32>,
+    channel_note_count: usize,
     master_mono_ring: Vec<f32>,
     master_l_ring: Vec<f32>,
     master_r_ring: Vec<f32>,
@@ -100,6 +103,8 @@ impl FormatuneEngine {
             channel_waveforms: Vec::new(),
             channel_wave_count: 0,
             has_per_channel_waveforms: false,
+            channel_notes: Vec::new(),
+            channel_note_count: 0,
             master_mono_ring: vec![0.0; MASTER_RING_LEN],
             master_l_ring: vec![0.0; MASTER_RING_LEN],
             master_r_ring: vec![0.0; MASTER_RING_LEN],
@@ -775,6 +780,40 @@ impl FormatuneEngine {
                 self.has_per_channel_waveforms = false;
             }
 
+            let is_seq = !matches!(self.decoder_kind, DecoderKind::Ffmpeg | DecoderKind::Vgmstream);
+            if is_seq {
+                let note_ch = dec.channel_notes(&mut self.channel_notes);
+                if note_ch > 0 && self.channel_notes.len() >= note_ch * 2 {
+                    self.channel_note_count = note_ch;
+                } else if self.has_per_channel_waveforms && self.channel_wave_count > 0 {
+                    self.channel_notes.clear();
+                    let sr_eff = (self.sample_rate as f32) / 4.0;
+                    for c in 0..self.channel_wave_count {
+                        let start = c * CHANNEL_WAVE_SAMPLES;
+                        let end = start + CHANNEL_WAVE_SAMPLES;
+                        let (midi, vel) = detect_midi_note_and_amp(&self.channel_waveforms[start..end], sr_eff);
+                        self.channel_notes.push(midi);
+                        self.channel_notes.push(vel);
+                    }
+                    self.channel_note_count = self.channel_wave_count;
+                } else {
+                    self.channel_notes.clear();
+                    self.channel_note_count = 0;
+                }
+                if semitones.abs() > 0.01 && self.channel_note_count > 0 {
+                    let shift = semitones as f32;
+                    for c in 0..self.channel_note_count {
+                        let m = self.channel_notes[c * 2];
+                        if m >= 0.0 {
+                            self.channel_notes[c * 2] = (m + shift).clamp(12.0, 115.0);
+                        }
+                    }
+                }
+            } else {
+                self.channel_notes.clear();
+                self.channel_note_count = 0;
+            }
+
             // Capture smooth zero-crossing-triggered 128-point mono oscilloscope + 24-band spectrum
             if frames > 0 {
                 capture_triggered_wave(&self.master_mono_ring, &mut self.waveform_preview);
@@ -837,6 +876,15 @@ impl FormatuneEngine {
         }
     }
 
+    pub fn channel_notes(&self) -> (usize, &[f32]) {
+        let len = self.channel_note_count * 2;
+        if self.channel_note_count == 0 || self.channel_notes.len() < len {
+            (0, &[])
+        } else {
+            (self.channel_note_count, &self.channel_notes[..len])
+        }
+    }
+
     pub fn snapshot(&self) -> EngineSnapshot {
         EngineSnapshot {
             loaded: self.decoder.is_some(),
@@ -851,6 +899,7 @@ impl FormatuneEngine {
             metadata: self.current_metadata.clone(),
             voices: self.mixer.voices(),
             has_per_channel_waveforms: self.has_per_channel_waveforms,
+            is_sequence_format: !matches!(self.decoder_kind, DecoderKind::Ffmpeg | DecoderKind::Vgmstream),
             config: self.config.clone(),
             subtracks: self.subtracks.clone(),
             psf_bios_loaded: has_psf_bios(),
