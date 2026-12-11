@@ -134,6 +134,9 @@ object AudioPlayerController {
     fun fillFallingNotes(outBuf: FloatArray): Int =
         if (::engine.isInitialized) engine.getFallingNotes(outBuf) else -1
 
+    val audioOutputLatencyMs: Float
+        get() = ((fgBufferFrames.coerceAtLeast(0).toFloat() * 1000f) / SAMPLE_RATE.toFloat()).coerceIn(0f, 220f)
+
     @Volatile
     private var notificationThemeColorArgb: Int = 0
 

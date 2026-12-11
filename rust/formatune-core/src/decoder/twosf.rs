@@ -31,6 +31,9 @@ pub struct TwoSfDecoder {
     channel_waves: [[f32; CHANNEL_WAVE_SAMPLES]; 16],
     scope_scratch: Vec<f32>,
     sseq_sequence: Option<SequenceTimeline>,
+    sseq_first_ev_ms: u64,
+    sseq_onset_offset_ms: Option<i64>,
+    rendered_frames: u64,
 }
 
 unsafe impl Send for TwoSfDecoder {}
@@ -143,6 +146,7 @@ impl TwoSfDecoder {
         let arm7_clockdown = parse_tag_i32("_vio2sf_arm7_clockdown_level", 0);
 
         let sseq_sequence = mini_seq_id.and_then(|id| parse_nitro_sdat_sseq(&rom, id)).or_else(|| parse_nitro_sseq_sequence(&rom, &savestate));
+        let sseq_first_ev_ms = sseq_sequence.as_ref().and_then(|s| s.events.iter().map(|e| e.start_ms).min()).unwrap_or(0);
 
         let mut dec = Self {
             handle: ptr::null_mut(),
@@ -164,6 +168,9 @@ impl TwoSfDecoder {
             channel_waves: [[0.0; CHANNEL_WAVE_SAMPLES]; 16],
             scope_scratch: vec![0.0; 16 * 256],
             sseq_sequence,
+            sseq_first_ev_ms,
+            sseq_onset_offset_ms: None,
+            rendered_frames: 0,
         };
 
         dec.reset_emulator()?;
@@ -207,6 +214,7 @@ impl TwoSfDecoder {
         self.channel_waves = [[0.0; CHANNEL_WAVE_SAMPLES]; 16];
         self.resample_buf.clear();
         self.resample_phase = 0.0;
+        self.rendered_frames = 0;
         Ok(())
     }
 
@@ -345,7 +353,17 @@ impl AudioDecoder for TwoSfDecoder {
 
     fn channel_notes_at(&self, pos_ms: u64, out: &mut Vec<f32>) -> usize {
         if let Some(seq) = &self.sseq_sequence {
-            seq.sample_active_notes(pos_ms, self.mute_mask, out)
+            let offset = self.sseq_onset_offset_ms.unwrap_or(320).max(0) as u64;
+            if pos_ms < offset {
+                let ch = seq.channel_count.clamp(1, 32);
+                out.clear();
+                out.resize(ch * 3, 0.0);
+                for c in 0..ch {
+                    out[c * 3] = -1.0;
+                }
+                return ch;
+            }
+            seq.sample_active_notes(pos_ms - offset, self.mute_mask, out)
         } else {
             0
         }
@@ -355,7 +373,23 @@ impl AudioDecoder for TwoSfDecoder {
 
     fn falling_notes_at(&self, pos_ms: u64, lookahead_ms: u64, out: &mut Vec<f32>) -> usize {
         if let Some(seq) = &self.sseq_sequence {
-            seq.collect_window_notes(pos_ms, lookahead_ms, self.mute_mask, out, 256)
+            let offset = self.sseq_onset_offset_ms.unwrap_or(320).max(0) as u64;
+            if pos_ms < offset {
+                let delay = offset - pos_ms;
+                if delay >= lookahead_ms {
+                    out.clear();
+                    return 0;
+                }
+                let n = seq.collect_window_notes(0, lookahead_ms - delay, self.mute_mask, out, 256);
+                let shift = delay as f32;
+                for i in 0..n {
+                    out[i * 5 + 3] += shift;
+                    out[i * 5 + 4] += shift;
+                }
+                n
+            } else {
+                seq.collect_window_notes(pos_ms - offset, lookahead_ms, self.mute_mask, out, 256)
+            }
         } else {
             0
         }
@@ -414,6 +448,15 @@ impl AudioDecoder for TwoSfDecoder {
             unsafe {
                 sys::twosf_render(self.handle, out.as_mut_ptr(), out_frames as u32);
             }
+            if self.sseq_onset_offset_ms.is_none() {
+                if let Some(idx) = out.iter().position(|&s| (s as i32).abs() > 96) {
+                    let frame_off = (idx / 2) as u64;
+                    let onset_ms = ((self.rendered_frames + frame_off) * 1000) / self.output_sample_rate.max(1) as u64;
+                    let delta = (onset_ms as i64 - self.sseq_first_ev_ms as i64).clamp(0, 3000);
+                    self.sseq_onset_offset_ms = Some(delta);
+                }
+            }
+            self.rendered_frames = self.rendered_frames.saturating_add(out_frames as u64);
             self.capture_channel_waves();
             return Ok(());
         }
