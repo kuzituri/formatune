@@ -159,7 +159,7 @@ fn main() {
         let out = s
             .replace(
                 "#include \"Ym2612_GENS.h\"\n",
-                "#include \"Ym2612_GENS.h\"\nextern \"C\" void gme_scope_ym2612_set_ch(int ch);\nextern \"C\" void gme_scope_ym2612_record(int sample);\nextern \"C\" void gme_scope_ym2612_silence_ch(int ch, int count);\n",
+                "#include \"Ym2612_GENS.h\"\nextern \"C\" void gme_scope_ym2612_set_ch(int ch);\nextern \"C\" void gme_scope_ym2612_record(int sample);\nextern \"C\" void gme_scope_ym2612_silence_ch(int ch, int count);\nextern \"C\" void gme_scope_ym2612_key_on(int ch);\nextern \"C\" void gme_scope_ym2612_voice(int ch, int fnum, int block, int active, int level_1024);\n",
             )
             .replace(
                 "\tif ( !not_end )\n\t\treturn;",
@@ -171,7 +171,7 @@ fn main() {
             )
             .replace(
                 "\tfor ( int i = 0; i < channel_count; i++ )\n\t{\n\t\tif ( !(mute_mask & (1 << i)) && (i != 5 || !YM2612.DAC) )\n\t\t\tUPDATE_CHAN [YM2612.CHANNEL [i].ALGO]( g, YM2612.CHANNEL [i], out, pair_count );\n\t}",
-                "\tfor ( int i = 0; i < channel_count; i++ )\n\t{\n\t\tif ( !(mute_mask & (1 << i)) && (i != 5 || !YM2612.DAC) ) {\n\t\t\tgme_scope_ym2612_set_ch( i );\n\t\t\tUPDATE_CHAN [YM2612.CHANNEL [i].ALGO]( g, YM2612.CHANNEL [i], out, pair_count );\n\t\t} else if ( i != 5 || !YM2612.DAC ) {\n\t\t\tgme_scope_ym2612_silence_ch( i, pair_count );\n\t\t}\n\t}",
+                "\tfor ( int i = 0; i < channel_count; i++ )\n\t{\n\t\tchannel_t &fm_c = YM2612.CHANNEL [i];\n\t\tif ( !(mute_mask & (1 << i)) && (i != 5 || !YM2612.DAC) ) {\n\t\t\tgme_scope_ym2612_set_ch( i );\n\t\t\tUPDATE_CHAN [fm_c.ALGO]( g, fm_c, out, pair_count );\n\t\t\tint best_lvl = 0;\n\t\t\tint algo = fm_c.ALGO;\n\t\t\tfor ( int s = 0; s < 4; ++s ) {\n\t\t\t\tbool is_car = (s == 3) || (algo == 4 && s == 1) || (algo >= 5 && (s == 1 || s == 2)) || (algo == 7 && s == 0);\n\t\t\t\tif ( !is_car ) continue;\n\t\t\t\tslot_t &sl = fm_c.SLOT [s];\n\t\t\t\tint lvl = 0;\n\t\t\t\tif ( sl.Ecurp == ATTACK ) lvl = 1024;\n\t\t\t\telse if ( sl.Ecnt < ENV_END ) lvl = (int)(((long long)(ENV_END - sl.Ecnt) * 1024LL) / (long long)(ENV_END - ENV_DECAY));\n\t\t\t\tif ( lvl > best_lvl ) best_lvl = lvl;\n\t\t\t}\n\t\t\tint fm_act = ((fm_c.LEFT || fm_c.RIGHT) && best_lvl > 48) ? 1 : 0;\n\t\t\tgme_scope_ym2612_voice( i, fm_c.FNUM [0], fm_c.FOCT [0], fm_act, fm_act ? best_lvl : 0 );\n\t\t} else {\n\t\t\tif ( i != 5 || !YM2612.DAC ) gme_scope_ym2612_silence_ch( i, pair_count );\n\t\t\tgme_scope_ym2612_voice( i, 0, 0, 0, 0 );\n\t\t}\n\t}",
             );
         assert!(
             out.contains("gme_scope_ym2612_record(") && out.contains("gme_scope_ym2612_silence_ch("),
@@ -212,7 +212,7 @@ fn main() {
         let out = s
             .replace(
                 "#include \"Sms_Apu.h\"\n",
-                "#include \"Sms_Apu.h\"\nextern \"C\" void gme_scope_psg_set_osc(int osc, int start_time, int end_time);\nextern \"C\" void gme_scope_psg_init_amp(int time, int amp);\nextern \"C\" void gme_scope_psg_step(int time, int amp);\nextern \"C\" void gme_scope_psg_fill(int amp, int time, int end_time);\nextern \"C\" void gme_scope_psg_end_frame(int end_time);\n",
+                "#include \"Sms_Apu.h\"\nextern \"C\" void gme_scope_psg_set_osc(int osc, int start_time, int end_time);\nextern \"C\" void gme_scope_psg_init_amp(int time, int amp);\nextern \"C\" void gme_scope_psg_step(int time, int amp);\nextern \"C\" void gme_scope_psg_fill(int amp, int time, int end_time);\nextern \"C\" void gme_scope_psg_end_frame(int end_time);\nextern \"C\" void gme_scope_sms_psg_state(int p0, int v0, int p1, int v1, int p2, int v2);\n",
             )
             .replace(
                 "\t\t// ignore 16kHz and higher\n\t\tif ( last_amp )",
@@ -244,12 +244,40 @@ fn main() {
             )
             .replace(
                 "\tassert( last_time >= end_time );\n\tlast_time -= end_time;",
-                "\tassert( last_time >= end_time );\n\tgme_scope_psg_end_frame( (int)end_time );\n\tlast_time -= end_time;",
+                "\tassert( last_time >= end_time );\n\tgme_scope_sms_psg_state( squares [0].period, squares [0].volume, squares [1].period, squares [1].volume, squares [2].period, squares [2].volume );\n\tgme_scope_psg_end_frame( (int)end_time );\n\tlast_time -= end_time;",
             );
         assert!(
             out.contains("gme_scope_psg_end_frame(") && out.contains("gme_scope_psg_step("),
             "Sms_Apu.cpp patch did not apply"
         );
+        out
+    });
+
+    patch_to_out_dir(&gme_dir.join("Nes_Apu.cpp"), &patched_dir.join("Nes_Apu.cpp"), |s| {
+        let out = s
+            .replace(
+                "#include \"Nes_Apu.h\"\n",
+                "#include \"Nes_Apu.h\"\nextern \"C\" void gme_scope_nes_state(int p1_len, int p1_vol, int p1_per, int p2_len, int p2_vol, int p2_per, int tri_len, int tri_lin, int tri_per);\n",
+            )
+            .replace(
+                "\tif ( end_time > last_time )\n\t\trun_until_( end_time );",
+                "\tif ( end_time > last_time )\n\t\trun_until_( end_time );\n\tgme_scope_nes_state( square1.length_counter, square1.volume(), square1.period(), square2.length_counter, square2.volume(), square2.period(), triangle.length_counter, triangle.linear_counter, triangle.period() );",
+            );
+        assert!(out.contains("gme_scope_nes_state("), "Nes_Apu.cpp patch did not apply");
+        out
+    });
+
+    patch_to_out_dir(&gme_dir.join("Gb_Apu.cpp"), &patched_dir.join("Gb_Apu.cpp"), |s| {
+        let out = s
+            .replace(
+                "#include \"Gb_Apu.h\"\n",
+                "#include \"Gb_Apu.h\"\nextern \"C\" void gme_scope_gb_state(int en1, int vol1, int f1, int en2, int vol2, int f2, int en3, int vcode3, int f3, int nr51);\n",
+            )
+            .replace(
+                "\tif ( end_time > last_time )\n\t\trun_until( end_time );",
+                "\tif ( end_time > last_time )\n\t\trun_until( end_time );\n\tgme_scope_gb_state( square1.enabled ? 1 : 0, square1.volume, square1.frequency(), square2.enabled ? 1 : 0, square2.volume, square2.frequency(), wave.enabled ? 1 : 0, (regs [10] & 0x80) ? ((regs [12] >> 5) & 3) : 0, wave.frequency(), regs [0x15] );",
+            );
+        assert!(out.contains("gme_scope_gb_state("), "Gb_Apu.cpp patch did not apply");
         out
     });
 

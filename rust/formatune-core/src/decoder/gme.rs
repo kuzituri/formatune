@@ -30,6 +30,9 @@ pub struct GmeDecoder {
     channel_waves: Vec<[f32; CHANNEL_WAVE_SAMPLES]>,
     flat_scope_scratch: Vec<f32>,
     spc_notes_cache: [f32; 24],
+    vgm_notes_cache: [f32; 30],
+    nes_notes_cache: [f32; 9],
+    gb_notes_cache: [f32; 9],
 }
 
 #[derive(Debug, Default, Clone)]
@@ -264,7 +267,10 @@ impl GmeDecoder {
             channel_mono_scratch: vec![vec![0.0; GME_CHANNEL_RING_LEN]; scope_channels],
             channel_waves: vec![[0.0; CHANNEL_WAVE_SAMPLES]; total_scope_channels],
             flat_scope_scratch: vec![0.0; total_scope_channels * CHANNEL_WAVE_SAMPLES],
-            spc_notes_cache: [-1.0, 0.0, 0.0, -1.0, 0.0, 0.0, -1.0, 0.0, 0.0, -1.0, 0.0, 0.0, -1.0, 0.0, 0.0, -1.0, 0.0, 0.0, -1.0, 0.0, 0.0, -1.0, 0.0, 0.0],
+            spc_notes_cache: [-1.0; 24],
+            vgm_notes_cache: [-1.0; 30],
+            nes_notes_cache: [-1.0; 9],
+            gb_notes_cache: [-1.0; 9],
         };
         decoder.start_track(0)?;
         Ok(decoder)
@@ -312,10 +318,8 @@ impl AudioDecoder for GmeDecoder {
             sys::gme_set_fade(self.emu, -1);
         }
         self.current_track = clamped;
-        if self.internal_scope_mode > 0 {
-            unsafe {
-                sys::gme_scope_reset();
-            }
+        unsafe {
+            sys::gme_scope_reset();
         }
         for row in &mut self.channel_waves {
             row.fill(0.0);
@@ -485,7 +489,13 @@ impl AudioDecoder for GmeDecoder {
         self.channel_waves.len()
     }
 
-    fn has_direct_sequence(&self) -> bool { self.internal_scope_mode == 1 }
+    fn has_direct_sequence(&self) -> bool {
+        self.internal_scope_mode == 1
+            || self.internal_scope_mode == 2
+            || self.format_ext == "NSF"
+            || self.format_ext == "NSFE"
+            || self.format_ext == "GBS"
+    }
 
     fn channel_notes_at(&self, _pos_ms: u64, out: &mut Vec<f32>) -> usize {
         self.channel_notes(out)
@@ -507,11 +517,44 @@ impl AudioDecoder for GmeDecoder {
             }
             return 8;
         }
+        if self.internal_scope_mode == 2 {
+            for ch in 0..10 {
+                let mute_bit = if ch >= 7 { 7 } else { ch };
+                if ((self.mute_mask >> mute_bit) & 1) != 0 {
+                    out.push(-1.0);
+                    out.push(0.0);
+                    out.push(0.0);
+                } else {
+                    out.push(self.vgm_notes_cache[ch * 3]);
+                    out.push(self.vgm_notes_cache[ch * 3 + 1]);
+                    out.push(self.vgm_notes_cache[ch * 3 + 2]);
+                }
+            }
+            return 10;
+        }
         if self.multi_channel && !self.channel_mono_scratch.is_empty() {
             let count = self.channel_mono_scratch.len();
             let sr = self.sample_rate as f32;
             for v in 0..count {
                 if ((self.mute_mask >> v) & 1) != 0 {
+                    out.push(-1.0);
+                    out.push(0.0);
+                    out.push(0.0);
+                } else if (self.format_ext == "NSF" || self.format_ext == "NSFE") && v < 3 {
+                    out.push(self.nes_notes_cache[v * 3]);
+                    out.push(self.nes_notes_cache[v * 3 + 1]);
+                    out.push(self.nes_notes_cache[v * 3 + 2]);
+                } else if (self.format_ext == "NSF" || self.format_ext == "NSFE") && (v == 3 || v == 4) {
+                    // NES Noise / DMC: unpitched
+                    out.push(-1.0);
+                    out.push(0.0);
+                    out.push(0.0);
+                } else if self.format_ext == "GBS" && v < 3 {
+                    out.push(self.gb_notes_cache[v * 3]);
+                    out.push(self.gb_notes_cache[v * 3 + 1]);
+                    out.push(self.gb_notes_cache[v * 3 + 2]);
+                } else if self.format_ext == "GBS" && v == 3 {
+                    // GB Noise: unpitched
                     out.push(-1.0);
                     out.push(0.0);
                     out.push(0.0);
@@ -639,6 +682,10 @@ impl AudioDecoder for GmeDecoder {
                 if self.internal_scope_mode == 1 {
                     unsafe {
                         sys::gme_scope_spc_get_notes(self.spc_notes_cache.as_mut_ptr(), 8);
+                    }
+                } else if self.internal_scope_mode == 2 {
+                    unsafe {
+                        sys::gme_scope_vgm_get_notes(self.vgm_notes_cache.as_mut_ptr(), 10);
                     }
                 }
                 let got = unsafe {

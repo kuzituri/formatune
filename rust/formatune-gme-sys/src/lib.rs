@@ -123,6 +123,9 @@ extern "C" {
 
     pub fn gme_scope_reset();
     pub fn gme_scope_spc_get_notes(out_notes: *mut f32, max_channels: c_int) -> c_int;
+    pub fn gme_scope_vgm_get_notes(out_notes: *mut f32, max_channels: c_int) -> c_int;
+    pub fn gme_scope_nes_get_notes(out_notes: *mut f32, max_channels: c_int) -> c_int;
+    pub fn gme_scope_gb_get_notes(out_notes: *mut f32, max_channels: c_int) -> c_int;
     pub fn gme_scope_get_ring(mode: c_int, ch: c_int, out: *mut f32, out_len: c_int) -> c_int;
     pub fn gme_scope_get_waveforms(
         mode: c_int,

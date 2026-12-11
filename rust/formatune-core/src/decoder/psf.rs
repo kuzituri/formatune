@@ -68,6 +68,7 @@ pub struct PsfDecoder {
     resample_phase: f64,
     raw_scratch: Vec<i16>,
     channel_waves: Vec<f32>,
+    channel_notes_cache: Vec<f32>,
 }
 
 // Safety: PsfDecoder owns its HE state and VFS exclusively, guarded by Engine Mutex.
@@ -136,6 +137,7 @@ impl PsfDecoder {
             resample_phase: 0.0,
             raw_scratch: Vec::new(),
             channel_waves: vec![0.0; scope_ch * CHANNEL_WAVE_SAMPLES],
+            channel_notes_cache: vec![-1.0; scope_ch * 3],
         };
 
         dec.init_emulator_state()?;
@@ -259,7 +261,18 @@ impl PsfDecoder {
         if self.channel_waves.len() < scope_ch * CHANNEL_WAVE_SAMPLES {
             self.channel_waves.resize(scope_ch * CHANNEL_WAVE_SAMPLES, 0.0);
         }
+        let note_ch = scope_ch.min(32);
+        if self.channel_notes_cache.len() < note_ch * 3 {
+            self.channel_notes_cache.resize(note_ch * 3, -1.0);
+        }
         unsafe {
+            sys::he_get_channel_notes(
+                self.state,
+                self.channel_notes_cache.as_mut_ptr(),
+                note_ch as i32,
+                self.native_sample_rate as f32,
+                self.mute_mask,
+            );
             sys::he_get_channel_waveforms(
                 self.state,
                 self.channel_waves.as_mut_ptr(),
@@ -395,6 +408,18 @@ impl AudioDecoder for PsfDecoder {
         out.clear();
         out.extend_from_slice(&self.channel_waves[..scope_ch * CHANNEL_WAVE_SAMPLES]);
         scope_ch
+    }
+
+    fn has_direct_sequence(&self) -> bool { true }
+
+    fn channel_notes(&self, out: &mut Vec<f32>) -> usize {
+        let note_ch = if self.version == 0x02 { 32 } else { 24 };
+        if self.channel_notes_cache.len() < note_ch * 3 {
+            return 0;
+        }
+        out.clear();
+        out.extend_from_slice(&self.channel_notes_cache[..note_ch * 3]);
+        note_ch
     }
 
     fn set_mute_mask(&mut self, mask: u32) {

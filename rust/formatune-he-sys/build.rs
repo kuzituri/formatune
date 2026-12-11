@@ -51,15 +51,19 @@ fn main() {
         let out = s
             .replace(
                 "#include \"spucore.h\"\n",
-                "#include \"spucore.h\"\nextern void he_scope_record_chan(int ch, const sint32 *ibuf, int r, int total, sint32 v_l, sint32 v_r);\n",
+                "#include \"spucore.h\"\nextern void he_scope_record_chan(int ch, const sint32 *ibuf, int r, int total, sint32 v_l, sint32 v_r);\nextern void he_scope_voice_on(int ch);\nextern void he_scope_voice_state(int ch, int active, uint32 pitch, uint32 start_off, uint32 loop_off, sint32 env_lvl, sint32 v_l, sint32 v_r, const uint8 *ram, uint32 ram_size);\n",
+            )
+            .replace(
+                "      voice_on(state->chan + a);",
+                "      he_scope_voice_on(a);\n      voice_on(state->chan + a);",
             )
             .replace(
                 "    if(!b) {\n      memset(ibuffm, 0, 4 * samples);\n      continue;\n    }",
-                "    if(!b) {\n      he_scope_record_chan(ch, NULL, 0, samples, 0, 0);\n      memset(ibuffm, 0, 4 * samples);\n      continue;\n    }",
+                "    if(!b) {\n      he_scope_record_chan(ch, NULL, 0, samples, 0, 0);\n      he_scope_voice_state(ch, 0, 0, 0, 0, 0, 0, 0, NULL, 0);\n      memset(ibuffm, 0, 4 * samples);\n      continue;\n    }",
             )
             .replace(
                 "    v_l = volume_getlevel(state->chan[ch].vol+0);\n    v_r = volume_getlevel(state->chan[ch].vol+1);",
-                "    v_l = volume_getlevel(state->chan[ch].vol+0);\n    v_r = volume_getlevel(state->chan[ch].vol+1);\n    he_scope_record_chan(ch, ibuf, r, samples, v_l, v_r);",
+                "    v_l = volume_getlevel(state->chan[ch].vol+0);\n    v_r = volume_getlevel(state->chan[ch].vol+1);\n    he_scope_record_chan(ch, ibuf, r, samples, v_l, v_r);\n    he_scope_voice_state(ch, (state->chan[ch].sample.state != SAMPLE_STATE_OFF && state->chan[ch].env.state != ENVELOPE_STATE_OFF && !noise) ? 1 : 0, state->chan[ch].voice_pitch, state->chan[ch].sample.start_block_addr, state->chan[ch].sample.loop_block_addr, (state->chan[ch].env.level >> 16), v_l, v_r, (const uint8 *)ram, (uint32)state->memsize);",
             );
         assert!(
             out.contains("he_scope_record_chan(ch, ibuf, r, samples, v_l, v_r);"),

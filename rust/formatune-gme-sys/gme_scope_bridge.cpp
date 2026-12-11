@@ -35,6 +35,53 @@ static SpcVoiceState g_spc_voices[8] = {};
 static const uint8_t *g_spc_ram = nullptr;
 static BrrPitchCacheEntry g_brr_cache[256] = {};
 
+struct YmVoiceState {
+    int fnum;
+    int block;
+    int active;
+    int level_1024;
+    uint32_t note_gen;
+};
+struct SimpleToneState {
+    int active;
+    float midi;
+    float vel;
+    int prev_midi;
+    int prev_vol;
+    uint32_t note_gen;
+};
+
+static YmVoiceState g_ym_voices[6] = {};
+static SimpleToneState g_sms_psg[3] = {};
+static SimpleToneState g_nes_tones[3] = {};
+static SimpleToneState g_gb_tones[3] = {};
+
+static inline void update_simple_tone(SimpleToneState &st, bool active, float freq, int vol, int max_vol) {
+    if (active && freq >= 27.5f && freq <= 12544.0f && vol > 0) {
+        float midi = 69.0f + 12.0f * log2f(freq / 440.0f);
+        if (midi < 12.0f) midi = 12.0f;
+        if (midi > 115.0f) midi = 115.0f;
+        int midi_i = (int)(midi + 0.5f);
+        if (!st.active || midi_i != st.prev_midi || vol > st.prev_vol + 2) {
+            st.note_gen = (st.note_gen + 1u) & 0xFFFFu;
+        }
+        float v = (float)vol / (float)(max_vol > 0 ? max_vol : 15);
+        if (v < 0.20f) v = 0.20f;
+        if (v > 1.0f) v = 1.0f;
+        st.active = 1;
+        st.midi = midi;
+        st.vel = v;
+        st.prev_midi = midi_i;
+        st.prev_vol = vol;
+    } else {
+        st.active = 0;
+        st.midi = -1.0f;
+        st.vel = 0.0f;
+        st.prev_midi = -1;
+        st.prev_vol = 0;
+    }
+}
+
 static float calibrate_brr_base_midi(const uint8_t *ram, uint16_t start_addr, uint16_t loop_addr) {
     if (!ram || start_addr == 0 || start_addr >= 0xFFF0) return -1.0f;
 
@@ -267,6 +314,10 @@ void gme_scope_reset(void) {
     memset(g_spc_voices, 0, sizeof(g_spc_voices));
     memset(g_brr_cache, 0, sizeof(g_brr_cache));
     g_spc_ram = nullptr;
+    memset(g_ym_voices, 0, sizeof(g_ym_voices));
+    memset(g_sms_psg, 0, sizeof(g_sms_psg));
+    memset(g_nes_tones, 0, sizeof(g_nes_tones));
+    memset(g_gb_tones, 0, sizeof(g_gb_tones));
     memset(g_ym_rings, 0, sizeof(g_ym_rings));
     g_ym_cur_ch = 0;
     memset(&g_pcm_ring, 0, sizeof(g_pcm_ring));
@@ -534,6 +585,146 @@ int gme_scope_spc_get_notes(float *out_notes, int max_channels) {
         out_notes[ch * 3] = midi;
         out_notes[ch * 3 + 1] = vel;
         out_notes[ch * 3 + 2] = (float)(vs.note_gen + 1u);
+    }
+    return n;
+}
+
+void gme_scope_ym2612_key_on(int ch) {
+    if (ch >= 0 && ch < 6) {
+        g_ym_voices[ch].note_gen = (g_ym_voices[ch].note_gen + 1u) & 0xFFFFu;
+    }
+}
+
+void gme_scope_ym2612_voice(int ch, int fnum, int block, int active, int level_1024) {
+    if (ch < 0 || ch >= 6) return;
+    g_ym_voices[ch].fnum = fnum;
+    g_ym_voices[ch].block = block;
+    g_ym_voices[ch].active = active;
+    g_ym_voices[ch].level_1024 = level_1024;
+}
+
+void gme_scope_sms_psg_state(int p0, int v0, int p1, int v1, int p2, int v2) {
+    int ps[3] = { p0, p1, p2 };
+    int vs[3] = { v0, v1, v2 };
+    for (int i = 0; i < 3; ++i) {
+        bool act = (vs[i] > 0 && ps[i] > 128);
+        float freq = act ? (3579545.0f / (2.0f * (float)ps[i])) : 0.0f;
+        update_simple_tone(g_sms_psg[i], act, freq, vs[i], 64);
+    }
+}
+
+void gme_scope_nes_state(
+    int p1_len, int p1_vol, int p1_per,
+    int p2_len, int p2_vol, int p2_per,
+    int tri_len, int tri_lin, int tri_per
+) {
+    bool a1 = (p1_len > 0 && p1_vol > 0 && p1_per >= 8 && p1_per <= 0x7FF);
+    float f1 = a1 ? (1789772.727f / (16.0f * (float)(p1_per + 1))) : 0.0f;
+    update_simple_tone(g_nes_tones[0], a1, f1, p1_vol, 15);
+
+    bool a2 = (p2_len > 0 && p2_vol > 0 && p2_per >= 8 && p2_per <= 0x7FF);
+    float f2 = a2 ? (1789772.727f / (16.0f * (float)(p2_per + 1))) : 0.0f;
+    update_simple_tone(g_nes_tones[1], a2, f2, p2_vol, 15);
+
+    bool a3 = (tri_len > 0 && tri_lin > 0 && tri_per >= 2 && tri_per <= 0x7FF);
+    float f3 = a3 ? (1789772.727f / (32.0f * (float)(tri_per + 1))) : 0.0f;
+    update_simple_tone(g_nes_tones[2], a3, f3, a3 ? 12 : 0, 15);
+}
+
+void gme_scope_gb_state(
+    int en1, int vol1, int f1,
+    int en2, int vol2, int f2,
+    int en3, int vcode3, int f3,
+    int nr51
+) {
+    int ens[3] = { en1, en2, en3 };
+    int vols[3] = { vol1, vol2, (vcode3 == 1 ? 15 : (vcode3 == 2 ? 8 : (vcode3 == 3 ? 4 : 0))) };
+    int fs[3] = { f1, f2, f3 };
+    for (int i = 0; i < 3; ++i) {
+        bool routed = ((nr51 & (1 << i)) != 0) || ((nr51 & (1 << (i + 4))) != 0);
+        bool act = (ens[i] != 0) && routed && (vols[i] > 0) && (fs[i] >= 0 && fs[i] < 2048);
+        float freq = act ? ((i < 2 ? 131072.0f : 65536.0f) / (float)(2048 - fs[i])) : 0.0f;
+        update_simple_tone(g_gb_tones[i], act, freq, vols[i], 15);
+    }
+}
+
+int gme_scope_vgm_get_notes(float *out_notes, int max_channels) {
+    if (!out_notes || max_channels <= 0) return 0;
+    int n = max_channels < 10 ? max_channels : 10;
+    // Slots 0..5: YM2612 FM 1..6
+    for (int ch = 0; ch < 6 && ch < n; ++ch) {
+        const YmVoiceState &v = g_ym_voices[ch];
+        if (v.active && v.fnum > 0) {
+            float freq = (float)v.fnum * 53267.034f * (float)(1 << (v.block & 7)) / 2097152.0f;
+            if (freq >= 27.5f && freq <= 12544.0f) {
+                float midi = 69.0f + 12.0f * log2f(freq / 440.0f);
+                if (midi < 12.0f) midi = 12.0f;
+                if (midi > 115.0f) midi = 115.0f;
+                float vel = (float)v.level_1024 / 1024.0f;
+                if (vel < 0.18f) vel = 0.18f;
+                if (vel > 1.0f) vel = 1.0f;
+                out_notes[ch * 3] = midi;
+                out_notes[ch * 3 + 1] = vel;
+                out_notes[ch * 3 + 2] = (float)(v.note_gen + 1u);
+                continue;
+            }
+        }
+        out_notes[ch * 3] = -1.0f;
+        out_notes[ch * 3 + 1] = 0.0f;
+        out_notes[ch * 3 + 2] = 0.0f;
+    }
+    // Slot 6: DAC/PCM (unpitched)
+    if (6 < n) {
+        out_notes[6 * 3] = -1.0f;
+        out_notes[6 * 3 + 1] = 0.0f;
+        out_notes[6 * 3 + 2] = 0.0f;
+    }
+    // Slots 7..9: SN76489 PSG Tone 1..3
+    for (int i = 0; i < 3 && (7 + i) < n; ++i) {
+        int slot = 7 + i;
+        if (g_sms_psg[i].active) {
+            out_notes[slot * 3] = g_sms_psg[i].midi;
+            out_notes[slot * 3 + 1] = g_sms_psg[i].vel;
+            out_notes[slot * 3 + 2] = (float)(g_sms_psg[i].note_gen + 1u);
+        } else {
+            out_notes[slot * 3] = -1.0f;
+            out_notes[slot * 3 + 1] = 0.0f;
+            out_notes[slot * 3 + 2] = 0.0f;
+        }
+    }
+    return n;
+}
+
+int gme_scope_nes_get_notes(float *out_notes, int max_channels) {
+    if (!out_notes || max_channels <= 0) return 0;
+    int n = max_channels < 3 ? max_channels : 3;
+    for (int i = 0; i < n; ++i) {
+        if (g_nes_tones[i].active) {
+            out_notes[i * 3] = g_nes_tones[i].midi;
+            out_notes[i * 3 + 1] = g_nes_tones[i].vel;
+            out_notes[i * 3 + 2] = (float)(g_nes_tones[i].note_gen + 1u);
+        } else {
+            out_notes[i * 3] = -1.0f;
+            out_notes[i * 3 + 1] = 0.0f;
+            out_notes[i * 3 + 2] = 0.0f;
+        }
+    }
+    return n;
+}
+
+int gme_scope_gb_get_notes(float *out_notes, int max_channels) {
+    if (!out_notes || max_channels <= 0) return 0;
+    int n = max_channels < 3 ? max_channels : 3;
+    for (int i = 0; i < n; ++i) {
+        if (g_gb_tones[i].active) {
+            out_notes[i * 3] = g_gb_tones[i].midi;
+            out_notes[i * 3 + 1] = g_gb_tones[i].vel;
+            out_notes[i * 3 + 2] = (float)(g_gb_tones[i].note_gen + 1u);
+        } else {
+            out_notes[i * 3] = -1.0f;
+            out_notes[i * 3 + 1] = 0.0f;
+            out_notes[i * 3 + 2] = 0.0f;
+        }
     }
     return n;
 }
