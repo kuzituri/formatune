@@ -283,28 +283,26 @@ static bool is_valid_mp2k_sound_info(const uint8_t *p) {
     uint8_t pcm_dma_cnt = p[4];
     uint8_t max_ch = p[6];
     uint8_t master_vol = p[7];
-    uint8_t freq_mode = p[8];
-    uint8_t mode = p[9];
     // Reject literal "Smsh" constants inside code/pointer tables (e.g. followed by 0x08xxxxxx ROM ptr)
-    if (pcm_dma_cnt > 8) return false;
+    if (pcm_dma_cnt > 16) return false;
     if (max_ch < 1 || max_ch > 12) return false;
     if (master_vol == 0 || master_vol > 15) return false;
-    if (freq_mode > 15 || mode > 15) return false;
     return true;
 }
 
 static int32_t find_mp2k_sound_info(GsfContext *ctx) {
     if (!ctx) return -1;
-    // Verify cached location
+    // Once SoundInfo is located in IWRAM/EWRAM, its address never moves during playback;
+    // keep using it even while SoundMain temporarily mutates ident/counters during mixing.
     if (ctx->mp2k_info_loc >= 0 && ctx->gba.internalRAM && ctx->mp2k_info_loc + 0x350 <= 0x8000) {
-        if (is_valid_mp2k_sound_info(ctx->gba.internalRAM + ctx->mp2k_info_loc)) {
-            return ctx->mp2k_info_loc;
-        }
+        const uint8_t *p = ctx->gba.internalRAM + ctx->mp2k_info_loc;
+        if (p[6] >= 1 && p[6] <= 12) return ctx->mp2k_info_loc;
         ctx->mp2k_info_loc = -1;
     } else if (ctx->mp2k_info_loc <= -2 && ctx->gba.workRAM) {
         int32_t off = -(ctx->mp2k_info_loc + 2);
-        if (off + 0x350 <= 0x40000 && is_valid_mp2k_sound_info(ctx->gba.workRAM + off)) {
-            return ctx->mp2k_info_loc;
+        if (off + 0x350 <= 0x40000) {
+            const uint8_t *p = ctx->gba.workRAM + off;
+            if (p[6] >= 1 && p[6] <= 12) return ctx->mp2k_info_loc;
         }
         ctx->mp2k_info_loc = -1;
     }
