@@ -30,8 +30,7 @@ struct GsfContext {
     uint32_t mp2k_note_gen[12]{};
     uint8_t mp2k_prev_status[12]{};
     uint8_t mp2k_prev_key[12]{};
-    uint8_t mp2k_prev_env[12]{};
-    uint32_t mp2k_prev_count[12]{};
+    bool mp2k_prev_active[12]{};
     uint32_t mp2k_prev_wav[12]{};
     uint32_t psg_note_gen[3]{};
     int psg_prev_midi[3]{-1, -1, -1};
@@ -410,7 +409,6 @@ int32_t gsf_get_live_notes(void *handle, float *out_notes, int32_t max_channels,
         uint8_t lvol = c[0x03];
         uint8_t key = c[0x08];
         uint8_t env = c[0x09];
-        uint32_t count = read_u32_le(c + 0x18);
         uint32_t wav = read_u32_le(c + 0x24);
 
         // Exclude fixed-frequency percussion/SFX (type & 0x08) and faded-out release tails
@@ -426,11 +424,11 @@ int32_t gsf_get_live_notes(void *handle, float *out_notes, int32_t max_channels,
             && (key >= 12 && key <= 115);
 
         if (active) {
-            bool was_active = (ctx->mp2k_prev_status[ch] != 0) && ((ctx->mp2k_prev_status[ch] & 0x40) == 0);
-            bool started = ((status & 0x80) != 0) && ((ctx->mp2k_prev_status[ch] & 0x80) == 0);
-            bool count_reloaded = (count > ctx->mp2k_prev_count[ch] + 32u);
-            bool env_reattack = (env > ctx->mp2k_prev_env[ch] + 40);
-            if (!was_active || started || count_reloaded || env_reattack || key != ctx->mp2k_prev_key[ch] || wav != ctx->mp2k_prev_wav[ch]) {
+            uint8_t prev_st = ctx->mp2k_prev_status[ch];
+            bool started = ((status & 0x80) != 0) && ((prev_st & 0x80) == 0);
+            bool exited_release = !in_release && ((prev_st & 0x40) != 0);
+            bool reentered_attack = ((status & 0x03) == 3) && ((prev_st & 0x03) < 3);
+            if (!ctx->mp2k_prev_active[ch] || started || exited_release || reentered_attack || key != ctx->mp2k_prev_key[ch] || wav != ctx->mp2k_prev_wav[ch]) {
                 ctx->mp2k_note_gen[ch] = (ctx->mp2k_note_gen[ch] + 1u) & 0xFFFFu;
             }
             float vmax = (float)(lvol > rvol ? lvol : rvol) / 127.0f;
@@ -446,10 +444,9 @@ int32_t gsf_get_live_notes(void *handle, float *out_notes, int32_t max_channels,
             out_notes[out_idx + 1] = 0.0f;
             out_notes[out_idx + 2] = 0.0f;
         }
+        ctx->mp2k_prev_active[ch] = active;
         ctx->mp2k_prev_status[ch] = status;
         ctx->mp2k_prev_key[ch] = key;
-        ctx->mp2k_prev_env[ch] = env;
-        ctx->mp2k_prev_count[ch] = count;
         ctx->mp2k_prev_wav[ch] = wav;
     }
     return 3 + max_ch;
