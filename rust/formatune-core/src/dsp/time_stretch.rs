@@ -89,7 +89,7 @@ impl WsolaStretcher {
             return Ok(());
         }
 
-        let speed = speed.clamp(0.25, 4.0);
+        let speed = if speed.is_finite() { speed.clamp(0.25, 4.0) } else { 1.0 };
         if (speed - 1.0).abs() < 1e-3 {
             if !self.in_buf.is_empty() || self.has_prev {
                 self.reset();
@@ -209,10 +209,12 @@ impl WsolaStretcher {
         self.in_cursor += (self.syn_hop as f64) * speed;
 
         // Compact consumed prefix while preserving search_radius lookback
-        let min_keep = (self.in_cursor.floor() as usize).saturating_sub(self.search_radius);
+        let min_keep = (self.in_cursor.floor() as usize)
+            .saturating_sub(self.search_radius)
+            .min(self.in_buf.len());
         if min_keep > self.win_frames {
             self.in_buf.drain(0..min_keep);
-            self.in_cursor -= min_keep as f64;
+            self.in_cursor = (self.in_cursor - min_keep as f64).max(0.0);
         }
 
         Ok(())
@@ -278,5 +280,20 @@ mod tests {
             (est_hz - freq).abs() < 35.0,
             "Pitch should remain near {freq} Hz at 1.5x tempo, got {est_hz:.1} Hz"
         );
+    }
+
+    #[test]
+    fn wsola_extreme_speed_4x_and_dynamic_sweep_never_panics() {
+        let mut ts = WsolaStretcher::new(44_100);
+        let mut out = vec![0i16; 1024];
+        for &speed in &[4.0, 3.5, 2.0, 0.25, 0.5, 4.0, 1.0, 4.0] {
+            for _ in 0..8 {
+                ts.render(&mut out, speed, |buf| {
+                    buf.fill(1000);
+                    Ok(())
+                })
+                .unwrap();
+            }
+        }
     }
 }

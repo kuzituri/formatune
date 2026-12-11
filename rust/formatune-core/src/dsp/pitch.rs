@@ -35,7 +35,8 @@ impl PitchResampler {
 
     /// Converts semitones (-12..+12) to playback frequency ratio (0.5..2.0).
     pub fn ratio_from_semitones(semitones: f64) -> f64 {
-        2.0_f64.powf(semitones.clamp(-12.0, 12.0) / 12.0)
+        let s = if semitones.is_finite() { semitones.clamp(-12.0, 12.0) } else { 0.0 };
+        2.0_f64.powf(s / 12.0)
     }
 
     /// Renders `out.len() / 2` stereo frames into `out`, pulling from `pull_source` as needed.
@@ -106,9 +107,9 @@ impl PitchResampler {
         // Compact consumed frames while preserving 1 lookback frame
         let base_after = self.phase.floor() as usize;
         if base_after > 1 {
-            let drop_count = base_after - 1;
+            let drop_count = (base_after - 1).min(self.src_frames.len());
             self.src_frames.drain(0..drop_count);
-            self.phase -= drop_count as f64;
+            self.phase = (self.phase - drop_count as f64).max(0.0);
         }
 
         Ok(total_pulled_frames)
