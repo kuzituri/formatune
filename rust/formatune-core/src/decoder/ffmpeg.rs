@@ -146,6 +146,151 @@ fn parse_loop_tag_samples(raw: &str, sample_rate: u32) -> Option<u64> {
     digits.parse::<u64>().ok()
 }
 
+/// Detects and repairs MP4/M4A files whose `stco`/`co64` chunk offsets were shifted
+/// before the `mdat` payload start by broken taggers/encoders (causing FFmpeg to read
+/// padding/metadata bytes as AAC packets). Operates strictly in-memory on the copy.
+fn repair_mp4_stco_if_needed(data: &mut [u8]) {
+    if data.len() < 16 || &data[4..8] != b"ftyp" {
+        return;
+    }
+
+    let mut mdat_data_start: Option<u64> = None;
+    let mut mdat_end: u64 = 0;
+    let mut moov_range: Option<(usize, usize)> = None;
+
+    let mut pos: usize = 0;
+    while pos + 8 <= data.len() {
+        let size32 = u32::from_be_bytes([data[pos], data[pos + 1], data[pos + 2], data[pos + 3]]) as u64;
+        let fourcc = &data[pos + 4..pos + 8];
+        let (size, hdr): (u64, usize) = if size32 == 1 && pos + 16 <= data.len() {
+            let s64 = u64::from_be_bytes([
+                data[pos + 8], data[pos + 9], data[pos + 10], data[pos + 11],
+                data[pos + 12], data[pos + 13], data[pos + 14], data[pos + 15],
+            ]);
+            (s64, 16)
+        } else if size32 == 0 {
+            ((data.len() - pos) as u64, 8)
+        } else {
+            (size32, 8)
+        };
+        if size < hdr as u64 || (pos as u64).saturating_add(size) > data.len() as u64 {
+            break;
+        }
+        let end = pos + size as usize;
+        if fourcc == b"mdat" && mdat_data_start.is_none() {
+            mdat_data_start = Some((pos + hdr) as u64);
+            mdat_end = end as u64;
+        } else if fourcc == b"moov" && moov_range.is_none() {
+            moov_range = Some((pos + hdr, end));
+        }
+        pos = end;
+    }
+
+    let (Some(mdat_start), Some((moov_start, moov_end))) = (mdat_data_start, moov_range) else {
+        return;
+    };
+
+    // Collect all stco (is_64=false) and co64 (is_64=true) tables inside moov
+    let mut tables: Vec<(usize, usize, bool)> = Vec::new();
+    fn collect_tables(buf: &[u8], start: usize, end: usize, out: &mut Vec<(usize, usize, bool)>) {
+        let mut p = start;
+        while p + 8 <= end {
+            let size32 = u32::from_be_bytes([buf[p], buf[p + 1], buf[p + 2], buf[p + 3]]) as u64;
+            let fourcc = &buf[p + 4..p + 8];
+            let (size, hdr): (u64, usize) = if size32 == 1 && p + 16 <= end {
+                let s64 = u64::from_be_bytes([
+                    buf[p + 8], buf[p + 9], buf[p + 10], buf[p + 11],
+                    buf[p + 12], buf[p + 13], buf[p + 14], buf[p + 15],
+                ]);
+                (s64, 16)
+            } else if size32 == 0 {
+                ((end - p) as u64, 8)
+            } else {
+                (size32, 8)
+            };
+            if size < hdr as u64 || (p as u64).saturating_add(size) > end as u64 {
+                break;
+            }
+            let box_end = p + size as usize;
+            if fourcc == b"stco" || fourcc == b"co64" {
+                if p + hdr + 8 <= box_end {
+                    let count = u32::from_be_bytes([
+                        buf[p + hdr + 4], buf[p + hdr + 5], buf[p + hdr + 6], buf[p + hdr + 7],
+                    ]) as usize;
+                    let is_64 = fourcc == b"co64";
+                    let entry_size = if is_64 { 8 } else { 4 };
+                    let entries_start = p + hdr + 8;
+                    if count > 0 && entries_start + count.saturating_mul(entry_size) <= box_end {
+                        out.push((entries_start, count, is_64));
+                    }
+                }
+            } else if matches!(fourcc, b"trak" | b"mdia" | b"minf" | b"stbl") {
+                collect_tables(buf, p + hdr, box_end, out);
+            }
+            p = box_end;
+        }
+    }
+
+    collect_tables(data, moov_start, moov_end, &mut tables);
+    if tables.is_empty() {
+        return;
+    }
+
+    let mut min_offset = u64::MAX;
+    let mut max_offset = 0u64;
+    for &(entries_start, count, is_64) in &tables {
+        for i in 0..count {
+            let off = if is_64 {
+                let o = entries_start + i * 8;
+                u64::from_be_bytes([
+                    data[o], data[o + 1], data[o + 2], data[o + 3],
+                    data[o + 4], data[o + 5], data[o + 6], data[o + 7],
+                ])
+            } else {
+                let o = entries_start + i * 4;
+                u32::from_be_bytes([data[o], data[o + 1], data[o + 2], data[o + 3]]) as u64
+            };
+            if off < min_offset {
+                min_offset = off;
+            }
+            if off > max_offset {
+                max_offset = off;
+            }
+        }
+    }
+
+    // Only repair when the minimum chunk offset falls strictly before mdat's payload
+    // and shifting all offsets by (mdat_start - min_offset) stays within mdat bounds.
+    if min_offset >= mdat_start {
+        return;
+    }
+    let delta = mdat_start - min_offset;
+    if max_offset.saturating_add(delta) >= mdat_end {
+        return;
+    }
+
+    for &(entries_start, count, is_64) in &tables {
+        for i in 0..count {
+            if is_64 {
+                let o = entries_start + i * 8;
+                let old_off = u64::from_be_bytes([
+                    data[o], data[o + 1], data[o + 2], data[o + 3],
+                    data[o + 4], data[o + 5], data[o + 6], data[o + 7],
+                ]);
+                let new_off = old_off.saturating_add(delta);
+                data[o..o + 8].copy_from_slice(&new_off.to_be_bytes());
+            } else {
+                let o = entries_start + i * 4;
+                let old_off = u32::from_be_bytes([data[o], data[o + 1], data[o + 2], data[o + 3]]) as u64;
+                let new_off = old_off.saturating_add(delta);
+                if new_off <= u32::MAX as u64 {
+                    data[o..o + 4].copy_from_slice(&(new_off as u32).to_be_bytes());
+                }
+            }
+        }
+    }
+}
+
 impl FfmpegDecoder {
     pub fn open_bytes(
         data: &[u8],
@@ -155,7 +300,8 @@ impl FfmpegDecoder {
         if data.len() < 4 {
             return Err("File too small for FFmpeg".to_string());
         }
-        let owned: Box<[u8]> = data.to_vec().into_boxed_slice();
+        let mut owned: Box<[u8]> = data.to_vec().into_boxed_slice();
+        repair_mp4_stco_if_needed(&mut owned);
         let c_name = CString::new(file_name).unwrap_or_else(|_| CString::new("memory").unwrap());
         let mut info = sys::FormatuneFfmpegInfo::default();
         let handle = unsafe {
@@ -776,5 +922,51 @@ mod tests {
         assert_eq!(meta.intro_length_ms, Some(100));
         assert_eq!(meta.loop_length_ms, Some(500));
         assert_eq!(meta.fade_length_ms, None);
+    }
+
+    #[test]
+    fn mp4_stco_repair_shifts_underflowed_chunk_offsets_to_mdat_start() {
+        let mut buf = Vec::new();
+        // ftyp box (16 bytes)
+        buf.extend_from_slice(&16u32.to_be_bytes());
+        buf.extend_from_slice(b"ftyp");
+        buf.extend_from_slice(b"M4A \0\0\0\0");
+
+        // Build stco inside stbl -> minf -> mdia -> trak -> moov
+        let mut stco = Vec::new();
+        stco.extend_from_slice(&24u32.to_be_bytes());
+        stco.extend_from_slice(b"stco");
+        stco.extend_from_slice(&0u32.to_be_bytes()); // version/flags
+        stco.extend_from_slice(&2u32.to_be_bytes()); // entry count = 2
+        stco.extend_from_slice(&100u32.to_be_bytes()); // broken offset (before mdat)
+        stco.extend_from_slice(&140u32.to_be_bytes()); // broken offset 2
+
+        fn wrap(tag: &[u8; 4], inner: &[u8]) -> Vec<u8> {
+            let mut v = Vec::with_capacity(8 + inner.len());
+            v.extend_from_slice(&((8 + inner.len()) as u32).to_be_bytes());
+            v.extend_from_slice(tag);
+            v.extend_from_slice(inner);
+            v
+        }
+        let moov = wrap(b"moov", &wrap(b"trak", &wrap(b"mdia", &wrap(b"minf", &wrap(b"stbl", &stco)))));
+        buf.extend_from_slice(&moov);
+
+        // free padding (200 bytes) so mdat starts after offset 100
+        let free_box = wrap(b"free", &vec![0u8; 200]);
+        buf.extend_from_slice(&free_box);
+
+        let mdat_header_pos = buf.len();
+        let mdat_payload_start = (mdat_header_pos + 8) as u32;
+        let mdat = wrap(b"mdat", &vec![0xAAu8; 128]);
+        buf.extend_from_slice(&mdat);
+
+        repair_mp4_stco_if_needed(&mut buf);
+
+        // Locate stco and verify both offsets shifted by (mdat_payload_start - 100)
+        let stco_pos = buf.windows(4).position(|w| w == b"stco").unwrap();
+        let off0 = u32::from_be_bytes(buf[stco_pos + 12..stco_pos + 16].try_into().unwrap());
+        let off1 = u32::from_be_bytes(buf[stco_pos + 16..stco_pos + 20].try_into().unwrap());
+        assert_eq!(off0, mdat_payload_start);
+        assert_eq!(off1, mdat_payload_start + 40);
     }
 }
