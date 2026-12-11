@@ -342,6 +342,7 @@ fn main() {
 #include "TrackerController.hpp"
 #include "FtmDocument.hpp"
 #include "TrackerChannel.h"
+extern "C" void ftm_scope_record_note(int ch, int note, int octave, int vol);
 
 #ifndef EF_GROOVE
 #define EF_GROOVE 37
@@ -494,6 +495,7 @@ void TrackerController::playRow()
 
 		if (!muted(i) && m_trackerChannels && m_trackerChannels[i] != NULL)
 		{
+			ftm_scope_record_note(i, (int)note.Note, (int)note.Octave, (int)note.Vol);
 			m_trackerChannels[i]->SetNote(note);
 		}
 	}

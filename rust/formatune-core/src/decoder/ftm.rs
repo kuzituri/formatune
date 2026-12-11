@@ -1168,4 +1168,90 @@ mod tests {
         let peak2 = loop2.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0);
         assert!(peak2 > 0, "expected audible note on loop 2 after volume slide to 0 in loop 1");
     }
+
+    #[test]
+    fn ftm_playrow_hook_reports_direct_notes() {
+        let mut ftm = Vec::new();
+        ftm.extend_from_slice(b"FamiTracker Module");
+        ftm.extend_from_slice(&0x0440u32.to_le_bytes());
+
+        let mut info = vec![0u8; 96];
+        info[..8].copy_from_slice(b"NoteTest");
+        push_block(&mut ftm, "INFO", 1, &info);
+
+        let mut params = Vec::new();
+        params.push(0u8); // expansion chip: 2A03 only
+        params.extend_from_slice(&5u32.to_le_bytes()); // 5 channels
+        params.extend_from_slice(&0u32.to_le_bytes()); // NTSC
+        params.extend_from_slice(&0u32.to_le_bytes()); // default engine speed
+        params.extend_from_slice(&1u32.to_le_bytes()); // new vibrato
+        params.extend_from_slice(&4u32.to_le_bytes()); // highlight 1
+        params.extend_from_slice(&16u32.to_le_bytes()); // highlight 2
+        push_block(&mut ftm, "PARAMS", 6, &params);
+
+        let mut hdr = Vec::new();
+        hdr.push(0u8); // 1 track
+        hdr.extend_from_slice(b"Track 1\0");
+        for _ in 0..5 {
+            hdr.push(0u8); // ch id
+            hdr.push(0u8); // 1 eff col
+        }
+        push_block(&mut ftm, "HEADER", 3, &hdr);
+
+        let mut inst = Vec::new();
+        inst.extend_from_slice(&1u32.to_le_bytes()); // 1 instrument
+        inst.extend_from_slice(&0u32.to_le_bytes()); // index 0
+        inst.push(1u8); // INST_2A03
+        inst.extend_from_slice(&5u32.to_le_bytes()); // 5 seqs
+        for _ in 0..5 {
+            inst.push(0u8); // disabled
+            inst.push(0u8); // index 0
+        }
+        for _ in 0..(8 * 12) {
+            inst.push(0u8); // sample index
+            inst.push(0u8); // pitch
+            inst.push(0xFFu8); // delta counter (v6)
+        }
+        let iname = b"Lead";
+        inst.extend_from_slice(&(iname.len() as u32).to_le_bytes());
+        inst.extend_from_slice(iname);
+        push_block(&mut ftm, "INSTRUMENTS", 6, &inst);
+
+        let mut frames = Vec::new();
+        frames.extend_from_slice(&1u32.to_le_bytes()); // 1 frame
+        frames.extend_from_slice(&6u32.to_le_bytes()); // speed 6
+        frames.extend_from_slice(&150u32.to_le_bytes()); // tempo 150
+        frames.extend_from_slice(&16u32.to_le_bytes()); // 16 rows
+        for _ in 0..5 {
+            frames.push(0u8);
+        }
+        push_block(&mut ftm, "FRAMES", 3, &frames);
+
+        // PATTERNS (v5): Put C-4 (Note=1, Octave=4, Inst=0, Vol=15) on ch 0 row 0
+        let mut pats = Vec::new();
+        pats.extend_from_slice(&0u32.to_le_bytes()); // track 0
+        pats.extend_from_slice(&0u32.to_le_bytes()); // ch 0
+        pats.extend_from_slice(&0u32.to_le_bytes()); // pat 0
+        pats.extend_from_slice(&1u32.to_le_bytes()); // 1 item
+        pats.extend_from_slice(&0u32.to_le_bytes()); // row 0
+        pats.push(1u8); // C
+        pats.push(4u8); // octave 4 -> MIDI (4+1)*12 + 0 = 60
+        pats.push(0u8); // inst 0
+        pats.push(15u8); // vol 15
+        pats.push(0u8); // eff 0
+        pats.push(0u8); // param 0
+        push_block(&mut ftm, "PATTERNS", 5, &pats);
+
+        ftm.extend_from_slice(b"END");
+
+        let mut dec = FtmDecoder::open_bytes(&ftm, 44_100, "note_test.ftm").unwrap();
+        let mut pcm = vec![0i16; 2048 * 2];
+        dec.render_i16(&mut pcm).unwrap();
+
+        let mut notes = Vec::new();
+        let nch = dec.channel_notes(&mut notes);
+        assert!(nch >= 1, "expected >= 1 channel");
+        assert_eq!(notes[0], 60.0, "expected C-4 (MIDI 60) on ch0 from playRow hook, got {notes:?}");
+        assert!(notes[1] > 0.8, "expected velocity > 0.8, got {}", notes[1]);
+    }
 }
