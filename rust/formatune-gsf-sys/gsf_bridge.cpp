@@ -206,6 +206,9 @@ void gsf_set_options(void *handle, int interpolation, int declicking, float filt
     GsfContext *ctx = reinterpret_cast<GsfContext *>(handle);
     ctx->gba.soundInterpolation = (interpolation != 0);
     ctx->gba.soundDeclicking = (declicking != 0);
+    if (ctx->gba.gb_apu) {
+        ctx->gba.gb_apu->reduce_clicks(ctx->gba.soundDeclicking);
+    }
     if (filtering < 0.0f) filtering = 0.0f;
     if (filtering > 1.0f) filtering = 1.0f;
     ctx->gba.soundFiltering = filtering;

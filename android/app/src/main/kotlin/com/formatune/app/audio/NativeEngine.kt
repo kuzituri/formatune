@@ -9,6 +9,7 @@ class NativeEngine(sampleRate: Int = 44_100) {
     private val json = Json {
         ignoreUnknownKeys = true
         coerceInputValues = true
+        encodeDefaults = true
     }
 
     fun loadDemo(): Result<EngineSnapshot> = parseSnapshot(nativeLoadDemo(handle))

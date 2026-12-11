@@ -478,11 +478,14 @@ impl FormatuneEngine {
     }
 
     pub fn seek_ms(&mut self, ms: u64) -> Result<(), String> {
+        let mute_mask = self.mixer.effective_mute_mask();
         let dec = self
             .decoder
             .as_mut()
             .ok_or_else(|| "No music file loaded".to_string())?;
         dec.seek_ms(ms)?;
+        dec.apply_decoder_settings(&self.config.decoder_settings);
+        dec.set_mute_mask(mute_mask);
         self.resampler.reset();
         self.stretcher.reset();
         self.eq.reset_states();

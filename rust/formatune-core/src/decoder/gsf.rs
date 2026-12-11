@@ -17,6 +17,9 @@ pub struct GsfDecoder {
     file_name: String,
     sample_rate: u32,
     mute_mask: u32,
+    interpolation: bool,
+    declicking: bool,
+    filtering: f32,
     tempo: f64,
     resample_buf: Vec<[f32; 2]>,
     resample_phase: f64,
@@ -104,6 +107,9 @@ impl GsfDecoder {
             file_name: file_name.to_string(),
             sample_rate,
             mute_mask: 0,
+            interpolation: true,
+            declicking: true,
+            filtering: 0.5,
             tempo: 1.0,
             resample_buf: Vec::with_capacity(2048),
             resample_phase: 0.0,
@@ -142,6 +148,12 @@ impl GsfDecoder {
         unsafe {
             sys::gsf_scope_reset(self.sample_rate);
             sys::gsf_set_mute_mask(self.handle, self.mute_mask);
+            sys::gsf_set_options(
+                self.handle,
+                if self.interpolation { 1 } else { 0 },
+                if self.declicking { 1 } else { 0 },
+                self.filtering,
+            );
         }
         self.channel_waves = [[0.0; CHANNEL_WAVE_SAMPLES]; 6];
         self.resample_buf.clear();
@@ -363,13 +375,16 @@ impl AudioDecoder for GsfDecoder {
     fn set_stereo_depth(&mut self, _depth: f64) {}
 
     fn apply_decoder_settings(&mut self, settings: &DecoderSettings) {
+        self.interpolation = settings.gsf_interpolation;
+        self.declicking = settings.gsf_declicking;
+        self.filtering = settings.gsf_filtering.clamp(0.0, 1.0);
         if !self.handle.is_null() {
             unsafe {
                 sys::gsf_set_options(
                     self.handle,
-                    if settings.gsf_interpolation { 1 } else { 0 },
-                    if settings.gsf_declicking { 1 } else { 0 },
-                    settings.gsf_filtering.clamp(0.0, 1.0),
+                    if self.interpolation { 1 } else { 0 },
+                    if self.declicking { 1 } else { 0 },
+                    self.filtering,
                 );
             }
         }
