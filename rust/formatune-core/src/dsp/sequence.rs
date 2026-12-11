@@ -399,6 +399,33 @@ pub fn parse_nspc_sequence(spc_data: &[u8]) -> Option<SequenceTimeline> {
     // Candidate phrase-table finder:
     // In N-SPC, a song is a sequence of 16-bit pointers to 16-byte (8x u16) track pointer tables,
     // terminated by $0000 or $00FF <jump_addr>.
+    // First check active N-SPC zero-page phrase pointer ($40/$41) and its loop target
+    let zp40 = read_u16_le(ram, 0x40) as usize;
+    let mut zp_candidates: Vec<usize> = Vec::new();
+    if (0x0200..0xFFE0).contains(&zp40) {
+        let w0 = read_u16_le(ram, zp40);
+        if w0 == 0x00FF && zp40 + 4 <= 0x10000 {
+            let jump = read_u16_le(ram, zp40 + 2) as usize;
+            if (0x0200..0xFFE0).contains(&jump) {
+                zp_candidates.push(jump);
+            }
+        }
+        if zp40 >= 0x0202 {
+            zp_candidates.push(zp40 - 2);
+        }
+        zp_candidates.push(zp40);
+    }
+    for cand in zp_candidates {
+        let pat0 = read_u16_le(ram, cand) as usize;
+        if (0x0200..0xFFE0).contains(&pat0) {
+            if let Some(tl) = simulate_nspc_song(ram, cand) {
+                if tl.events.len() >= 8 {
+                    return Some(tl);
+                }
+            }
+        }
+    }
+
     let mut best_song_addr: Option<usize> = None;
     let mut best_score = 0usize;
 
@@ -882,6 +909,50 @@ fn parse_sseq_block(sseq: &[u8]) -> Option<SequenceTimeline> {
 
 /// Scans expanded 2SF ROM/savestate buffers for Nitro Composer `SSEQ` chunks and parses
 /// the richest valid sequence found.
+/// Resolves an exact `seq_id` inside a Nitro `SDAT` archive (INFO -> SSEQ -> FAT -> SSEQ chunk)
+/// and parses it into a `SequenceTimeline`.
+pub fn parse_nitro_sdat_sseq(rom: &[u8], seq_id: u32) -> Option<SequenceTimeline> {
+    let sdat_off = rom.windows(4).position(|w| w == b"SDAT")?;
+    if sdat_off + 0x28 > rom.len() {
+        return None;
+    }
+    let rd32 = |off: usize| -> Option<usize> {
+        if off + 4 > rom.len() {
+            return None;
+        }
+        Some(u32::from_le_bytes([rom[off], rom[off + 1], rom[off + 2], rom[off + 3]]) as usize)
+    };
+    let info_off = rd32(sdat_off + 0x18)?;
+    let fat_off = rd32(sdat_off + 0x20)?;
+    let info_base = sdat_off.checked_add(info_off)?;
+    let fat_base = sdat_off.checked_add(fat_off)?;
+
+    let sseq_rec_off = rd32(info_base + 8)?;
+    let sseq_rec_base = info_base.checked_add(sseq_rec_off)?;
+    let sseq_count = rd32(sseq_rec_base)?;
+    if (seq_id as usize) >= sseq_count {
+        return None;
+    }
+    let entry_off = rd32(sseq_rec_base + 4 + (seq_id as usize) * 4)?;
+    if entry_off == 0 {
+        return None;
+    }
+    let file_id = rd32(info_base.checked_add(entry_off)?)?;
+    let fat_count = rd32(fat_base + 8)?;
+    if file_id >= fat_count {
+        return None;
+    }
+    let fat_entry = fat_base + 12 + file_id * 16;
+    let f_off = rd32(fat_entry)?;
+    let f_sz = rd32(fat_entry + 4)?;
+    let sseq_start = sdat_off.checked_add(f_off)?;
+    let sseq_end = sseq_start.checked_add(f_sz)?.min(rom.len());
+    if sseq_start >= sseq_end {
+        return None;
+    }
+    parse_sseq_block(&rom[sseq_start..sseq_end])
+}
+
 pub fn parse_nitro_sseq_sequence(rom: &[u8], savestate: &[u8]) -> Option<SequenceTimeline> {
     let mut best: Option<SequenceTimeline> = None;
     for buf in [savestate, rom] {

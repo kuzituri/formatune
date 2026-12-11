@@ -204,12 +204,15 @@ struct FtmScopeState {
     float last_val[FTM_SCOPE_MAX_CHANS];
     float latest_norm[FTM_SCOPE_MAX_CHANS][FTM_SCOPE_SAMPLES];
     float vrc7_phase[6];
+    float latched_midi[MAX_CHANNELS];
+    float latched_vel[MAX_CHANNELS];
 };
 
 static FtmScopeState g_scope = {};
 
 static void ftm_scope_reset() {
     memset(&g_scope, 0, sizeof(g_scope));
+    for (int i = 0; i < MAX_CHANNELS; ++i) { g_scope.latched_midi[i] = -1.0f; g_scope.latched_vel[i] = 0.0f; }
 }
 
 static float ftm_chan_full_scale(int chan_id) {
@@ -812,59 +815,46 @@ int ftm_get_channel_waveforms(void *handle, float *out, int max_channels, int sa
 }
 
 
+void ftm_scope_record_note(int ch, int note, int octave, int vol) {
+    if (ch < 0 || ch >= MAX_CHANNELS) return;
+    /* FamiTrackerTypes.h: NONE=0, C=1..B=12, RELEASE=13, HALT=14 */
+    if (note >= 1 && note <= 12) {
+        int midi = (octave + 1) * 12 + (note - 1);
+        if (midi < 12) midi = 12;
+        if (midi > 115) midi = 115;
+        float v = (vol >= 0 && vol < 16) ? ((float)vol / 15.0f) : 0.85f;
+        if (v < 0.25f) v = 0.25f;
+        if (v > 1.0f) v = 1.0f;
+        g_scope.latched_midi[ch] = (float)midi;
+        g_scope.latched_vel[ch] = v;
+    } else if (note == 13 || note == 14) {
+        g_scope.latched_midi[ch] = -1.0f;
+        g_scope.latched_vel[ch] = 0.0f;
+    } else if (vol >= 0 && vol < 16 && g_scope.latched_midi[ch] >= 12.0f) {
+        if (vol == 0) {
+            g_scope.latched_midi[ch] = -1.0f;
+            g_scope.latched_vel[ch] = 0.0f;
+        } else {
+            g_scope.latched_vel[ch] = ((float)vol / 15.0f);
+        }
+    }
+}
 int ftm_get_channel_notes(void *handle, float *out, int max_channels) {
     if (!handle || !out || max_channels <= 0) return 0;
     FtmContext *ctx = reinterpret_cast<FtmContext *>(handle);
     const std::vector<int> &chs = ctx->doc.getChannelsFromChip();
     int n = (int)chs.size();
     if (n > max_channels) n = max_channels;
-
-    TrackerController *tc = ctx->sg.trackerController();
-    unsigned int frame = tc ? tc->frame() : 0;
-    unsigned int row = tc ? tc->row() : 0;
-    unsigned int num_frames = ctx->doc.GetFrameCount();
-    unsigned int pat_len = ctx->doc.GetPatternLength();
-    if (num_frames > 0 && frame >= num_frames) frame = num_frames - 1;
-    if (pat_len > 0 && row >= pat_len) row = pat_len - 1;
+    if (n > MAX_CHANNELS) n = MAX_CHANNELS;
 
     for (int i = 0; i < n; ++i) {
         bool muted = (i < 32) && (((ctx->last_mute_mask >> i) & 1u) != 0);
-        if (muted || num_frames == 0 || pat_len == 0) {
-            out[i * 2] = -2.0f;
-            out[i * 2 + 1] = 0.0f;
-            continue;
-        }
-        stChanNote note;
-        memset(&note, 0, sizeof(note));
-        unsigned int pat = ctx->doc.GetPatternAtFrame(frame, i);
-        ctx->doc.GetDataAtPattern((unsigned int)ctx->current_track, pat, i, row, &note);
-
-        /* Compute channel waveform peak for gate/velocity */
-        float peak = 0.0f;
-        int chan_id = chs[(size_t)i];
-        if (chan_id >= 0 && chan_id < FTM_SCOPE_MAX_CHANS) {
-            for (int b = 0; b < FTM_SCOPE_SAMPLES; ++b) {
-                float a = fabsf(g_scope.latest_norm[chan_id][b]);
-                if (a > peak) peak = a;
-            }
-        }
-
-        /* FamiTracker note: 1=C .. 12=B, 13=HALT (---), 14=RELEASE (===), octave 0..7 */
-        if (note.Note >= 1 && note.Note <= 12) {
-            int midi = ((int)note.Octave + 1) * 12 + ((int)note.Note - 1);
-            if (midi < 12) midi = 12;
-            if (midi > 115) midi = 115;
-            float vel = note.Vol < 16 ? ((float)note.Vol / 15.0f) : (peak > 0.05f ? peak : 0.8f);
-            if (vel < 0.2f) vel = 0.2f;
-            if (vel > 1.0f) vel = 1.0f;
-            out[i * 2] = (float)midi;
-            out[i * 2 + 1] = vel;
-        } else if (note.Note == 13 || note.Note == 14) {
-            out[i * 2] = -2.0f; /* note off / release */
+        if (muted || g_scope.latched_midi[i] < 12.0f) {
+            out[i * 2] = -1.0f;
             out[i * 2 + 1] = 0.0f;
         } else {
-            out[i * 2] = 0.0f; /* hold previous latched note if audible */
-            out[i * 2 + 1] = peak;
+            out[i * 2] = g_scope.latched_midi[i];
+            out[i * 2 + 1] = g_scope.latched_vel[i];
         }
     }
     return n;

@@ -87,6 +87,7 @@ pub trait AudioDecoder: Send {
     }
     /// Writes packed per-channel [midi_note, velocity] pairs (count * 2 floats)
     /// into out and returns count (0 to fall back to engine waveform pitch estimation).
+    fn has_direct_sequence(&self) -> bool { false }
     fn channel_notes(&self, _out: &mut Vec<f32>) -> usize {
         0
     }

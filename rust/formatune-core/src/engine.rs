@@ -900,6 +900,7 @@ impl FormatuneEngine {
             voices: self.mixer.voices(),
             has_per_channel_waveforms: self.has_per_channel_waveforms,
             is_sequence_format: !matches!(self.decoder_kind, DecoderKind::Ffmpeg | DecoderKind::Vgmstream),
+            has_direct_sequence: self.decoder.as_ref().map(|d| d.has_direct_sequence()).unwrap_or(false),
             config: self.config.clone(),
             subtracks: self.subtracks.clone(),
             psf_bios_loaded: has_psf_bios(),

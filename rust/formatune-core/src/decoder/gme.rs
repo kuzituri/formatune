@@ -487,6 +487,8 @@ impl AudioDecoder for GmeDecoder {
         self.channel_waves.len()
     }
 
+    fn has_direct_sequence(&self) -> bool { self.nspc_sequence.is_some() }
+
     fn channel_notes_at(&self, pos_ms: u64, out: &mut Vec<f32>) -> usize {
         if let Some(seq) = &self.nspc_sequence {
             return seq.sample_active_notes(pos_ms, self.mute_mask, out);

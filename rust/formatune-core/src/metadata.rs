@@ -256,6 +256,8 @@ pub struct EngineSnapshot {
     pub has_per_channel_waveforms: bool,
     #[serde(default)]
     pub is_sequence_format: bool,
+    #[serde(default)]
+    pub has_direct_sequence: bool,
     pub config: PlaybackConfig,
     pub subtracks: Vec<SubtrackSummary>,
     pub psf_bios_loaded: bool,

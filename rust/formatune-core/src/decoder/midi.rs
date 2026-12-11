@@ -169,6 +169,8 @@ impl AudioDecoder for MidiDecoder {
         2
     }
 
+    fn has_direct_sequence(&self) -> bool { self.sequence.is_some() }
+
     fn channel_notes_at(&self, pos_ms: u64, out: &mut Vec<f32>) -> usize {
         if let Some(seq) = &self.sequence {
             seq.sample_active_notes(pos_ms, self.mute_mask, out)

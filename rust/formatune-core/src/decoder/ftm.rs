@@ -217,20 +217,11 @@ impl FtmDecoder {
             self.channel_notes_cache.resize(max_ch * 2, -1.0);
         }
         let note_n = unsafe {
-            sys::ftm_get_channel_notes(self.handle, self.channel_note_scratch.as_mut_ptr(), max_ch as i32)
+            sys::ftm_get_channel_notes(self.handle, self.channel_notes_cache.as_mut_ptr(), max_ch as i32)
         }.max(0) as usize;
-        for ch in 0..note_n.min(max_ch) {
-            let raw_m = self.channel_note_scratch[ch * 2];
-            let raw_v = self.channel_note_scratch[ch * 2 + 1];
-            if raw_m >= 12.0 {
-                self.channel_notes_cache[ch * 2] = raw_m;
-                self.channel_notes_cache[ch * 2 + 1] = raw_v;
-            } else if raw_m < -1.5 || raw_v < 0.03 {
-                self.channel_notes_cache[ch * 2] = -1.0;
-                self.channel_notes_cache[ch * 2 + 1] = 0.0;
-            } else if self.channel_notes_cache[ch * 2] >= 12.0 {
-                self.channel_notes_cache[ch * 2 + 1] = raw_v.clamp(0.15, 1.0);
-            }
+        for ch in note_n..max_ch {
+            self.channel_notes_cache[ch * 2] = -1.0;
+            self.channel_notes_cache[ch * 2 + 1] = 0.0;
         }
         unsafe {
             sys::ftm_get_channel_waveforms(
@@ -361,6 +352,8 @@ impl AudioDecoder for FtmDecoder {
         out.extend_from_slice(&self.channel_waves[..ch * CHANNEL_WAVE_SAMPLES]);
         ch
     }
+
+    fn has_direct_sequence(&self) -> bool { true }
 
     fn channel_notes(&self, out: &mut Vec<f32>) -> usize {
         let ch = self.voice_names.len().min(MAX_SCOPE_CHANNELS);

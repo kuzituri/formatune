@@ -258,6 +258,8 @@ impl AudioDecoder for OpenMptDecoder {
         ch
     }
 
+    fn has_direct_sequence(&self) -> bool { true }
+
     fn channel_notes(&self, out: &mut Vec<f32>) -> usize {
         let ch = self.channels.min(MAX_SCOPE_CHANNELS);
         if ch == 0 || self.channel_notes_cache.len() < ch * 2 {

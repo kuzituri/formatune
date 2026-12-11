@@ -365,7 +365,7 @@ fun PlayerScreen(
                             .padding(8.dp),
                     ) {
                         Text(
-                            text = vizMode.badge,
+                            text = if (vizMode == VisualizerMode.PIANO_ROLL && snapshot.hasDirectSequence) "PIANO • SEQ" else vizMode.badge,
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.primary,
                             fontWeight = FontWeight.Bold,

@@ -6,7 +6,7 @@ use flate2::read::ZlibDecoder;
 use formatune_2sf_sys as sys;
 
 use crate::decoder::{capture_triggered_wave, AudioDecoder, CHANNEL_WAVE_SAMPLES};
-use crate::dsp::sequence::{parse_nitro_sseq_sequence, SequenceTimeline};
+use crate::dsp::sequence::{parse_nitro_sdat_sseq, parse_nitro_sseq_sequence, SequenceTimeline};
 use crate::metadata::{DecoderSettings, TrackMetadata};
 use crate::psf_common::{resolve_psf_chain, PsfContainer};
 
@@ -89,9 +89,19 @@ impl TwoSfDecoder {
 
         let mut rom = Vec::new();
         let mut savestate = Vec::new();
+        let mut mini_seq_id: Option<u32> = None;
 
         for c in &chain {
             if c.program.len() >= 8 {
+                let xsize = read_le32(&c.program, 4) as usize;
+                if xsize == 2 && c.program.len() >= 10 {
+                    mini_seq_id = Some(u16::from_le_bytes([c.program[8], c.program[9]]) as u32);
+                } else if xsize == 4 && c.program.len() >= 12 {
+                    let v = read_le32(&c.program, 8);
+                    if v < 8192 {
+                        mini_seq_id = Some(v);
+                    }
+                }
                 overlay_map(&mut rom, false, &c.program)?;
             }
             if c.reserved.len() >= 16 {
@@ -132,7 +142,7 @@ impl TwoSfDecoder {
         let arm9_clockdown = parse_tag_i32("_vio2sf_arm9_clockdown_level", 0);
         let arm7_clockdown = parse_tag_i32("_vio2sf_arm7_clockdown_level", 0);
 
-        let sseq_sequence = parse_nitro_sseq_sequence(&rom, &savestate);
+        let sseq_sequence = mini_seq_id.and_then(|id| parse_nitro_sdat_sseq(&rom, id)).or_else(|| parse_nitro_sseq_sequence(&rom, &savestate));
 
         let mut dec = Self {
             handle: ptr::null_mut(),
@@ -330,6 +340,8 @@ impl AudioDecoder for TwoSfDecoder {
         }
         16
     }
+
+    fn has_direct_sequence(&self) -> bool { self.sseq_sequence.is_some() }
 
     fn channel_notes_at(&self, pos_ms: u64, out: &mut Vec<f32>) -> usize {
         if let Some(seq) = &self.sseq_sequence {
