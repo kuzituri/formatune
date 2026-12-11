@@ -60,6 +60,7 @@ object AudioPlayerController {
         val shuffleEnabled: Boolean = false,
         val selectedPlaylistId: String? = null,
         val themeMode: String = AppThemeMode.SYSTEM.prefValue,
+        val controlsVisibility: ControlsVisibility = ControlsVisibility(),
     )
 
     @Serializable
@@ -200,6 +201,9 @@ object AudioPlayerController {
 
     private val _themeMode = MutableStateFlow(AppThemeMode.SYSTEM)
     val themeMode: StateFlow<AppThemeMode> = _themeMode.asStateFlow()
+
+    private val _controlsVisibility = MutableStateFlow(ControlsVisibility())
+    val controlsVisibility: StateFlow<ControlsVisibility> = _controlsVisibility.asStateFlow()
 
     @Volatile
     private var shuffledEntryIds: List<String> = emptyList()
@@ -541,6 +545,7 @@ object AudioPlayerController {
             shuffleEnabled = _shuffleEnabled.value,
             selectedPlaylistId = _selectedPlaylistId.value,
             themeMode = _themeMode.value.prefValue,
+            controlsVisibility = _controlsVisibility.value,
         )
         runCatching {
             val encoded = persistJson.encodeToString(settings)
@@ -562,6 +567,7 @@ object AudioPlayerController {
                 _playlists.value.any { it.id == id }
             }
             _themeMode.value = AppThemeMode.fromPref(settings.themeMode)
+            _controlsVisibility.value = settings.controlsVisibility
             engine.setLinkTempoPitch(settings.linkTempoPitch)
             if (settings.linkTempoPitch) {
                 engine.setTempo(settings.tempo)
@@ -1292,6 +1298,13 @@ object AudioPlayerController {
     fun setThemeMode(mode: AppThemeMode) {
         if (_themeMode.value != mode) {
             _themeMode.value = mode
+            persistPlaybackSettings(sync = true)
+        }
+    }
+
+    fun updateControlsVisibility(visibility: ControlsVisibility) {
+        if (_controlsVisibility.value != visibility) {
+            _controlsVisibility.value = visibility
             persistPlaybackSettings(sync = true)
         }
     }

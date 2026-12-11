@@ -86,6 +86,8 @@ pub trait AudioDecoder: Send {
         0
     }
     fn set_mute_mask(&mut self, mask: u32);
+    /// Returns true if set_tempo changes musical tempo without altering pitch.
+    fn supports_independent_tempo(&self) -> bool { false }
     fn set_tempo(&mut self, tempo: f64);
     fn set_stereo_depth(&mut self, depth: f64);
     fn set_echo_enabled(&mut self, _enabled: bool) {}

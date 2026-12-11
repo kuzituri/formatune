@@ -531,21 +531,6 @@ fun FullscreenChannelScopeOverlay(
                     )
                 }
 
-                FilledIconButton(
-                    onClick = onTogglePlay,
-                    modifier = Modifier.size(40.dp),
-                    colors = IconButtonDefaults.filledIconButtonColors(
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary,
-                    ),
-                ) {
-                    Icon(
-                        imageVector = if (snapshot.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        contentDescription = stringResource(
-                            if (snapshot.isPlaying) R.string.cd_pause else R.string.cd_play,
-                        ),
-                    )
-                }
             }
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))

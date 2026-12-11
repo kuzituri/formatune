@@ -231,9 +231,11 @@ impl AudioDecoder for XmpDecoder {
         }
     }
 
+    fn supports_independent_tempo(&self) -> bool { true }
+
     fn set_tempo(&mut self, tempo: f64) {
         // libxmp tempo_factor: 1.0 = normal, 0.5 = 2x faster, 2.0 = 0.5x slower
-        let factor = (1.0 / tempo.clamp(0.25, 2.0)).clamp(0.25, 4.0);
+        let factor = (1.0 / tempo.clamp(0.25, 4.0)).clamp(0.25, 4.0);
         unsafe {
             sys::xmp_set_tempo_factor(self.ctx, factor);
         }

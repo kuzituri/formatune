@@ -56,6 +56,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.formatune.app.R
+import com.formatune.app.audio.ControlsVisibility
 import com.formatune.app.audio.EngineSnapshot
 import com.formatune.app.audio.EqConfig
 import com.formatune.app.audio.LoopMode
@@ -66,6 +67,7 @@ import kotlin.math.roundToInt
 @Composable
 fun ControlsScreen(
     snapshot: EngineSnapshot,
+    visibility: ControlsVisibility,
     onTempoChange: (Double) -> Unit,
     onPitchChange: (Double) -> Unit,
     onLinkChange: (Boolean) -> Unit,
@@ -75,7 +77,6 @@ fun ControlsScreen(
     onDefaultLengthChange: (Int) -> Unit,
     onFadeSecsChange: (Int) -> Unit,
     onStereoDepthChange: (Double) -> Unit,
-    onEchoEnabledChange: (Boolean) -> Unit,
     onEqConfigChange: (EqConfig) -> Unit,
 ) {
     val cfg = snapshot.config
@@ -87,14 +88,17 @@ fun ControlsScreen(
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         // 1. 10-Band Graphic Equalizer (32 Hz - 16 kHz, vertical faders)
-        item {
-            EqualizerCard(
-                eq = cfg.eq.normalized(),
-                onEqConfigChange = onEqConfigChange,
-            )
+        if (visibility.showEq) {
+            item {
+                EqualizerCard(
+                    eq = cfg.eq.normalized(),
+                    onEqConfigChange = onEqConfigChange,
+                )
+            }
         }
 
         // 2. Tempo & Pitch Control
+        if (visibility.showTempoPitch) {
         item {
             ElevatedCard(
                 shape = RoundedCornerShape(24.dp),
@@ -276,37 +280,13 @@ fun ControlsScreen(
                             valueRange = 0f..1f,
                         )
                     }
-
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-
-                    // Hardware Echo / Reverb (SNES SPC / PS1-PS2 SPU)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = stringResource(R.string.controls_hardware_echo),
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Medium,
-                            )
-                            Text(
-                                text = stringResource(R.string.controls_hardware_echo_desc),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        Switch(
-                            checked = cfg.echoEnabled,
-                            onCheckedChange = onEchoEnabledChange,
-                        )
-                    }
                 }
             }
         }
+        }
 
         // 3. Loop & Fade Control
+        if (visibility.showLoopFade) {
         item {
             ElevatedCard(
                 shape = RoundedCornerShape(24.dp),
@@ -422,6 +402,27 @@ fun ControlsScreen(
                             valueRange = 30f..300f,
                         )
                     }
+                }
+            }
+        }
+
+        }
+
+        if (!visibility.showEq && !visibility.showTempoPitch && !visibility.showLoopFade) {
+            item {
+                ElevatedCard(
+                    shape = RoundedCornerShape(24.dp),
+                    colors = CardDefaults.elevatedCardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = stringResource(R.string.controls_all_hidden),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(20.dp),
+                    )
                 }
             }
         }

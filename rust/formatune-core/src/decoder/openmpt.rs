@@ -261,6 +261,8 @@ impl AudioDecoder for OpenMptDecoder {
         }
     }
 
+    fn supports_independent_tempo(&self) -> bool { true }
+
     fn set_tempo(&mut self, tempo: f64) {
         unsafe {
             sys::fm_openmpt_set_tempo(self.handle, tempo);

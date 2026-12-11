@@ -157,3 +157,10 @@ data class ChannelWaveformsState(
         return result
     }
 }
+
+@Serializable
+data class ControlsVisibility(
+    val showEq: Boolean = true,
+    val showTempoPitch: Boolean = true,
+    val showLoopFade: Boolean = true,
+)

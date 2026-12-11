@@ -224,8 +224,10 @@ impl AudioDecoder for DemoChiptuneDecoder {
         self.mute_mask = mask;
     }
 
+    fn supports_independent_tempo(&self) -> bool { true }
+
     fn set_tempo(&mut self, tempo: f64) {
-        self.tempo = tempo.clamp(0.25, 2.0);
+        self.tempo = tempo.clamp(0.25, 4.0);
     }
 
     fn set_stereo_depth(&mut self, depth: f64) {

@@ -170,8 +170,10 @@ impl AudioDecoder for MidiDecoder {
         self.apply_mute_mask();
     }
 
+    fn supports_independent_tempo(&self) -> bool { true }
+
     fn set_tempo(&mut self, tempo: f64) {
-        self.tempo = tempo.clamp(0.25, 2.0);
+        self.tempo = tempo.clamp(0.25, 4.0);
         self.sequencer.set_speed(self.tempo);
     }
 

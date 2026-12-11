@@ -489,9 +489,11 @@ impl AudioDecoder for GmeDecoder {
         }
     }
 
+    fn supports_independent_tempo(&self) -> bool { true }
+
     fn set_tempo(&mut self, tempo: f64) {
         unsafe {
-            sys::gme_set_tempo(self.emu, tempo.clamp(0.25, 2.0));
+            sys::gme_set_tempo(self.emu, tempo.clamp(0.25, 4.0));
         }
     }
 

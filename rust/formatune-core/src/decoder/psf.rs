@@ -204,7 +204,7 @@ impl PsfDecoder {
         if self.state.is_null() {
             return;
         }
-        let cps = (768.0 * self.tempo.clamp(0.25, 2.0)).round() as u32;
+        let cps = (768.0 * self.tempo.clamp(0.25, 4.0)).round() as u32;
         unsafe {
             sys::he_set_cycles_per_sample(self.state, cps.max(192));
             sys::he_set_reverb(self.state, if self.reverb_enabled { 1 } else { 0 });
@@ -409,8 +409,10 @@ impl AudioDecoder for PsfDecoder {
         }
     }
 
+    fn supports_independent_tempo(&self) -> bool { true }
+
     fn set_tempo(&mut self, tempo: f64) {
-        self.tempo = tempo.clamp(0.25, 2.0);
+        self.tempo = tempo.clamp(0.25, 4.0);
         if !self.state.is_null() {
             let cps = (768.0 * self.tempo).round() as u32;
             unsafe {

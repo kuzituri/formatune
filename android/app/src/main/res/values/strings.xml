@@ -136,7 +136,13 @@
 
     <!-- Decoder & Engine Settings Sheet -->
     <string name="settings_title">Decoder &amp; Engine Settings</string>
+    <string name="settings_controls_visibility_header">Mixer &amp; DSP Display</string>
+    <string name="settings_controls_visibility_desc">Choose which panels are shown in the Mixer &amp; DSP tab</string>
+    <string name="controls_all_hidden">All Mixer &amp; DSP panels are hidden. Enable them in Settings.</string>
     <string name="settings_plugins_section">Decoder Plugins</string>
+    <string name="settings_search_plugins_placeholder">Search by plugin or format (e.g. SPC, FLAC, MP3)</string>
+    <string name="settings_search_no_results">No matching plugins found</string>
+    <string name="cd_back">Back</string>
     <string name="settings_decoder_volume">Decoder Output Volume</string>
     <string name="settings_openmpt_header">OpenMPT (MPTM / Modules)</string>
     <string name="settings_ftm_header">FamiTracker (FTM / 0CC)</string>

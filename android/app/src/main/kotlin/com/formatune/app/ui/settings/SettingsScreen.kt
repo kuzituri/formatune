@@ -1,0 +1,862 @@
+package com.formatune.app.ui.settings
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.Piano
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.formatune.app.R
+import com.formatune.app.audio.ControlsVisibility
+import com.formatune.app.audio.DecoderSettings
+import com.formatune.app.audio.EngineSnapshot
+import com.formatune.app.ui.theme.AppThemeMode
+import kotlin.math.roundToInt
+
+private enum class DecoderPluginId(
+    val titleRes: Int,
+    val formatsSubtitle: String,
+    val searchKeywords: String,
+) {
+    GME(
+        titleRes = R.string.settings_gme_header,
+        formatsSubtitle = "SPC / NSF / NSFE / GBS / VGM / VGZ / HES / AY / GYM / KSS / SAP",
+        searchKeywords = "gme libgme spc nsf nsfe gbs vgm vgz hes ay gym kss sap snes nes famicom gameboy",
+    ),
+    VGMSTREAM(
+        titleRes = R.string.settings_vgmstream_header,
+        formatsSubtitle = "FSB / SVS / PSH / BRSTM / BCSTM / BFSTM / ADX / HCA / DSP / VAG / XA / WAV / OGG / WEM / SCD",
+        searchKeywords = "vgmstream fsb fsb4 fsb5 svs psh brstm bcstm bfstm adx hca dsp idsp vag xa wav ogg vorbis wem scd awb msf str aix genh hps ast rsd rwsd atrac at3 xma",
+    ),
+    FFMPEG(
+        titleRes = R.string.settings_ffmpeg_header,
+        formatsSubtitle = "FLAC / MP3 / M4A / AAC / ALAC / Opus / WMA / AIFF / CAF / APE / WV / TTA / TAK",
+        searchKeywords = "ffmpeg flac fla mp3 mp2 mp1 m4a m4b mp4 aac alac opus oga spx wma aiff aif aifc caf ape wv wavpack tta tak mpc mka webm ac3 eac3 dts",
+    ),
+    XMP(
+        titleRes = R.string.settings_xmp_header,
+        formatsSubtitle = "MOD / XM / S3M / IT / STM / MTM / UMX / 669 / FAR / OKT / MED",
+        searchKeywords = "xmp libxmp tracker mod xm s3m it stm mtm umx 669 far okt med amiga",
+    ),
+    OPENMPT(
+        titleRes = R.string.settings_openmpt_header,
+        formatsSubtitle = "MPTM / MOD / XM / S3M / IT / MO3 / J2B / PTM / PSM / DBM",
+        searchKeywords = "openmpt libopenmpt mptm mod xm s3m it mo3 j2b ptm psm dbm tracker module",
+    ),
+    FTM(
+        titleRes = R.string.settings_ftm_header,
+        formatsSubtitle = "FTM / 0CC / DNM (2A03 + VRC6 / VRC7 / FDS / MMC5 / N163 / S5B)",
+        searchKeywords = "famitracker ftm 0cc dnm 2a03 vrc6 vrc7 fds mmc5 n163 s5b nes",
+    ),
+    GSF(
+        titleRes = R.string.settings_gsf_header,
+        formatsSubtitle = "GSF / MINIGSF (Game Boy Advance)",
+        searchKeywords = "viogsf gsf minigsf gsflib gba gameboy advance",
+    ),
+    TWOSF(
+        titleRes = R.string.settings_twosf_header,
+        formatsSubtitle = "2SF / MINI2SF (Nintendo DS)",
+        searchKeywords = "vio2sf 2sf mini2sf 2sflib nds ds nintendo",
+    ),
+    USF(
+        titleRes = R.string.settings_usf_header,
+        formatsSubtitle = "USF / MINIUSF (Nintendo 64)",
+        searchKeywords = "lazyusf2 usf miniusf usflib n64 nintendo64",
+    ),
+    PSF(
+        titleRes = R.string.settings_psf_header,
+        formatsSubtitle = "PSF / MINIPSF / PSF2 / MINIPSF2 (PlayStation 1 & 2)",
+        searchKeywords = "psf minipsf psflib psf2 minipsf2 psf2lib ps1 ps2 playstation sexypsf aopsf highly experimental bios hebios",
+    ),
+    MIDI(
+        titleRes = R.string.settings_midi_header,
+        formatsSubtitle = "MID / MIDI / RMI / SF2 SoundFont",
+        searchKeywords = "midi mid rmi sf2 soundfont rustysynth",
+    ),
+    ;
+
+    fun volumeFrom(ds: DecoderSettings): Float = when (this) {
+        GME -> ds.gmeVolume
+        VGMSTREAM -> ds.vgmstreamVolume
+        FFMPEG -> ds.ffmpegVolume
+        XMP -> ds.xmpVolume
+        OPENMPT -> ds.openmptVolume
+        FTM -> ds.ftmVolume
+        GSF -> ds.gsfVolume
+        TWOSF -> ds.twosfVolume
+        USF -> ds.usfVolume
+        PSF -> ds.psfVolume
+        MIDI -> ds.midiVolume
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SettingsScreen(
+    snapshot: EngineSnapshot,
+    themeMode: AppThemeMode,
+    controlsVisibility: ControlsVisibility,
+    onClose: () -> Unit,
+    onThemeModeChange: (AppThemeMode) -> Unit,
+    onUpdateControlsVisibility: (ControlsVisibility) -> Unit,
+    onUpdateDecoderSettings: (DecoderSettings) -> Unit,
+    onEchoEnabledChange: (Boolean) -> Unit,
+    onOpenBiosPicker: () -> Unit,
+    onOpenSoundFontPicker: () -> Unit,
+) {
+    var selectedPluginName by rememberSaveable { mutableStateOf<String?>(null) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    val selectedPlugin = selectedPluginName?.let { name ->
+        DecoderPluginId.entries.firstOrNull { it.name == name }
+    }
+
+    BackHandler {
+        if (selectedPlugin != null) {
+            selectedPluginName = null
+        } else {
+            onClose()
+        }
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                navigationIcon = {
+                    IconButton(
+                        onClick = {
+                            if (selectedPlugin != null) {
+                                selectedPluginName = null
+                            } else {
+                                onClose()
+                            }
+                        },
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = stringResource(R.string.cd_back),
+                        )
+                    }
+                },
+                title = {
+                    Text(
+                        text = if (selectedPlugin != null) {
+                            stringResource(selectedPlugin.titleRes)
+                        } else {
+                            stringResource(R.string.settings_title)
+                        },
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.surface,
+                ),
+            )
+        },
+        modifier = Modifier.fillMaxSize(),
+    ) { innerPadding ->
+        if (selectedPlugin == null) {
+            SettingsOverviewContent(
+                snapshot = snapshot,
+                themeMode = themeMode,
+                controlsVisibility = controlsVisibility,
+                searchQuery = searchQuery,
+                onSearchQueryChange = { searchQuery = it },
+                onThemeModeChange = onThemeModeChange,
+                onUpdateControlsVisibility = onUpdateControlsVisibility,
+                onSelectPlugin = { selectedPluginName = it.name },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+            )
+        } else {
+            PluginDetailContent(
+                plugin = selectedPlugin,
+                snapshot = snapshot,
+                onUpdateDecoderSettings = onUpdateDecoderSettings,
+                onEchoEnabledChange = onEchoEnabledChange,
+                onOpenBiosPicker = onOpenBiosPicker,
+                onOpenSoundFontPicker = onOpenSoundFontPicker,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+            )
+        }
+    }
+}
+@Composable
+private fun SettingsOverviewContent(
+    snapshot: EngineSnapshot,
+    themeMode: AppThemeMode,
+    controlsVisibility: ControlsVisibility,
+    searchQuery: String,
+    onSearchQueryChange: (String) -> Unit,
+    onThemeModeChange: (AppThemeMode) -> Unit,
+    onUpdateControlsVisibility: (ControlsVisibility) -> Unit,
+    onSelectPlugin: (DecoderPluginId) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val ds = snapshot.config.decoderSettings
+    val trimmedQuery = searchQuery.trim().lowercase()
+    val queryTokens = if (trimmedQuery.isEmpty()) emptyList() else trimmedQuery.split(Regex("\\s+")).filter { it.isNotEmpty() }
+
+    val pluginTitles = DecoderPluginId.entries.associateWith { stringResource(it.titleRes) }
+    val filteredPlugins = DecoderPluginId.entries.filter { plugin ->
+        if (queryTokens.isEmpty()) {
+            true
+        } else {
+            val haystack = "${pluginTitles[plugin].orEmpty()} ${plugin.formatsSubtitle} ${plugin.searchKeywords}".lowercase()
+            queryTokens.all { token -> haystack.contains(token) }
+        }
+    }
+
+    Column(
+        modifier = modifier
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        // Appearance / Theme
+        ElevatedCard(
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.elevatedCardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            ),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.settings_appearance_header),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = stringResource(R.string.settings_theme_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(
+                        AppThemeMode.SYSTEM to R.string.settings_theme_system,
+                        AppThemeMode.LIGHT to R.string.settings_theme_light,
+                        AppThemeMode.DARK to R.string.settings_theme_dark,
+                    ).forEach { (mode, labelRes) ->
+                        FilterChip(
+                            selected = themeMode == mode,
+                            onClick = { onThemeModeChange(mode) },
+                            label = { Text(stringResource(labelRes)) },
+                        )
+                    }
+                }
+            }
+        }
+
+        // Mixer & DSP Display visibility toggles
+        ElevatedCard(
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.elevatedCardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            ),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.settings_controls_visibility_header),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = stringResource(R.string.settings_controls_visibility_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                SettingsSwitchRow(
+                    title = stringResource(R.string.controls_eq_title),
+                    subtitle = stringResource(R.string.controls_eq_subtitle),
+                    checked = controlsVisibility.showEq,
+                    onCheckedChange = { onUpdateControlsVisibility(controlsVisibility.copy(showEq = it)) },
+                )
+                SettingsSwitchRow(
+                    title = stringResource(R.string.controls_tempo_pitch),
+                    subtitle = stringResource(R.string.controls_link_off_desc),
+                    checked = controlsVisibility.showTempoPitch,
+                    onCheckedChange = { onUpdateControlsVisibility(controlsVisibility.copy(showTempoPitch = it)) },
+                )
+                SettingsSwitchRow(
+                    title = stringResource(R.string.controls_loop_fade),
+                    subtitle = stringResource(R.string.controls_loop_finite),
+                    checked = controlsVisibility.showLoopFade,
+                    onCheckedChange = { onUpdateControlsVisibility(controlsVisibility.copy(showLoopFade = it)) },
+                )
+            }
+        }
+
+        Text(
+            text = stringResource(R.string.settings_plugins_section),
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.primary,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.padding(top = 4.dp, start = 4.dp),
+        )
+
+        // Plugin & Format Search Box
+        OutlinedTextField(
+            value = searchQuery,
+            onValueChange = onSearchQueryChange,
+            singleLine = true,
+            shape = RoundedCornerShape(16.dp),
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Rounded.Search,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            },
+            trailingIcon = {
+                if (searchQuery.isNotEmpty()) {
+                    IconButton(onClick = { onSearchQueryChange("") }) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = stringResource(R.string.cd_clear_search),
+                        )
+                    }
+                }
+            },
+            placeholder = {
+                Text(
+                    text = stringResource(R.string.settings_search_plugins_placeholder),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            },
+            modifier = Modifier.fillMaxWidth(),
+        )
+
+        if (filteredPlugins.isEmpty()) {
+            Text(
+                text = stringResource(R.string.settings_search_no_results),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(vertical = 16.dp, horizontal = 4.dp),
+            )
+        } else {
+            ElevatedCard(
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.elevatedCardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                ),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    filteredPlugins.forEachIndexed { index, plugin ->
+                        val leadingIcon: ImageVector? = when (plugin) {
+                            DecoderPluginId.PSF -> if (snapshot.psfBiosLoaded) Icons.Rounded.CheckCircle else Icons.Rounded.Memory
+                            DecoderPluginId.MIDI -> if (snapshot.soundfontLoaded) Icons.Rounded.CheckCircle else Icons.Rounded.Piano
+                            else -> null
+                        }
+                        val volPercent = (plugin.volumeFrom(ds).coerceIn(0f, 2f) * 100f).roundToInt()
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onSelectPlugin(plugin) }
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            if (leadingIcon != null) {
+                                Icon(
+                                    imageVector = leadingIcon,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = pluginTitles[plugin].orEmpty(),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = plugin.formatsSubtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Text(
+                                text = "$volPercent%",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                        if (index < filteredPlugins.lastIndex) {
+                            HorizontalDivider(
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+                                modifier = Modifier.padding(horizontal = 16.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onCheckedChange(!checked) }
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+@Composable
+private fun DecoderVolumeSlider(
+    volume: Float,
+    onVolumeChange: (Float) -> Unit,
+) {
+    val clamped = volume.coerceIn(0f, 2f)
+    val percent = (clamped * 100f).roundToInt()
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = stringResource(R.string.settings_decoder_volume),
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                if (percent != 100) {
+                    TextButton(
+                        onClick = { onVolumeChange(1.0f) },
+                        modifier = Modifier.padding(0.dp),
+                    ) {
+                        Text("100%", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+                Text(
+                    text = "$percent%",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+        Slider(
+            value = clamped,
+            onValueChange = { raw ->
+                val snapped = (raw * 20f).roundToInt() / 20f
+                onVolumeChange(snapped.coerceIn(0f, 2f))
+            },
+            valueRange = 0f..2f,
+        )
+    }
+}
+@Composable
+private fun PluginDetailContent(
+    plugin: DecoderPluginId,
+    snapshot: EngineSnapshot,
+    onUpdateDecoderSettings: (DecoderSettings) -> Unit,
+    onEchoEnabledChange: (Boolean) -> Unit,
+    onOpenBiosPicker: () -> Unit,
+    onOpenSoundFontPicker: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val ds = snapshot.config.decoderSettings
+
+    Column(
+        modifier = modifier
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(
+            text = plugin.formatsSubtitle,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 4.dp),
+        )
+
+        ElevatedCard(
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.elevatedCardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            ),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                when (plugin) {
+                    DecoderPluginId.GME -> {
+                        SettingsSwitchRow(
+                            title = stringResource(R.string.settings_gme_accuracy),
+                            subtitle = stringResource(R.string.settings_gme_accuracy_desc),
+                            checked = ds.gmeAccuracy,
+                            onCheckedChange = { onUpdateDecoderSettings(ds.copy(gmeAccuracy = it)) },
+                        )
+                        SettingsSwitchRow(
+                            title = stringResource(R.string.controls_hardware_echo),
+                            subtitle = stringResource(R.string.controls_hardware_echo_desc),
+                            checked = snapshot.config.echoEnabled,
+                            onCheckedChange = onEchoEnabledChange,
+                        )
+                        DecoderVolumeSlider(
+                            volume = ds.gmeVolume,
+                            onVolumeChange = { onUpdateDecoderSettings(ds.copy(gmeVolume = it)) },
+                        )
+                    }
+
+                    DecoderPluginId.VGMSTREAM -> {
+                        SettingsSwitchRow(
+                            title = stringResource(R.string.settings_vgmstream_ignore_loop),
+                            subtitle = stringResource(R.string.settings_vgmstream_ignore_loop_desc),
+                            checked = ds.vgmstreamIgnoreLoop,
+                            onCheckedChange = {
+                                onUpdateDecoderSettings(
+                                    ds.copy(
+                                        vgmstreamIgnoreLoop = it,
+                                        vgmstreamForceLoop = if (it) false else ds.vgmstreamForceLoop,
+                                    ),
+                                )
+                            },
+                        )
+                        SettingsSwitchRow(
+                            title = stringResource(R.string.settings_vgmstream_force_loop),
+                            subtitle = stringResource(R.string.settings_vgmstream_force_loop_desc),
+                            checked = ds.vgmstreamForceLoop,
+                            onCheckedChange = {
+                                onUpdateDecoderSettings(
+                                    ds.copy(
+                                        vgmstreamForceLoop = it,
+                                        vgmstreamIgnoreLoop = if (it) false else ds.vgmstreamIgnoreLoop,
+                                    ),
+                                )
+                            },
+                        )
+                        DecoderVolumeSlider(
+                            volume = ds.vgmstreamVolume,
+                            onVolumeChange = { onUpdateDecoderSettings(ds.copy(vgmstreamVolume = it)) },
+                        )
+                    }
+
+                    DecoderPluginId.FFMPEG -> {
+                        DecoderVolumeSlider(
+                            volume = ds.ffmpegVolume,
+                            onVolumeChange = { onUpdateDecoderSettings(ds.copy(ffmpegVolume = it)) },
+                        )
+                    }
+
+                    DecoderPluginId.XMP -> {
+                        Text(
+                            text = stringResource(R.string.settings_xmp_interp),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(
+                                0 to R.string.settings_xmp_interp_nearest,
+                                1 to R.string.settings_xmp_interp_linear,
+                                2 to R.string.settings_xmp_interp_spline,
+                            ).forEach { (mode, labelRes) ->
+                                FilterChip(
+                                    selected = ds.xmpInterp == mode,
+                                    onClick = { onUpdateDecoderSettings(ds.copy(xmpInterp = mode)) },
+                                    label = { Text(stringResource(labelRes)) },
+                                )
+                            }
+                        }
+                        SettingsSwitchRow(
+                            title = stringResource(R.string.settings_xmp_dsp),
+                            subtitle = stringResource(R.string.settings_xmp_dsp_desc),
+                            checked = ds.xmpDspLowpass,
+                            onCheckedChange = { onUpdateDecoderSettings(ds.copy(xmpDspLowpass = it)) },
+                        )
+                        Column {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.settings_xmp_stereo),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                                Text(
+                                    text = "${ds.xmpStereoMix}%",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                            Slider(
+                                value = ds.xmpStereoMix.toFloat(),
+                                onValueChange = {
+                                    onUpdateDecoderSettings(ds.copy(xmpStereoMix = it.toInt().coerceIn(0, 100)))
+                                },
+                                valueRange = 0f..100f,
+                            )
+                        }
+                        DecoderVolumeSlider(
+                            volume = ds.xmpVolume,
+                            onVolumeChange = { onUpdateDecoderSettings(ds.copy(xmpVolume = it)) },
+                        )
+                    }
+
+                    DecoderPluginId.OPENMPT -> {
+                        DecoderVolumeSlider(
+                            volume = ds.openmptVolume,
+                            onVolumeChange = { onUpdateDecoderSettings(ds.copy(openmptVolume = it)) },
+                        )
+                    }
+
+                    DecoderPluginId.FTM -> {
+                        DecoderVolumeSlider(
+                            volume = ds.ftmVolume,
+                            onVolumeChange = { onUpdateDecoderSettings(ds.copy(ftmVolume = it)) },
+                        )
+                    }
+
+                    DecoderPluginId.GSF -> {
+                        SettingsSwitchRow(
+                            title = stringResource(R.string.settings_gsf_interpolation),
+                            subtitle = stringResource(R.string.settings_gsf_interpolation_desc),
+                            checked = ds.gsfInterpolation,
+                            onCheckedChange = { onUpdateDecoderSettings(ds.copy(gsfInterpolation = it)) },
+                        )
+                        SettingsSwitchRow(
+                            title = stringResource(R.string.settings_gsf_declicking),
+                            subtitle = stringResource(R.string.settings_gsf_declicking_desc),
+                            checked = ds.gsfDeclicking,
+                            onCheckedChange = { onUpdateDecoderSettings(ds.copy(gsfDeclicking = it)) },
+                        )
+                        Column {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.settings_gsf_filtering),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                                Text(
+                                    text = "${(ds.gsfFiltering * 100f).toInt()}%",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                            Slider(
+                                value = ds.gsfFiltering.coerceIn(0f, 1f),
+                                onValueChange = {
+                                    onUpdateDecoderSettings(ds.copy(gsfFiltering = it.coerceIn(0f, 1f)))
+                                },
+                                valueRange = 0f..1f,
+                            )
+                        }
+                        DecoderVolumeSlider(
+                            volume = ds.gsfVolume,
+                            onVolumeChange = { onUpdateDecoderSettings(ds.copy(gsfVolume = it)) },
+                        )
+                    }
+
+                    DecoderPluginId.TWOSF -> {
+                        Text(
+                            text = stringResource(R.string.settings_twosf_interp),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(
+                                0 to R.string.settings_twosf_interp_none,
+                                1 to R.string.settings_twosf_interp_linear,
+                                2 to R.string.settings_twosf_interp_cosine,
+                            ).forEach { (mode, labelRes) ->
+                                FilterChip(
+                                    selected = ds.twosfInterp == mode,
+                                    onClick = { onUpdateDecoderSettings(ds.copy(twosfInterp = mode)) },
+                                    label = { Text(stringResource(labelRes)) },
+                                )
+                            }
+                        }
+                        DecoderVolumeSlider(
+                            volume = ds.twosfVolume,
+                            onVolumeChange = { onUpdateDecoderSettings(ds.copy(twosfVolume = it)) },
+                        )
+                    }
+
+                    DecoderPluginId.USF -> {
+                        SettingsSwitchRow(
+                            title = stringResource(R.string.settings_usf_hle),
+                            subtitle = stringResource(R.string.settings_usf_hle_desc),
+                            checked = ds.usfHleAudio,
+                            onCheckedChange = { onUpdateDecoderSettings(ds.copy(usfHleAudio = it)) },
+                        )
+                        DecoderVolumeSlider(
+                            volume = ds.usfVolume,
+                            onVolumeChange = { onUpdateDecoderSettings(ds.copy(usfVolume = it)) },
+                        )
+                    }
+
+                    DecoderPluginId.PSF -> {
+                        SettingsSwitchRow(
+                            title = stringResource(R.string.settings_psf_prefer_hle),
+                            subtitle = stringResource(R.string.settings_psf_prefer_hle_desc),
+                            checked = ds.psfPreferHle,
+                            onCheckedChange = { onUpdateDecoderSettings(ds.copy(psfPreferHle = it)) },
+                        )
+                        SettingsSwitchRow(
+                            title = stringResource(R.string.controls_hardware_echo),
+                            subtitle = stringResource(R.string.controls_hardware_echo_desc),
+                            checked = snapshot.config.echoEnabled,
+                            onCheckedChange = onEchoEnabledChange,
+                        )
+                        Text(
+                            text = stringResource(
+                                if (snapshot.psfBiosLoaded) R.string.settings_psf_bios_loaded
+                                else R.string.settings_psf_bios_builtin,
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        FilledTonalButton(
+                            onClick = onOpenBiosPicker,
+                            shape = RoundedCornerShape(12.dp),
+                        ) {
+                            Text(
+                                stringResource(
+                                    if (snapshot.psfBiosLoaded) R.string.settings_psf_bios_replace
+                                    else R.string.settings_psf_bios_load,
+                                ),
+                            )
+                        }
+                        DecoderVolumeSlider(
+                            volume = ds.psfVolume,
+                            onVolumeChange = { onUpdateDecoderSettings(ds.copy(psfVolume = it)) },
+                        )
+                    }
+
+                    DecoderPluginId.MIDI -> {
+                        Text(
+                            text = if (snapshot.soundfontLoaded) {
+                                stringResource(R.string.settings_midi_sf2_loaded, snapshot.soundfontName)
+                            } else {
+                                stringResource(R.string.settings_midi_sf2_empty)
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        FilledTonalButton(
+                            onClick = onOpenSoundFontPicker,
+                            shape = RoundedCornerShape(12.dp),
+                        ) {
+                            Text(
+                                stringResource(
+                                    if (snapshot.soundfontLoaded) R.string.settings_midi_sf2_change
+                                    else R.string.settings_midi_sf2_select,
+                                ),
+                            )
+                        }
+                        DecoderVolumeSlider(
+                            volume = ds.midiVolume,
+                            onVolumeChange = { onUpdateDecoderSettings(ds.copy(midiVolume = it)) },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

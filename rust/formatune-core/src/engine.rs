@@ -19,6 +19,7 @@ use crate::dsp::loop_fade::LoopFadeController;
 use crate::dsp::mixer::ChannelMixer;
 use crate::dsp::eq::{EqConfig, GraphicEq10};
 use crate::dsp::pitch::PitchResampler;
+use crate::dsp::time_stretch::WsolaStretcher;
 use crate::metadata::{
     DecoderSettings, EngineSnapshot, LoopMode, PlaybackConfig, SubtrackSummary, TrackMetadata,
 };
@@ -60,6 +61,7 @@ pub struct FormatuneEngine {
     config: PlaybackConfig,
     mixer: ChannelMixer,
     resampler: PitchResampler,
+    stretcher: WsolaStretcher,
     eq: GraphicEq10,
     loop_fade: LoopFadeController,
     current_metadata: TrackMetadata,
@@ -88,6 +90,7 @@ impl FormatuneEngine {
             config: PlaybackConfig::default(),
             mixer: ChannelMixer::default(),
             resampler: PitchResampler::new(),
+            stretcher: WsolaStretcher::new(sample_rate),
             eq: GraphicEq10::new(sample_rate),
             loop_fade: LoopFadeController::new(sample_rate),
             current_metadata: TrackMetadata::default(),
@@ -309,7 +312,7 @@ impl FormatuneEngine {
         self.mixer.set_voices(voices);
 
         // Apply existing playback settings to newly loaded decoder
-        decoder.set_tempo(self.effective_decoder_tempo());
+        decoder.set_tempo(self.effective_decoder_tempo_for(decoder.supports_independent_tempo()));
         decoder.set_stereo_depth(self.config.stereo_depth);
         decoder.set_echo_enabled(self.config.echo_enabled);
         decoder.apply_decoder_settings(&self.config.decoder_settings);
@@ -344,6 +347,7 @@ impl FormatuneEngine {
         self.decoder = Some(decoder);
 
         self.resampler.reset();
+        self.stretcher.reset();
         self.loop_fade.reset();
         self.loop_fade
             .reconfigure(&self.current_metadata, &self.config);
@@ -357,9 +361,14 @@ impl FormatuneEngine {
     }
 
     pub fn select_track(&mut self, index: usize) -> Result<EngineSnapshot, String> {
-        let tempo = self.effective_decoder_tempo();
         let stereo_depth = self.config.stereo_depth;
         let mute_mask = self.mixer.effective_mute_mask();
+        let supports_indep = self
+            .decoder
+            .as_ref()
+            .map(|d| d.supports_independent_tempo())
+            .unwrap_or(false);
+        let tempo = self.effective_decoder_tempo_for(supports_indep);
         let dec = self
             .decoder
             .as_mut()
@@ -383,6 +392,7 @@ impl FormatuneEngine {
             self.has_per_channel_waveforms = false;
         }
         self.resampler.reset();
+        self.stretcher.reset();
         self.loop_fade.reset();
         self.loop_fade
             .reconfigure(&self.current_metadata, &self.config);
@@ -469,6 +479,7 @@ impl FormatuneEngine {
             .ok_or_else(|| "No music file loaded".to_string())?;
         dec.seek_ms(ms)?;
         self.resampler.reset();
+        self.stretcher.reset();
         self.eq.reset_states();
         self.loop_fade.seek_ms(ms);
         Ok(())
@@ -503,14 +514,24 @@ impl FormatuneEngine {
 
     /// Computes what tempo to feed the underlying decoder so pitch-shifting does not
     /// unintentionally alter song speed when `link_tempo_pitch == false`.
-    fn effective_decoder_tempo(&self) -> f64 {
-        if self.config.link_tempo_pitch {
-            // Tape-speed mode: resampler alone scales both speed and pitch
+    fn effective_decoder_tempo_for(&self, supports_independent_tempo: bool) -> f64 {
+        if self.config.link_tempo_pitch || !supports_independent_tempo {
+            // Tape-speed mode or PCM/resampling-only decoder: keep decoder at native 1.0x
+            // and let WsolaStretcher + PitchResampler handle tempo/pitch cleanly.
             1.0
         } else {
-            // Independent mode: divide decoder tempo by pitch ratio so pitch shift keeps tempo constant!
+            // Native independent tempo decoder: divide tempo by pitch ratio so pitch shift keeps tempo constant.
             let pitch_ratio = PitchResampler::ratio_from_semitones(self.config.pitch_semitones);
-            (self.config.tempo / pitch_ratio).clamp(0.25, 2.0)
+            (self.config.tempo / pitch_ratio).clamp(0.25, 4.0)
+        }
+    }
+
+    fn effective_stretch_speed_for(&self, supports_independent_tempo: bool) -> f64 {
+        if self.config.link_tempo_pitch || supports_independent_tempo {
+            1.0
+        } else {
+            let pitch_ratio = PitchResampler::ratio_from_semitones(self.config.pitch_semitones);
+            (self.config.tempo / pitch_ratio).clamp(0.25, 4.0)
         }
     }
 
@@ -557,7 +578,12 @@ impl FormatuneEngine {
     }
 
     fn sync_decoder_tempo(&mut self) {
-        let tempo = self.effective_decoder_tempo();
+        let supports_indep = self
+            .decoder
+            .as_ref()
+            .map(|d| d.supports_independent_tempo())
+            .unwrap_or(false);
+        let tempo = self.effective_decoder_tempo_for(supports_indep);
         if let Some(dec) = self.decoder.as_mut() {
             dec.set_tempo(tempo);
         }
@@ -671,14 +697,21 @@ impl FormatuneEngine {
         }
         let semitones = self.effective_semitones();
         let decoder_gain = self.active_decoder_volume();
+        let supports_indep = self
+            .decoder
+            .as_ref()
+            .map(|d| d.supports_independent_tempo())
+            .unwrap_or(false);
+        let stretch_speed = self.effective_stretch_speed_for(supports_indep);
         let Some(dec) = self.decoder.as_mut() else {
             out.fill(0);
             return RenderStatus::Paused;
         };
 
-        let render_result = self
-            .resampler
-            .render(out, semitones, |src| dec.render_i16(src));
+        let stretcher = &mut self.stretcher;
+        let render_result = self.resampler.render(out, semitones, |src| {
+            stretcher.render(src, stretch_speed, |raw| dec.render_i16(raw))
+        });
 
         if render_result.is_err() {
             out.fill(0);
