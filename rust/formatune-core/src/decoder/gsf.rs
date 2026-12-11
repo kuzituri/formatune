@@ -22,7 +22,9 @@ pub struct GsfDecoder {
     resample_phase: f64,
     raw_scratch: Vec<i16>,
     channel_waves: [[f32; CHANNEL_WAVE_SAMPLES]; 6],
-    channel_notes_cache: [f32; 18],
+    channel_notes_cache: [f32; 36],
+    channel_notes_count: usize,
+    has_mp2k: bool,
     prev_vel: [f32; 6],
     note_gen: [u32; 6],
     scope_scratch: Vec<f32>,
@@ -107,7 +109,9 @@ impl GsfDecoder {
             resample_phase: 0.0,
             raw_scratch: Vec::new(),
             channel_waves: [[0.0; CHANNEL_WAVE_SAMPLES]; 6],
-            channel_notes_cache: [-1.0, 0.0, 0.0, -1.0, 0.0, 0.0, -1.0, 0.0, 0.0, -1.0, 0.0, 0.0, -1.0, 0.0, 0.0, -1.0, 0.0, 0.0],
+            channel_notes_cache: [-1.0; 36],
+            channel_notes_count: 6,
+            has_mp2k: false,
             prev_vel: [0.0; 6],
             note_gen: [0; 6],
             scope_scratch: vec![0.0; 6 * 256],
@@ -147,9 +151,23 @@ impl GsfDecoder {
 
     fn capture_channel_waves(&mut self) {
         unsafe {
-            let mut ring_buf = [0.0f32; 1024];
-            let sr_f = self.sample_rate as f32;
-            for ch in 0..6usize {
+            let mp2k_n = sys::gsf_get_mp2k_notes(self.handle, self.channel_notes_cache.as_mut_ptr(), 12).max(0) as usize;
+            if mp2k_n > 0 {
+                self.has_mp2k = true;
+                self.channel_notes_count = mp2k_n;
+                // Respect DirectSound A/B mute (bits 4 and 5)
+                if ((self.mute_mask >> 4) & 1) != 0 && ((self.mute_mask >> 5) & 1) != 0 {
+                    for c in 0..mp2k_n {
+                        self.channel_notes_cache[c * 3] = -1.0;
+                        self.channel_notes_cache[c * 3 + 1] = 0.0;
+                        self.channel_notes_cache[c * 3 + 2] = 0.0;
+                    }
+                }
+            } else {
+                self.channel_notes_count = 6;
+                let mut ring_buf = [0.0f32; 1024];
+                let sr_f = self.sample_rate as f32;
+                for ch in 0..6usize {
                 if ((self.mute_mask >> ch) & 1) != 0 || ch == 3 {
                     self.channel_notes_cache[ch * 3] = -1.0;
                     self.channel_notes_cache[ch * 3 + 1] = 0.0;
@@ -174,6 +192,7 @@ impl GsfDecoder {
                     }
                     self.prev_vel[ch] = vel;
                 }
+            }
             }
             sys::gsf_get_channel_waveforms(
                 self.handle,
@@ -318,10 +337,13 @@ impl AudioDecoder for GsfDecoder {
         6
     }
 
+    fn has_direct_sequence(&self) -> bool { self.has_mp2k }
+
     fn channel_notes(&self, out: &mut Vec<f32>) -> usize {
+        let n = self.channel_notes_count.clamp(1, 12);
         out.clear();
-        out.extend_from_slice(&self.channel_notes_cache);
-        6
+        out.extend_from_slice(&self.channel_notes_cache[..n * 3]);
+        n
     }
 
     fn set_mute_mask(&mut self, mask: u32) {

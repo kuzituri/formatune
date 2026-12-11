@@ -17,6 +17,7 @@ extern "C" {
     );
     pub fn gsf_render(handle: *mut c_void, out_buf: *mut i16, sample_count: u32) -> i32;
     pub fn gsf_scope_reset(sample_rate: u32);
+    pub fn gsf_get_mp2k_notes(handle: *mut c_void, out_notes: *mut f32, max_channels: i32) -> i32;
     pub fn gsf_get_channel_ring(ch: i32, out: *mut f32, max_len: i32) -> i32;
     pub fn gsf_get_channel_waveforms(handle: *mut c_void, out: *mut f32, samples_per_ch: u32);
 }

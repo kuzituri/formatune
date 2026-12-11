@@ -25,6 +25,11 @@ struct GsfContext {
     GBASystem gba;
     RingSoundOut out;
     uint32_t sample_rate;
+    int32_t mp2k_info_loc = -1; // >=0: IWRAM offset, < -1: -(EWRAM offset + 2)
+    uint32_t mp2k_note_gen[12]{};
+    uint8_t mp2k_prev_status[12]{};
+    uint8_t mp2k_prev_key[12]{};
+    uint32_t mp2k_prev_wav[12]{};
 };
 
 constexpr int GSF_SCOPE_CHANNELS = 6;
@@ -251,5 +256,98 @@ int32_t gsf_get_channel_ring(int32_t ch, float *out, int32_t max_len) {
         out[i] = g_gsf_scope.ring[ch][(start + (uint32_t)i) & (GSF_SCOPE_RING - 1u)];
     }
     return n;
+}
+
+static int32_t find_mp2k_sound_info(GsfContext *ctx) {
+    if (!ctx) return -1;
+    // Check cached location first
+    if (ctx->mp2k_info_loc >= 0 && ctx->gba.internalRAM && ctx->mp2k_info_loc + 0x350 <= 0x8000) {
+        const uint8_t *p = ctx->gba.internalRAM + ctx->mp2k_info_loc;
+        if (p[0] == 'S' && p[1] == 'm' && p[2] == 's' && p[3] == 'h') return ctx->mp2k_info_loc;
+    } else if (ctx->mp2k_info_loc <= -2 && ctx->gba.workRAM) {
+        int32_t off = -(ctx->mp2k_info_loc + 2);
+        if (off + 0x350 <= 0x40000) {
+            const uint8_t *p = ctx->gba.workRAM + off;
+            if (p[0] == 'S' && p[1] == 'm' && p[2] == 's' && p[3] == 'h') return ctx->mp2k_info_loc;
+        }
+    }
+    // Scan 32KB IWRAM (most MP2K games place SoundInfo here)
+    if (ctx->gba.internalRAM) {
+        for (int32_t off = 0; off + 0x350 <= 0x8000; off += 4) {
+            const uint8_t *p = ctx->gba.internalRAM + off;
+            if (p[0] == 'S' && p[1] == 'm' && p[2] == 's' && p[3] == 'h') {
+                uint8_t max_ch = p[6];
+                if (max_ch >= 1 && max_ch <= 12) {
+                    ctx->mp2k_info_loc = off;
+                    return off;
+                }
+            }
+        }
+    }
+    // Fallback: scan 256KB EWRAM
+    if (ctx->gba.workRAM) {
+        for (int32_t off = 0; off + 0x350 <= 0x40000; off += 4) {
+            const uint8_t *p = ctx->gba.workRAM + off;
+            if (p[0] == 'S' && p[1] == 'm' && p[2] == 's' && p[3] == 'h') {
+                uint8_t max_ch = p[6];
+                if (max_ch >= 1 && max_ch <= 12) {
+                    ctx->mp2k_info_loc = -(off + 2);
+                    return ctx->mp2k_info_loc;
+                }
+            }
+        }
+    }
+    return -1;
+}
+
+int32_t gsf_get_mp2k_notes(void *handle, float *out_notes, int32_t max_channels) {
+    if (!handle || !out_notes || max_channels <= 0) return 0;
+    GsfContext *ctx = static_cast<GsfContext *>(handle);
+    int32_t loc = find_mp2k_sound_info(ctx);
+    if (loc == -1) return 0;
+
+    const uint8_t *info = (loc >= 0) ? (ctx->gba.internalRAM + loc) : (ctx->gba.workRAM + (-(loc + 2)));
+    int32_t max_ch = (int32_t)info[6];
+    if (max_ch < 1) max_ch = 1;
+    if (max_ch > 12) max_ch = 12;
+    if (max_ch > max_channels) max_ch = max_channels;
+
+    // MP2K SoundInfo::chans[12] starts at offset +0x50, each SoundChannel is 0x40 (64) bytes
+    const uint8_t *chans = info + 0x50;
+    for (int32_t ch = 0; ch < max_ch; ++ch) {
+        const uint8_t *c = chans + ch * 0x40;
+        uint8_t status = c[0];
+        uint8_t rvol = c[2];
+        uint8_t lvol = c[3];
+        uint8_t key = c[8];
+        uint8_t env = c[9];
+        uint32_t wav = (uint32_t)c[0x18] | ((uint32_t)c[0x19] << 8) | ((uint32_t)c[0x1A] << 16) | ((uint32_t)c[0x1B] << 24);
+
+        bool active = (status != 0) && ((status & 0xC7) != 0) && (env > 4) && (lvol > 0 || rvol > 0) && (key >= 12 && key <= 115);
+        // Detect retrigger: new start flag (0x80), inactive->active transition, key change, or wav change
+        if (active) {
+            bool was_active = (ctx->mp2k_prev_status[ch] != 0) && ((ctx->mp2k_prev_status[ch] & 0x40) == 0);
+            bool started = ((status & 0x80) != 0) && ((ctx->mp2k_prev_status[ch] & 0x80) == 0);
+            if (!was_active || started || key != ctx->mp2k_prev_key[ch] || wav != ctx->mp2k_prev_wav[ch]) {
+                ctx->mp2k_note_gen[ch] = (ctx->mp2k_note_gen[ch] + 1u) & 0xFFFFu;
+            }
+            float vmax = (float)(lvol > rvol ? lvol : rvol) / 127.0f;
+            float env_f = (float)env / 255.0f;
+            float vel = vmax * env_f;
+            if (vel < 0.18f) vel = 0.18f;
+            if (vel > 1.0f) vel = 1.0f;
+            out_notes[ch * 3] = (float)key;
+            out_notes[ch * 3 + 1] = vel;
+            out_notes[ch * 3 + 2] = (float)(ctx->mp2k_note_gen[ch] + 1u);
+        } else {
+            out_notes[ch * 3] = -1.0f;
+            out_notes[ch * 3 + 1] = 0.0f;
+            out_notes[ch * 3 + 2] = 0.0f;
+        }
+        ctx->mp2k_prev_status[ch] = status;
+        ctx->mp2k_prev_key[ch] = key;
+        ctx->mp2k_prev_wav[ch] = wav;
+    }
+    return max_ch;
 }
 }

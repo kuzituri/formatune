@@ -15,6 +15,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.formatune.app.audio.AudioPlayerController
@@ -44,6 +45,10 @@ private fun buildActiveChannelMask(snapshot: EngineSnapshot): Long {
         if (voices[i].active) {
             mask = mask or (1L shl i)
         }
+    }
+    // Keep extra virtual sequence channels (e.g. GBA MP2K 12ch > 6 HW voices) visible
+    for (i in count until PIANO_MAX_CHANNELS) {
+        mask = mask or (1L shl i)
     }
     return mask
 }
@@ -180,6 +185,9 @@ fun PianoRollCanvas(
                 var runVelSum = 0f
                 var runLen = 0
 
+                val targetGapPx = 3.2.dp.toPx()
+                val outlineStroke = Stroke(width = 1.dp.toPx())
+
                 fun flushRun(endAgeExclusive: Int) {
                     if (runMidi < PIANO_MIN_MIDI || runMidi > PIANO_MAX_MIDI || runLen <= 0) return
                     val k = runMidi - PIANO_MIN_MIDI
@@ -188,23 +196,33 @@ fun PianoRollCanvas(
                     val rawBottom = rollHeight - runStartAge * rowH
                     val rawTop = (rollHeight - endAgeExclusive * rowH).coerceAtLeast(0f)
                     val rawH = (rawBottom - rawTop).coerceAtLeast(rowH)
-                    // Visual separation gap between consecutive retriggered notes of the same pitch
-                    val gap = if (rawH > 3.5f) minOf(2.4f, rawH * 0.22f) else 0f
+                    // Density-aware separation gap so consecutive notes stay clearly split even in fullscreen
+                    val gap = if (rawH > 3.5f) minOf(targetGapPx, rawH * 0.36f) else 0f
                     val yTop = rawTop + gap * 0.5f
                     val bh = (rawH - gap).coerceAtLeast(1.5f)
                     val avgVel = (runVelSum / runLen).coerceIn(0.25f, 1f)
                     drawRoundRect(
-                        color = baseColor.copy(alpha = 0.45f + avgVel * 0.55f),
+                        color = baseColor.copy(alpha = 0.48f + avgVel * 0.52f),
                         topLeft = Offset(x, yTop),
                         size = Size(bw, bh),
                         cornerRadius = barCorner,
                     )
-                    // Subtle bright onset highlight at the leading (top) edge of each note block
-                    if (bh >= 4.0f) {
+                    // Crisp dark border around each note block to separate consecutive retriggers in fullscreen
+                    if (bh >= 3.5f) {
                         drawRoundRect(
-                            color = Color.White.copy(alpha = 0.30f),
+                            color = bgColor.copy(alpha = 0.85f),
                             topLeft = Offset(x, yTop),
-                            size = Size(bw, minOf(2.0f, bh * 0.3f)),
+                            size = Size(bw, bh),
+                            cornerRadius = barCorner,
+                            style = outlineStroke,
+                        )
+                    }
+                    // Bright onset cap at the leading (top) edge of each note block
+                    if (bh >= 5.0f) {
+                        drawRoundRect(
+                            color = Color.White.copy(alpha = 0.38f),
+                            topLeft = Offset(x + 0.5f, yTop + 0.5f),
+                            size = Size((bw - 1f).coerceAtLeast(1f), minOf(2.5.dp.toPx(), bh * 0.28f)),
                             cornerRadius = barCorner,
                         )
                     }
