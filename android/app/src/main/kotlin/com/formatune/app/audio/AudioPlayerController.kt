@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.media.AudioAttributes
 import android.media.AudioFormat
+import android.media.AudioTimestamp
 import android.media.AudioTrack
 import android.net.Uri
 import android.os.Process
@@ -105,6 +106,11 @@ object AudioPlayerController {
     private var fgBufferFrames: Int = 4410
     @Volatile
     private var bgBufferFrames: Int = 11025
+    private val audioWrittenFrames = java.util.concurrent.atomic.AtomicLong(0L)
+    @Volatile
+    private var measuredOutputLatencyMs: Float = -1f
+    private val audioTimestamp = AudioTimestamp()
+    private var lastTimestampPollNs: Long = 0L
     private var audioThread: Thread? = null
     private var tickerJob: Job? = null
     @Volatile
@@ -135,7 +141,11 @@ object AudioPlayerController {
         if (::engine.isInitialized) engine.getFallingNotes(outBuf) else -1
 
     val audioOutputLatencyMs: Float
-        get() = ((fgBufferFrames.coerceAtLeast(0).toFloat() * 1000f) / SAMPLE_RATE.toFloat()).coerceIn(0f, 220f)
+        get() {
+            val measured = measuredOutputLatencyMs
+            if (measured > 0f) return measured
+            return ((fgBufferFrames.coerceAtLeast(0).toFloat() * 1000f) / SAMPLE_RATE.toFloat()).coerceIn(20f, 250f)
+        }
 
     @Volatile
     private var notificationThemeColorArgb: Int = 0
@@ -1372,6 +1382,7 @@ object AudioPlayerController {
                 if (trk.state == AudioTrack.STATE_INITIALIZED) {
                     runCatching { trk.pause() }
                     runCatching { trk.flush() }
+                    audioWrittenFrames.set(0L)
                 }
             }
         }
@@ -1382,6 +1393,7 @@ object AudioPlayerController {
             audioTrack?.let { trk ->
                 if (trk.state == AudioTrack.STATE_INITIALIZED && trk.playState != AudioTrack.PLAYSTATE_PLAYING) {
                     runCatching { trk.flush() }
+                    audioWrittenFrames.set(0L)
                     runCatching { trk.play() }
                 }
             }
@@ -1434,6 +1446,7 @@ object AudioPlayerController {
                 runCatching { old.stop() }
                 runCatching { old.release() }
             }
+            audioWrittenFrames.set(0L)
             audioTrack = runCatching {
                 createAudioTrack().also { trk ->
                     if (::engine.isInitialized && engine.getSnapshot().isPlaying) {
@@ -1478,7 +1491,23 @@ object AudioPlayerController {
                             waitAudioSignal(25)
                         } else {
                             val written = trk.write(pcm, 0, pcm.size, AudioTrack.WRITE_BLOCKING)
-                            if (written < 0) {
+                            if (written > 0) {
+                                val totalFrames = audioWrittenFrames.addAndGet((written / 2).toLong())
+                                val nowNs = System.nanoTime()
+                                if (nowNs - lastTimestampPollNs >= 45_000_000L) {
+                                    lastTimestampPollNs = nowNs
+                                    if (trk.getTimestamp(audioTimestamp) && audioTimestamp.framePosition > 0L && audioTimestamp.nanoTime > 0L) {
+                                        val elapsedNs = (nowNs - audioTimestamp.nanoTime).coerceIn(-50_000_000L, 500_000_000L)
+                                        val presented = audioTimestamp.framePosition.toDouble() +
+                                            (elapsedNs.toDouble() * SAMPLE_RATE.toDouble() / 1_000_000_000.0)
+                                        val rawLatMs = ((totalFrames.toDouble() - presented) * 1000.0 / SAMPLE_RATE.toDouble()).toFloat()
+                                        if (rawLatMs in 10f..600f) {
+                                            val prev = measuredOutputLatencyMs
+                                            measuredOutputLatencyMs = if (prev <= 0f) rawLatMs else (prev * 0.78f + rawLatMs * 0.22f)
+                                        }
+                                    }
+                                }
+                            } else if (written < 0) {
                                 if (written == AudioTrack.ERROR_DEAD_OBJECT) {
                                     rebuildAudioTrackOnError()
                                 } else {

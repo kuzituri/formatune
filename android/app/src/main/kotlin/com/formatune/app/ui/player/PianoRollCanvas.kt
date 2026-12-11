@@ -119,9 +119,10 @@ fun PianoRollCanvas(
         val fc = AudioPlayerController.fillFallingNotes(rawFalling)
         fallingCount = fc.toLong()
         if (fc >= 0) {
+            val speed = rawFalling[0].coerceIn(0.25f, 4.0f).toDouble()
             val engPos = rawFalling[1].toDouble() * 1000.0 + rawFalling[2].toDouble()
             lastEnginePosMs = engPos
-            visualPosMs = (engPos - AudioPlayerController.audioOutputLatencyMs.toDouble()).coerceAtLeast(0.0)
+            visualPosMs = (engPos - AudioPlayerController.audioOutputLatencyMs.toDouble() * speed).coerceAtLeast(0.0)
         }
         frameTick++
     }
@@ -144,7 +145,7 @@ fun PianoRollCanvas(
                         fallingCount = fc.toLong()
                         val speed = rawFalling[0].coerceIn(0.25f, 4.0f).toDouble()
                         val engPos = rawFalling[1].toDouble() * 1000.0 + rawFalling[2].toDouble()
-                        val targetPos = (engPos - AudioPlayerController.audioOutputLatencyMs.toDouble()).coerceAtLeast(0.0)
+                        val targetPos = (engPos - AudioPlayerController.audioOutputLatencyMs.toDouble() * speed).coerceAtLeast(0.0)
                         lastEnginePosMs = engPos
                         if (!clockInit || abs(targetPos - visualPosMs) > 120.0) {
                             visualPosMs = targetPos
@@ -196,9 +197,10 @@ fun PianoRollCanvas(
             val fc = AudioPlayerController.fillFallingNotes(rawFalling)
             fallingCount = fc.toLong()
             if (fc >= 0) {
+                val speed = rawFalling[0].coerceIn(0.25f, 4.0f).toDouble()
                 val engPos = rawFalling[1].toDouble() * 1000.0 + rawFalling[2].toDouble()
                 lastEnginePosMs = engPos
-                visualPosMs = (engPos - AudioPlayerController.audioOutputLatencyMs.toDouble()).coerceAtLeast(0.0)
+                visualPosMs = (engPos - AudioPlayerController.audioOutputLatencyMs.toDouble() * speed).coerceAtLeast(0.0)
             }
             frameTick++
         }
@@ -301,9 +303,10 @@ fun PianoRollCanvas(
                     val rawBottom = (rollHeight * (1f - (relStart / PIANO_LOOKAHEAD_MS))).coerceIn(0f, rollHeight)
                     val rawTop = (rollHeight * (1f - (relEnd / PIANO_LOOKAHEAD_MS))).coerceIn(0f, rollHeight)
                     val rawH = (rawBottom - rawTop).coerceAtLeast(2.0f)
+                    // Keep the leading (bottom) onset edge flush with rawBottom so hits land precisely on the keyboard line
                     val gap = if (rawH > 4.0f) minOf(gapPx, rawH * 0.25f) else 0f
-                    val yTop = rawTop + gap * 0.5f
-                    val bh = (rawH - gap).coerceAtLeast(1.8f)
+                    val yTop = rawTop + gap
+                    val bh = (rawBottom - yTop).coerceAtLeast(1.8f)
                     val baseColor = scopeColorForChannel(ch, darkTheme)
 
                     drawRoundRect(
