@@ -177,6 +177,7 @@ fn main() {
         build.define("_CRT_SECURE_NO_WARNINGS", None);
     } else {
         build.flag("-std=gnu99");
+        build.flag_if_supported("-Wno-incompatible-pointer-types");
     }
 
     for f in &c_files {
