@@ -542,7 +542,12 @@ fn simulate_nspc_song(ram: &[u8], song_addr: usize) -> Option<SequenceTimeline> 
 
     // N-SPC default tempo: ~$30 (~120 BPM). Tick duration in ms = 256 * 2.0ms / tempo_val
     // (Timer 0 runs at 500 Hz -> 2ms per tick, tempo accumulates by tempo_val / 256 per 2ms)
-    let mut tempo_val: f64 = 48.0;
+    let zp_tempo = ram[0x51];
+    let mut tempo_val: f64 = if (0x08..=0x7F).contains(&zp_tempo) {
+        zp_tempo as f64
+    } else {
+        48.0
+    };
     let mut global_transpose: i32 = 0;
     let mut cur_ms: f64 = 0.0;
     let mut loop_start_ms: Option<u64> = None;
@@ -737,10 +742,15 @@ fn parse_sseq_block(sseq: &[u8]) -> Option<SequenceTimeline> {
         let mut pc = start_off;
         let mut tick = 0u64;
         let mut transpose: i32 = 0;
+        let mut note_wait = false;
         let mut call_stack: Vec<usize> = Vec::new();
+        let mut loop_stack: Vec<(usize, u8)> = Vec::new(); // (loop_start_pc, remaining_iters)
+        let mut visited_ticks: std::collections::HashMap<usize, u64> = std::collections::HashMap::new();
+        let mut back_jumps = 0u32;
         let mut steps = 0usize;
 
-        while steps < 8192 && pc < seq.len() {
+        while steps < 65536 && pc < seq.len() && tick < 48 * 800 {
+            visited_ticks.entry(pc).or_insert(tick);
             let cmd = seq[pc];
             pc += 1;
             steps += 1;
@@ -751,8 +761,12 @@ fn parse_sseq_block(sseq: &[u8]) -> Option<SequenceTimeline> {
                 pc += 1;
                 let Some(dur) = read_vlq(seq, &mut pc) else { break };
                 let midi = ((cmd as i32) + transpose).clamp(12, 115) as u8;
-                let end = tick.saturating_add((dur as u64).max(1));
+                let dur_u64 = (dur as u64).max(1);
+                let end = tick.saturating_add(dur_u64);
                 raw_events.push((ch, midi, (vel as f32 / 127.0).clamp(0.15, 1.0), tick, end));
+                if note_wait {
+                    tick = end;
+                }
                 if end > max_tick {
                     max_tick = end;
                 }
@@ -781,35 +795,90 @@ fn parse_sseq_block(sseq: &[u8]) -> Option<SequenceTimeline> {
                         if pc + 3 > seq.len() { break; }
                         let target = read_u24_le(seq, pc);
                         pc += 3;
-                        if target <= pc {
-                            // Backward jump = loop end for this track
-                            if loop_tick.is_none() {
-                                loop_tick = Some(tick / 4);
-                            }
+                        if target >= seq.len() {
                             break;
                         }
-                        if target < seq.len() {
+                        if let Some(&prev_tick) = visited_ticks.get(&target) {
+                            if loop_tick.is_none() && ch == 0 {
+                                loop_tick = Some(prev_tick);
+                            }
+                            if tick == prev_tick {
+                                // Zero-length loop guard
+                                break;
+                            }
+                            back_jumps += 1;
+                            if back_jumps >= 16 {
+                                break;
+                            }
+                            pc = target;
+                        } else if target <= pc {
+                            if loop_tick.is_none() && ch == 0 {
+                                loop_tick = Some(0);
+                            }
+                            back_jumps += 1;
+                            if back_jumps >= 16 {
+                                break;
+                            }
                             pc = target;
                         } else {
-                            break;
+                            pc = target;
                         }
                     }
                     0x95 => {
                         if pc + 3 > seq.len() { break; }
                         let target = read_u24_le(seq, pc);
                         pc += 3;
-                        if call_stack.len() < 4 && target < seq.len() {
+                        if call_stack.len() < 8 && target < seq.len() {
                             call_stack.push(pc);
                             pc = target;
                         }
                     }
                     0xA0 => {
-                        // Random prefix: skip 1-byte subcmd + 4 bytes
-                        pc = pc.saturating_add(5);
+                        // Random prefix: <subcmd> [extra] <min:i16> <max:i16>
+                        if pc >= seq.len() { break; }
+                        let sub = seq[pc];
+                        pc += 1;
+                        if sub <= 0x7F {
+                            // Randomize note duration: <vel:u8> <min:i16> <max:i16>
+                            if pc + 5 > seq.len() { break; }
+                            let vel = seq[pc] & 0x7F;
+                            let min_v = i16::from_le_bytes([seq[pc + 1], seq[pc + 2]]).max(1) as u64;
+                            let max_v = i16::from_le_bytes([seq[pc + 3], seq[pc + 4]]).max(1) as u64;
+                            pc += 5;
+                            let dur_u64 = ((min_v + max_v) / 2).max(1);
+                            let midi = ((sub as i32) + transpose).clamp(12, 115) as u8;
+                            let end = tick.saturating_add(dur_u64);
+                            raw_events.push((ch, midi, (vel as f32 / 127.0).clamp(0.15, 1.0), tick, end));
+                            if note_wait {
+                                tick = end;
+                            }
+                            if end > max_tick {
+                                max_tick = end;
+                            }
+                        } else if sub == 0x80 {
+                            if pc + 4 > seq.len() { break; }
+                            let min_v = i16::from_le_bytes([seq[pc], seq[pc + 1]]).max(0) as u64;
+                            let max_v = i16::from_le_bytes([seq[pc + 2], seq[pc + 3]]).max(0) as u64;
+                            pc += 4;
+                            tick = tick.saturating_add((min_v + max_v) / 2);
+                        } else if (0xB0..=0xBD).contains(&sub) {
+                            pc = pc.saturating_add(5);
+                        } else {
+                            pc = pc.saturating_add(4);
+                        }
                     }
                     0xA1 => {
-                        // From variable prefix
-                        pc = pc.saturating_add(2);
+                        // From variable prefix: <subcmd> [extra] <var_id:u8>
+                        if pc >= seq.len() { break; }
+                        let sub = seq[pc];
+                        pc += 1;
+                        if sub <= 0x7F {
+                            pc = pc.saturating_add(2);
+                        } else if (0xB0..=0xBD).contains(&sub) {
+                            pc = pc.saturating_add(2);
+                        } else {
+                            pc = pc.saturating_add(1);
+                        }
                     }
                     0xA2 => {
                         // Conditional prefix (no extra bytes)
@@ -821,8 +890,17 @@ fn parse_sseq_block(sseq: &[u8]) -> Option<SequenceTimeline> {
                         if pc >= seq.len() { break; }
                         let arg = seq[pc];
                         pc += 1;
-                        if cmd == 0xC3 {
-                            transpose = (arg as i8) as i32;
+                        match cmd {
+                            0xC3 => transpose = (arg as i8) as i32,
+                            0xC7 => note_wait = arg != 0,
+                            0xD4 => {
+                                // Loop Start: arg = repeat count (0 = infinite -> expand once as 2x)
+                                let reps = if arg == 0 { 1 } else { arg };
+                                if loop_stack.len() < 4 {
+                                    loop_stack.push((pc, reps));
+                                }
+                            }
+                            _ => {}
                         }
                     }
                     0xE0..=0xE3 => {
@@ -834,7 +912,13 @@ fn parse_sseq_block(sseq: &[u8]) -> Option<SequenceTimeline> {
                         }
                     }
                     0xFC => {
-                        // Loop end
+                        // Loop End
+                        if let Some((start_pc, rem)) = loop_stack.pop() {
+                            if rem > 1 {
+                                loop_stack.push((start_pc, rem - 1));
+                                pc = start_pc;
+                            }
+                        }
                     }
                     0xFD => {
                         if let Some(ret) = call_stack.pop() {
@@ -1084,5 +1168,34 @@ mod tests {
         assert_eq!(tl.events[1].midi_note, 64);
         assert_eq!(tl.events[2].midi_note, 67);
         assert_eq!(tl.events[3].midi_note, 72);
+    }
+
+    #[test]
+    fn nitro_sseq_note_wait_advances_time_without_explicit_rest() {
+        let mut sseq = Vec::new();
+        sseq.extend_from_slice(b"SSEQ");
+        sseq.extend_from_slice(&[0xFF, 0xFE, 0x00, 0x01]);
+        sseq.extend_from_slice(&64u32.to_le_bytes());
+        sseq.extend_from_slice(&16u16.to_le_bytes());
+        sseq.extend_from_slice(&1u16.to_le_bytes());
+        sseq.extend_from_slice(b"DATA");
+        sseq.extend_from_slice(&48u32.to_le_bytes());
+        sseq.extend_from_slice(&0x1Cu32.to_le_bytes());
+        let code = [
+            0xE1u8, 120, 0, // 120 BPM (48 ticks = 500ms)
+            0xC7, 1,        // Note Wait ON
+            60, 100, 48,    // C4: 0..500ms
+            64, 100, 48,    // E4: 500..1000ms
+            67, 100, 48,    // G4: 1000..1500ms
+            72, 100, 48,    // C5: 1500..2000ms
+            0xFF,
+        ];
+        sseq.extend_from_slice(&code);
+        let tl = parse_nitro_sseq_sequence(&sseq, &[]).expect("SSEQ note wait should parse");
+        assert_eq!(tl.events.len(), 4);
+        assert_eq!(tl.events[0].start_ms, 0);
+        assert_eq!(tl.events[1].start_ms, 500);
+        assert_eq!(tl.events[2].start_ms, 1000);
+        assert_eq!(tl.events[3].start_ms, 1500);
     }
 }

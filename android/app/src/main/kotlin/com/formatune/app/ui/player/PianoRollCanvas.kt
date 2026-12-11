@@ -22,8 +22,8 @@ import com.formatune.app.audio.EngineSnapshot
 import com.formatune.app.ui.theme.LocalDarkTheme
 import kotlin.math.roundToInt
 
-private const val PIANO_MIN_MIDI = 36 // C2
-private const val PIANO_MAX_MIDI = 96 // C7
+private const val PIANO_MIN_MIDI = 24 // C1
+private const val PIANO_MAX_MIDI = 108 // C8
 private const val PIANO_KEY_COUNT = PIANO_MAX_MIDI - PIANO_MIN_MIDI + 1 // 61 keys
 private const val PIANO_MAX_CHANNELS = 32
 private const val PIANO_HISTORY_FRAMES = 150 // ~2.5s at 60Hz

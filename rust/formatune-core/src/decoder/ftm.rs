@@ -411,20 +411,8 @@ impl AudioDecoder for FtmDecoder {
                 let _guard = FTM_LOCK.lock().unwrap_or_else(|e| e.into_inner());
                 unsafe {
                     sys::ftm_render_stereo(self.handle, out.as_mut_ptr(), out_frames as u32);
-                    let max_ch = self.voice_names.len().min(MAX_SCOPE_CHANNELS);
-                    if max_ch > 0 {
-                        let needed = max_ch * CHANNEL_WAVE_SAMPLES;
-                        if self.channel_waves.len() != needed {
-                            self.channel_waves.resize(needed, 0.0);
-                        }
-                        sys::ftm_get_channel_waveforms(
-                            self.handle,
-                            self.channel_waves.as_mut_ptr(),
-                            max_ch as i32,
-                            CHANNEL_WAVE_SAMPLES as i32,
-                        );
-                    }
                 }
+                self.refresh_channel_waves();
             }
             return Ok(());
         }
