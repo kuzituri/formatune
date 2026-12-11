@@ -519,14 +519,13 @@ impl AudioDecoder for GmeDecoder {
             // cpu_lag_max assertion; restart track and advance in small normal render chunks.
             self.start_track(self.current_track)?;
             let capped_ms = ms.min(600_000);
-            let target_stereo_samples = ((capped_ms as u128)
+            let target_frames = ((capped_ms as u128)
                 * (self.sample_rate as u128)
-                * 2u128
                 / 1000u128) as usize;
-            let mut remaining = target_stereo_samples;
+            let mut remaining = target_frames * 2;
             let mut scratch = [0i16; 2048];
-            while remaining > 0 {
-                let chunk = remaining.min(scratch.len());
+            while remaining >= 2 {
+                let chunk = remaining.min(scratch.len()) & !1;
                 self.render_i16(&mut scratch[..chunk])?;
                 remaining -= chunk;
             }
@@ -544,7 +543,9 @@ impl AudioDecoder for GmeDecoder {
 
     fn render_i16(&mut self, out: &mut [i16]) -> Result<(), String> {
         if !self.multi_channel {
-            let err = unsafe { sys::gme_play(self.emu, out.len() as c_int, out.as_mut_ptr()) };
+            let even_len = out.len() & !1;
+            if even_len == 0 { return Ok(()); }
+            let err = unsafe { sys::gme_play(self.emu, even_len as c_int, out.as_mut_ptr()) };
             if !err.is_null() {
                 let msg = unsafe { cstr_to_string(err) };
                 return Err(format!("GME play failed: {msg}"));
