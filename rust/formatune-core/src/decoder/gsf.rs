@@ -22,7 +22,7 @@ pub struct GsfDecoder {
     resample_phase: f64,
     raw_scratch: Vec<i16>,
     channel_waves: [[f32; CHANNEL_WAVE_SAMPLES]; 6],
-    channel_notes_cache: [f32; 36],
+    channel_notes_cache: [f32; 45],
     channel_notes_count: usize,
     has_mp2k: bool,
     prev_vel: [f32; 6],
@@ -109,7 +109,7 @@ impl GsfDecoder {
             resample_phase: 0.0,
             raw_scratch: Vec::new(),
             channel_waves: [[0.0; CHANNEL_WAVE_SAMPLES]; 6],
-            channel_notes_cache: [-1.0; 36],
+            channel_notes_cache: [-1.0; 45],
             channel_notes_count: 6,
             has_mp2k: false,
             prev_vel: [0.0; 6],
@@ -151,50 +151,51 @@ impl GsfDecoder {
 
     fn capture_channel_waves(&mut self) {
         unsafe {
-            let mp2k_n = sys::gsf_get_mp2k_notes(self.handle, self.channel_notes_cache.as_mut_ptr(), 12).max(0) as usize;
-            if mp2k_n > 0 {
+            let mut has_mp2k_i: i32 = 0;
+            let live_n = sys::gsf_get_live_notes(
+                self.handle,
+                self.channel_notes_cache.as_mut_ptr(),
+                15,
+                self.mute_mask,
+                &mut has_mp2k_i,
+            )
+            .max(0) as usize;
+            if has_mp2k_i != 0 && live_n >= 3 {
                 self.has_mp2k = true;
-                self.channel_notes_count = mp2k_n;
-                // Respect DirectSound A/B mute (bits 4 and 5)
-                if ((self.mute_mask >> 4) & 1) != 0 && ((self.mute_mask >> 5) & 1) != 0 {
-                    for c in 0..mp2k_n {
-                        self.channel_notes_cache[c * 3] = -1.0;
-                        self.channel_notes_cache[c * 3 + 1] = 0.0;
-                        self.channel_notes_cache[c * 3 + 2] = 0.0;
-                    }
-                }
+                self.channel_notes_count = live_n.min(15);
             } else {
-                self.channel_notes_count = 6;
+                // Non-MP2K driver: keep hardware PSG 0..2 from gsf_get_live_notes, fallback YIN for DirectSound A/B (slots 3..4)
+                self.has_mp2k = false;
+                self.channel_notes_count = 5;
                 let mut ring_buf = [0.0f32; 1024];
                 let sr_f = self.sample_rate as f32;
-                for ch in 0..6usize {
-                if ((self.mute_mask >> ch) & 1) != 0 || ch == 3 {
-                    self.channel_notes_cache[ch * 3] = -1.0;
-                    self.channel_notes_cache[ch * 3 + 1] = 0.0;
-                    self.channel_notes_cache[ch * 3 + 2] = 0.0;
-                    self.prev_vel[ch] = 0.0;
-                    continue;
-                }
-                let got = sys::gsf_get_channel_ring(ch as i32, ring_buf.as_mut_ptr(), 1024).max(0) as usize;
-                if got >= 64 {
-                    let (midi, vel) = detect_midi_note_and_amp(&ring_buf[..got], sr_f);
-                    if midi >= 12.0 && vel > 0.04 {
-                        if self.prev_vel[ch] < 0.04 || vel > self.prev_vel[ch] * 1.45 {
-                            self.note_gen[ch] = (self.note_gen[ch] + 1) & 0xFFFF;
-                        }
-                        self.channel_notes_cache[ch * 3] = midi;
-                        self.channel_notes_cache[ch * 3 + 1] = vel;
-                        self.channel_notes_cache[ch * 3 + 2] = (self.note_gen[ch] + 1) as f32;
-                    } else {
-                        self.channel_notes_cache[ch * 3] = -1.0;
-                        self.channel_notes_cache[ch * 3 + 1] = 0.0;
-                        self.channel_notes_cache[ch * 3 + 2] = 0.0;
+                for (slot, hw_ch) in [(3usize, 4usize), (4usize, 5usize)] {
+                    if ((self.mute_mask >> hw_ch) & 1) != 0 {
+                        self.channel_notes_cache[slot * 3] = -1.0;
+                        self.channel_notes_cache[slot * 3 + 1] = 0.0;
+                        self.channel_notes_cache[slot * 3 + 2] = 0.0;
+                        self.prev_vel[hw_ch] = 0.0;
+                        continue;
                     }
-                    self.prev_vel[ch] = vel;
+                    let got = sys::gsf_get_channel_ring(hw_ch as i32, ring_buf.as_mut_ptr(), 1024).max(0) as usize;
+                    if got >= 64 {
+                        let (midi, vel) = detect_midi_note_and_amp(&ring_buf[..got], sr_f);
+                        if midi >= 12.0 && vel > 0.04 {
+                            if self.prev_vel[hw_ch] < 0.04 || vel > self.prev_vel[hw_ch] * 1.45 {
+                                self.note_gen[hw_ch] = (self.note_gen[hw_ch] + 1) & 0xFFFF;
+                            }
+                            self.channel_notes_cache[slot * 3] = midi;
+                            self.channel_notes_cache[slot * 3 + 1] = vel;
+                            self.channel_notes_cache[slot * 3 + 2] = (self.note_gen[hw_ch] + 1) as f32;
+                        } else {
+                            self.channel_notes_cache[slot * 3] = -1.0;
+                            self.channel_notes_cache[slot * 3 + 1] = 0.0;
+                            self.channel_notes_cache[slot * 3 + 2] = 0.0;
+                        }
+                        self.prev_vel[hw_ch] = vel;
+                    }
                 }
-            }
-            }
-            sys::gsf_get_channel_waveforms(
+            }            sys::gsf_get_channel_waveforms(
                 self.handle,
                 self.scope_scratch.as_mut_ptr(),
                 256,
@@ -340,7 +341,7 @@ impl AudioDecoder for GsfDecoder {
     fn has_direct_sequence(&self) -> bool { self.has_mp2k }
 
     fn channel_notes(&self, out: &mut Vec<f32>) -> usize {
-        let n = self.channel_notes_count.clamp(1, 12);
+        let n = self.channel_notes_count.clamp(1, 15);
         out.clear();
         out.extend_from_slice(&self.channel_notes_cache[..n * 3]);
         n

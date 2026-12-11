@@ -1,3 +1,4 @@
+#include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -25,11 +26,16 @@ struct GsfContext {
     GBASystem gba;
     RingSoundOut out;
     uint32_t sample_rate;
-    int32_t mp2k_info_loc = -1; // >=0: IWRAM offset, < -1: -(EWRAM offset + 2)
+    int32_t mp2k_info_loc = -1; // >=0: IWRAM offset, <= -2: -(EWRAM offset + 2)
     uint32_t mp2k_note_gen[12]{};
     uint8_t mp2k_prev_status[12]{};
     uint8_t mp2k_prev_key[12]{};
+    uint8_t mp2k_prev_env[12]{};
+    uint32_t mp2k_prev_count[12]{};
     uint32_t mp2k_prev_wav[12]{};
+    uint32_t psg_note_gen[3]{};
+    int psg_prev_midi[3]{-1, -1, -1};
+    int psg_prev_vol[3]{0, 0, 0};
 };
 
 constexpr int GSF_SCOPE_CHANNELS = 6;
@@ -49,6 +55,10 @@ struct GsfScopeState {
     int cur_gb_osc = -1;
     bool active = false;
     std::vector<GsfScopeEvent> events[GSF_SCOPE_CHANNELS];
+    int psg_en[3]{};
+    int psg_vol[3]{};
+    int psg_freq_reg[3]{};
+    int psg_nr51 = 0;
 
     void reset(uint32_t sr) {
         memset(ring, 0, sizeof(ring));
@@ -89,6 +99,13 @@ void gsf_scope_pcm_record(int ch, int32_t time, int amp) {
     if (ev.size() < 4096) {
         ev.push_back({time, (float)amp * (1.0f / 128.0f)});
     }
+}
+
+void gsf_scope_record_psg_state(int en1, int vol1, int freq1, int en2, int vol2, int freq2, int en3, int vol3, int freq3, int nr51) {
+    g_gsf_scope.psg_en[0] = en1; g_gsf_scope.psg_vol[0] = vol1; g_gsf_scope.psg_freq_reg[0] = freq1;
+    g_gsf_scope.psg_en[1] = en2; g_gsf_scope.psg_vol[1] = vol2; g_gsf_scope.psg_freq_reg[1] = freq2;
+    g_gsf_scope.psg_en[2] = en3; g_gsf_scope.psg_vol[2] = vol3; g_gsf_scope.psg_freq_reg[2] = freq3;
+    g_gsf_scope.psg_nr51 = nr51;
 }
 
 void gsf_scope_finish_gb_frame(int32_t end_time) {
@@ -258,77 +275,162 @@ int32_t gsf_get_channel_ring(int32_t ch, float *out, int32_t max_len) {
     return n;
 }
 
+static inline uint32_t read_u32_le(const uint8_t *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static bool is_valid_mp2k_sound_info(const uint8_t *p) {
+    if ((p[0] != 'S' && p[0] != 'T') || p[1] != 'm' || p[2] != 's' || p[3] != 'h') return false;
+    uint8_t pcm_dma_cnt = p[4];
+    uint8_t max_ch = p[6];
+    uint8_t master_vol = p[7];
+    uint8_t freq_mode = p[8];
+    uint8_t mode = p[9];
+    // Reject literal "Smsh" constants inside code/pointer tables (e.g. followed by 0x08xxxxxx ROM ptr)
+    if (pcm_dma_cnt > 8) return false;
+    if (max_ch < 1 || max_ch > 12) return false;
+    if (master_vol == 0 || master_vol > 15) return false;
+    if (freq_mode > 15 || mode > 15) return false;
+    return true;
+}
+
 static int32_t find_mp2k_sound_info(GsfContext *ctx) {
     if (!ctx) return -1;
-    // Check cached location first
+    // Verify cached location
     if (ctx->mp2k_info_loc >= 0 && ctx->gba.internalRAM && ctx->mp2k_info_loc + 0x350 <= 0x8000) {
-        const uint8_t *p = ctx->gba.internalRAM + ctx->mp2k_info_loc;
-        if (p[0] == 'S' && p[1] == 'm' && p[2] == 's' && p[3] == 'h') return ctx->mp2k_info_loc;
+        if (is_valid_mp2k_sound_info(ctx->gba.internalRAM + ctx->mp2k_info_loc)) {
+            return ctx->mp2k_info_loc;
+        }
+        ctx->mp2k_info_loc = -1;
     } else if (ctx->mp2k_info_loc <= -2 && ctx->gba.workRAM) {
         int32_t off = -(ctx->mp2k_info_loc + 2);
-        if (off + 0x350 <= 0x40000) {
-            const uint8_t *p = ctx->gba.workRAM + off;
-            if (p[0] == 'S' && p[1] == 'm' && p[2] == 's' && p[3] == 'h') return ctx->mp2k_info_loc;
+        if (off + 0x350 <= 0x40000 && is_valid_mp2k_sound_info(ctx->gba.workRAM + off)) {
+            return ctx->mp2k_info_loc;
         }
+        ctx->mp2k_info_loc = -1;
     }
-    // Scan 32KB IWRAM (most MP2K games place SoundInfo here)
+    // Scan 32KB IWRAM
     if (ctx->gba.internalRAM) {
         for (int32_t off = 0; off + 0x350 <= 0x8000; off += 4) {
-            const uint8_t *p = ctx->gba.internalRAM + off;
-            if (p[0] == 'S' && p[1] == 'm' && p[2] == 's' && p[3] == 'h') {
-                uint8_t max_ch = p[6];
-                if (max_ch >= 1 && max_ch <= 12) {
-                    ctx->mp2k_info_loc = off;
-                    return off;
-                }
+            if (is_valid_mp2k_sound_info(ctx->gba.internalRAM + off)) {
+                ctx->mp2k_info_loc = off;
+                return off;
             }
         }
     }
-    // Fallback: scan 256KB EWRAM
+    // Scan 256KB EWRAM
     if (ctx->gba.workRAM) {
         for (int32_t off = 0; off + 0x350 <= 0x40000; off += 4) {
-            const uint8_t *p = ctx->gba.workRAM + off;
-            if (p[0] == 'S' && p[1] == 'm' && p[2] == 's' && p[3] == 'h') {
-                uint8_t max_ch = p[6];
-                if (max_ch >= 1 && max_ch <= 12) {
-                    ctx->mp2k_info_loc = -(off + 2);
-                    return ctx->mp2k_info_loc;
-                }
+            if (is_valid_mp2k_sound_info(ctx->gba.workRAM + off)) {
+                ctx->mp2k_info_loc = -(off + 2);
+                return ctx->mp2k_info_loc;
             }
         }
     }
     return -1;
 }
 
-int32_t gsf_get_mp2k_notes(void *handle, float *out_notes, int32_t max_channels) {
-    if (!handle || !out_notes || max_channels <= 0) return 0;
-    GsfContext *ctx = static_cast<GsfContext *>(handle);
-    int32_t loc = find_mp2k_sound_info(ctx);
-    if (loc == -1) return 0;
+static void read_gba_psg_notes(GsfContext *ctx, float *out_notes, uint32_t mute_mask) {
+    for (int ch = 0; ch < 3; ++ch) {
+        out_notes[ch * 3] = -1.0f;
+        out_notes[ch * 3 + 1] = 0.0f;
+        out_notes[ch * 3 + 2] = 0.0f;
+    }
+    if (!ctx) return;
 
+    int nr51 = g_gsf_scope.psg_nr51;
+    for (int ch = 0; ch < 3; ++ch) {
+        if (((mute_mask >> ch) & 1u) != 0) {
+            ctx->psg_prev_midi[ch] = -1;
+            ctx->psg_prev_vol[ch] = 0;
+            continue;
+        }
+        bool routed = ((nr51 & (1 << ch)) != 0) || ((nr51 & (1 << (ch + 4))) != 0);
+        bool enabled = (g_gsf_scope.psg_en[ch] != 0) && routed;
+        int vol = g_gsf_scope.psg_vol[ch];
+        int x = g_gsf_scope.psg_freq_reg[ch];
+        float freq = 0.0f;
+        if (enabled && vol > 0 && x >= 0 && x < 2048) {
+            freq = (ch < 2 ? 131072.0f : 65536.0f) / (float)(2048 - x);
+        }
+
+        if (freq >= 27.5f && freq <= 12544.0f && vol > 0) {
+            float midi = 69.0f + 12.0f * log2f(freq / 440.0f);
+            if (midi < 12.0f) midi = 12.0f;
+            if (midi > 115.0f) midi = 115.0f;
+            int midi_i = (int)(midi + 0.5f);
+            if (ctx->psg_prev_midi[ch] < 0 || midi_i != ctx->psg_prev_midi[ch] || vol > ctx->psg_prev_vol[ch] + 2) {
+                ctx->psg_note_gen[ch] = (ctx->psg_note_gen[ch] + 1u) & 0xFFFFu;
+            }
+            float vel = (float)vol / 15.0f;
+            if (vel < 0.2f) vel = 0.2f;
+            if (vel > 1.0f) vel = 1.0f;
+            out_notes[ch * 3] = midi;
+            out_notes[ch * 3 + 1] = vel;
+            out_notes[ch * 3 + 2] = (float)(ctx->psg_note_gen[ch] + 1u);
+            ctx->psg_prev_midi[ch] = midi_i;
+            ctx->psg_prev_vol[ch] = vol;
+        } else {
+            ctx->psg_prev_midi[ch] = -1;
+            ctx->psg_prev_vol[ch] = 0;
+        }
+    }
+}
+int32_t gsf_get_live_notes(void *handle, float *out_notes, int32_t max_channels, uint32_t mute_mask, int32_t *out_has_mp2k) {
+    if (out_has_mp2k) *out_has_mp2k = 0;
+    if (!handle || !out_notes || max_channels < 3) return 0;
+    GsfContext *ctx = static_cast<GsfContext *>(handle);
+
+    // Slots 0..2: Hardware GBA PSG (Pulse 1, Pulse 2, Wave)
+    read_gba_psg_notes(ctx, out_notes, mute_mask);
+
+    int32_t loc = find_mp2k_sound_info(ctx);
+    if (loc == -1) {
+        return 3;
+    }
+
+    if (out_has_mp2k) *out_has_mp2k = 1;
     const uint8_t *info = (loc >= 0) ? (ctx->gba.internalRAM + loc) : (ctx->gba.workRAM + (-(loc + 2)));
     int32_t max_ch = (int32_t)info[6];
     if (max_ch < 1) max_ch = 1;
     if (max_ch > 12) max_ch = 12;
-    if (max_ch > max_channels) max_ch = max_channels;
+    int32_t avail = max_channels - 3;
+    if (max_ch > avail) max_ch = avail;
 
-    // MP2K SoundInfo::chans[12] starts at offset +0x50, each SoundChannel is 0x40 (64) bytes
+    bool ds_muted = (((mute_mask >> 4) & 1u) != 0) && (((mute_mask >> 5) & 1u) != 0);
+
+    // MP2K SoundInfo::chans[12] at offset +0x50, each SoundChannel is 0x40 bytes
     const uint8_t *chans = info + 0x50;
     for (int32_t ch = 0; ch < max_ch; ++ch) {
+        int32_t out_idx = (3 + ch) * 3;
         const uint8_t *c = chans + ch * 0x40;
-        uint8_t status = c[0];
-        uint8_t rvol = c[2];
-        uint8_t lvol = c[3];
-        uint8_t key = c[8];
-        uint8_t env = c[9];
-        uint32_t wav = (uint32_t)c[0x18] | ((uint32_t)c[0x19] << 8) | ((uint32_t)c[0x1A] << 16) | ((uint32_t)c[0x1B] << 24);
+        uint8_t status = c[0x00];
+        uint8_t type = c[0x01];
+        uint8_t rvol = c[0x02];
+        uint8_t lvol = c[0x03];
+        uint8_t key = c[0x08];
+        uint8_t env = c[0x09];
+        uint32_t count = read_u32_le(c + 0x18);
+        uint32_t wav = read_u32_le(c + 0x24);
 
-        bool active = (status != 0) && ((status & 0xC7) != 0) && (env > 4) && (lvol > 0 || rvol > 0) && (key >= 12 && key <= 115);
-        // Detect retrigger: new start flag (0x80), inactive->active transition, key change, or wav change
+        // Exclude fixed-frequency percussion/SFX (type & 0x08) and faded-out release tails
+        bool is_fixed_freq = (type & 0x08) != 0;
+        bool in_release = (status & 0x40) != 0;
+        bool active = !ds_muted
+            && !is_fixed_freq
+            && (status != 0)
+            && ((status & 0xC7) != 0)
+            && (wav != 0)
+            && (lvol > 0 || rvol > 0)
+            && (in_release ? (env >= 20) : (env > 4))
+            && (key >= 12 && key <= 115);
+
         if (active) {
             bool was_active = (ctx->mp2k_prev_status[ch] != 0) && ((ctx->mp2k_prev_status[ch] & 0x40) == 0);
             bool started = ((status & 0x80) != 0) && ((ctx->mp2k_prev_status[ch] & 0x80) == 0);
-            if (!was_active || started || key != ctx->mp2k_prev_key[ch] || wav != ctx->mp2k_prev_wav[ch]) {
+            bool count_reloaded = (count > ctx->mp2k_prev_count[ch] + 32u);
+            bool env_reattack = (env > ctx->mp2k_prev_env[ch] + 40);
+            if (!was_active || started || count_reloaded || env_reattack || key != ctx->mp2k_prev_key[ch] || wav != ctx->mp2k_prev_wav[ch]) {
                 ctx->mp2k_note_gen[ch] = (ctx->mp2k_note_gen[ch] + 1u) & 0xFFFFu;
             }
             float vmax = (float)(lvol > rvol ? lvol : rvol) / 127.0f;
@@ -336,18 +438,20 @@ int32_t gsf_get_mp2k_notes(void *handle, float *out_notes, int32_t max_channels)
             float vel = vmax * env_f;
             if (vel < 0.18f) vel = 0.18f;
             if (vel > 1.0f) vel = 1.0f;
-            out_notes[ch * 3] = (float)key;
-            out_notes[ch * 3 + 1] = vel;
-            out_notes[ch * 3 + 2] = (float)(ctx->mp2k_note_gen[ch] + 1u);
+            out_notes[out_idx] = (float)key;
+            out_notes[out_idx + 1] = vel;
+            out_notes[out_idx + 2] = (float)(ctx->mp2k_note_gen[ch] + 1u);
         } else {
-            out_notes[ch * 3] = -1.0f;
-            out_notes[ch * 3 + 1] = 0.0f;
-            out_notes[ch * 3 + 2] = 0.0f;
+            out_notes[out_idx] = -1.0f;
+            out_notes[out_idx + 1] = 0.0f;
+            out_notes[out_idx + 2] = 0.0f;
         }
         ctx->mp2k_prev_status[ch] = status;
         ctx->mp2k_prev_key[ch] = key;
+        ctx->mp2k_prev_env[ch] = env;
+        ctx->mp2k_prev_count[ch] = count;
         ctx->mp2k_prev_wav[ch] = wav;
     }
-    return max_ch;
+    return 3 + max_ch;
 }
 }

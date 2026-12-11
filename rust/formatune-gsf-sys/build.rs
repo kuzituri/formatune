@@ -103,7 +103,7 @@ inline void Gb_Osc::update_amp( blip_time_t time, int new_amp )
         .expect("Failed to read vendor Gb_Apu.cpp");
     let mut gb_apu = gb_apu_orig.replace("\r\n", "\n");
     let apu_hdr_t = "#include \"blargg_source.h\"";
-    let apu_hdr_r = "#include \"blargg_source.h\"\n#include <stdint.h>\nextern \"C\" void gsf_scope_set_gb_osc(int osc);\nextern \"C\" void gsf_scope_finish_gb_frame(int32_t end_time);";
+    let apu_hdr_r = "#include \"blargg_source.h\"\n#include <stdint.h>\nextern \"C\" void gsf_scope_set_gb_osc(int osc);\nextern \"C\" void gsf_scope_finish_gb_frame(int32_t end_time);\nextern \"C\" void gsf_scope_record_psg_state(int en1, int vol1, int freq1, int en2, int vol2, int freq2, int en3, int vol3, int freq3, int nr51);";
     assert!(gb_apu.contains(apu_hdr_t), "Gb_Apu.cpp header anchor not found");
     gb_apu = gb_apu.replacen(apu_hdr_t, apu_hdr_r, 1);
 
@@ -130,7 +130,7 @@ void Gb_Apu::end_frame( blip_time_t end_time )
 {
 \tif ( end_time > last_time )
 \t\trun_until( end_time );
-\tgsf_scope_finish_gb_frame( (int32_t) end_time );";
+\tint psg_v3 = 0; if ( regs [10] & 0x80 ) { int vc = (regs [12] >> 5) & 3; if ( regs [12] & 0x80 ) psg_v3 = 12; else if ( vc == 1 ) psg_v3 = 15; else if ( vc == 2 ) psg_v3 = 8; else if ( vc == 3 ) psg_v3 = 4; }\n\tgsf_scope_record_psg_state( square1.enabled ? 1 : 0, square1.volume, ((regs [4] & 7) << 8) | regs [3], square2.enabled ? 1 : 0, square2.volume, ((regs [9] & 7) << 8) | regs [8], wave.enabled ? 1 : 0, psg_v3, ((regs [14] & 7) << 8) | regs [13], regs [0x15] );\n\tgsf_scope_finish_gb_frame( (int32_t) end_time );";
     assert!(gb_apu.contains(end_frame_t), "Gb_Apu.cpp end_frame anchor not found");
     gb_apu = gb_apu.replacen(end_frame_t, end_frame_r, 1);
     let patched_gb_apu = patched_root.join("apu").join("Gb_Apu.cpp");
