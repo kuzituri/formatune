@@ -55,6 +55,7 @@ static YmVoiceState g_ym_voices[6] = {};
 static SimpleToneState g_sms_psg[3] = {};
 static SimpleToneState g_nes_tones[3] = {};
 static SimpleToneState g_gb_tones[3] = {};
+static SimpleToneState g_vrc6_tones[3] = {};
 
 static inline void update_simple_tone(SimpleToneState &st, bool active, float freq, int vol, int max_vol) {
     if (active && freq >= 27.5f && freq <= 12544.0f && vol > 0) {
@@ -318,6 +319,7 @@ void gme_scope_reset(void) {
     memset(g_sms_psg, 0, sizeof(g_sms_psg));
     memset(g_nes_tones, 0, sizeof(g_nes_tones));
     memset(g_gb_tones, 0, sizeof(g_gb_tones));
+    memset(g_vrc6_tones, 0, sizeof(g_vrc6_tones));
     memset(g_ym_rings, 0, sizeof(g_ym_rings));
     g_ym_cur_ch = 0;
     memset(&g_pcm_ring, 0, sizeof(g_pcm_ring));
@@ -720,6 +722,44 @@ int gme_scope_gb_get_notes(float *out_notes, int max_channels) {
             out_notes[i * 3] = g_gb_tones[i].midi;
             out_notes[i * 3 + 1] = g_gb_tones[i].vel;
             out_notes[i * 3 + 2] = (float)(g_gb_tones[i].note_gen + 1u);
+        } else {
+            out_notes[i * 3] = -1.0f;
+            out_notes[i * 3 + 1] = 0.0f;
+            out_notes[i * 3 + 2] = 0.0f;
+        }
+    }
+    return n;
+}
+
+void gme_scope_vrc6_state(
+    int saw_en, int saw_vol, int saw_per,
+    int sq1_en, int sq1_vol, int sq1_per,
+    int sq2_en, int sq2_vol, int sq2_per
+) {
+    // Slot 0: VRC6 Saw Wave (14 steps per cycle)
+    bool a0 = (saw_en != 0 && saw_vol > 0 && saw_per > 4 && saw_per <= 0x1000);
+    float f0 = a0 ? (1789772.727f / (14.0f * (float)saw_per)) : 0.0f;
+    update_simple_tone(g_vrc6_tones[0], a0, f0, saw_vol, 36);
+
+    // Slot 1: VRC6 Square 3 (oscs[0], 16 steps per cycle)
+    bool a1 = (sq1_en != 0 && sq1_vol > 0 && sq1_per > 4 && sq1_per <= 0x1000);
+    float f1 = a1 ? (1789772.727f / (16.0f * (float)sq1_per)) : 0.0f;
+    update_simple_tone(g_vrc6_tones[1], a1, f1, sq1_vol, 15);
+
+    // Slot 2: VRC6 Square 4 (oscs[1], 16 steps per cycle)
+    bool a2 = (sq2_en != 0 && sq2_vol > 0 && sq2_per > 4 && sq2_per <= 0x1000);
+    float f2 = a2 ? (1789772.727f / (16.0f * (float)sq2_per)) : 0.0f;
+    update_simple_tone(g_vrc6_tones[2], a2, f2, sq2_vol, 15);
+}
+
+int gme_scope_vrc6_get_notes(float *out_notes, int max_channels) {
+    if (!out_notes || max_channels <= 0) return 0;
+    int n = max_channels < 3 ? max_channels : 3;
+    for (int i = 0; i < n; ++i) {
+        if (g_vrc6_tones[i].active) {
+            out_notes[i * 3] = g_vrc6_tones[i].midi;
+            out_notes[i * 3 + 1] = g_vrc6_tones[i].vel;
+            out_notes[i * 3 + 2] = (float)(g_vrc6_tones[i].note_gen + 1u);
         } else {
             out_notes[i * 3] = -1.0f;
             out_notes[i * 3 + 1] = 0.0f;

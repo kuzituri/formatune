@@ -33,6 +33,7 @@ pub struct GmeDecoder {
     vgm_notes_cache: [f32; 30],
     nes_notes_cache: [f32; 9],
     gb_notes_cache: [f32; 9],
+    vrc6_notes_cache: [f32; 9],
 }
 
 #[derive(Debug, Default, Clone)]
@@ -271,9 +272,26 @@ impl GmeDecoder {
             vgm_notes_cache: [-1.0; 30],
             nes_notes_cache: [-1.0; 9],
             gb_notes_cache: [-1.0; 9],
+            vrc6_notes_cache: [-1.0; 9],
         };
         decoder.start_track(0)?;
         Ok(decoder)
+    }
+
+    fn refresh_direct_notes(&mut self) {
+        if self.internal_scope_mode == 1 {
+            unsafe { sys::gme_scope_spc_get_notes(self.spc_notes_cache.as_mut_ptr(), 8); }
+        } else if self.internal_scope_mode == 2 {
+            unsafe { sys::gme_scope_vgm_get_notes(self.vgm_notes_cache.as_mut_ptr(), 10); }
+        }
+        if self.format_ext == "NSF" || self.format_ext == "NSFE" {
+            unsafe {
+                sys::gme_scope_nes_get_notes(self.nes_notes_cache.as_mut_ptr(), 3);
+                sys::gme_scope_vrc6_get_notes(self.vrc6_notes_cache.as_mut_ptr(), 3);
+            }
+        } else if self.format_ext == "GBS" {
+            unsafe { sys::gme_scope_gb_get_notes(self.gb_notes_cache.as_mut_ptr(), 3); }
+        }
     }
 
     pub fn sample_rate(&self) -> u32 {
@@ -549,6 +567,24 @@ impl AudioDecoder for GmeDecoder {
                     out.push(-1.0);
                     out.push(0.0);
                     out.push(0.0);
+                } else if (self.format_ext == "NSF" || self.format_ext == "NSFE")
+                    && self.voice_names.get(v).map(|n| n.as_str()) == Some("Saw Wave")
+                {
+                    out.push(self.vrc6_notes_cache[0]);
+                    out.push(self.vrc6_notes_cache[1]);
+                    out.push(self.vrc6_notes_cache[2]);
+                } else if (self.format_ext == "NSF" || self.format_ext == "NSFE")
+                    && self.voice_names.get(v).map(|n| n.as_str()) == Some("Square 3")
+                {
+                    out.push(self.vrc6_notes_cache[3]);
+                    out.push(self.vrc6_notes_cache[4]);
+                    out.push(self.vrc6_notes_cache[5]);
+                } else if (self.format_ext == "NSF" || self.format_ext == "NSFE")
+                    && self.voice_names.get(v).map(|n| n.as_str()) == Some("Square 4")
+                {
+                    out.push(self.vrc6_notes_cache[6]);
+                    out.push(self.vrc6_notes_cache[7]);
+                    out.push(self.vrc6_notes_cache[8]);
                 } else if self.format_ext == "GBS" && v < 3 {
                     out.push(self.gb_notes_cache[v * 3]);
                     out.push(self.gb_notes_cache[v * 3 + 1]);
@@ -598,6 +634,35 @@ impl AudioDecoder for GmeDecoder {
                 }
             }
             return count;
+        }
+        if self.format_ext == "NSF" || self.format_ext == "NSFE" {
+            let count = self.voice_names.len().clamp(3, 8);
+            for v in 0..count {
+                if ((self.mute_mask >> v) & 1) != 0 {
+                    out.extend_from_slice(&[-1.0, 0.0, 0.0]);
+                } else if v < 3 {
+                    out.extend_from_slice(&self.nes_notes_cache[v * 3..v * 3 + 3]);
+                } else if self.voice_names.get(v).map(|n| n.as_str()) == Some("Saw Wave") {
+                    out.extend_from_slice(&self.vrc6_notes_cache[0..3]);
+                } else if self.voice_names.get(v).map(|n| n.as_str()) == Some("Square 3") {
+                    out.extend_from_slice(&self.vrc6_notes_cache[3..6]);
+                } else if self.voice_names.get(v).map(|n| n.as_str()) == Some("Square 4") {
+                    out.extend_from_slice(&self.vrc6_notes_cache[6..9]);
+                } else {
+                    out.extend_from_slice(&[-1.0, 0.0, 0.0]);
+                }
+            }
+            return count;
+        }
+        if self.format_ext == "GBS" {
+            for v in 0..4 {
+                if ((self.mute_mask >> v) & 1) != 0 || v == 3 {
+                    out.extend_from_slice(&[-1.0, 0.0, 0.0]);
+                } else {
+                    out.extend_from_slice(&self.gb_notes_cache[v * 3..v * 3 + 3]);
+                }
+            }
+            return 4;
         }
         0
     }
@@ -673,6 +738,7 @@ impl AudioDecoder for GmeDecoder {
                 let msg = unsafe { cstr_to_string(err) };
                 return Err(format!("GME play failed: {msg}"));
             }
+            self.refresh_direct_notes();
             if self.internal_scope_mode > 0 && !self.channel_waves.is_empty() {
                 let max_ch = self.channel_waves.len();
                 let needed = max_ch * CHANNEL_WAVE_SAMPLES;
@@ -730,6 +796,7 @@ impl AudioDecoder for GmeDecoder {
             return Err(format!("GME play failed: {msg}"));
         }
 
+        self.refresh_direct_notes();
         let scope_ch = self.channel_waves.len().min(8);
         let take = frames.min(GME_CHANNEL_RING_LEN);
         let start_frame = frames - take;

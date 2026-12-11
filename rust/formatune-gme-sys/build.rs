@@ -281,6 +281,20 @@ fn main() {
         out
     });
 
+    patch_to_out_dir(&gme_dir.join("Nes_Vrc6_Apu.cpp"), &patched_dir.join("Nes_Vrc6_Apu.cpp"), |s| {
+        let out = s
+            .replace(
+                "#include \"Nes_Vrc6_Apu.h\"\n",
+                "#include \"Nes_Vrc6_Apu.h\"\nextern \"C\" void gme_scope_vrc6_state(int saw_en, int saw_vol, int saw_per, int sq1_en, int sq1_vol, int sq1_per, int sq2_en, int sq2_vol, int sq2_per);\n",
+            )
+            .replace(
+                "\tif ( time > last_time )\n\t\trun_until( time );",
+                "\tif ( time > last_time )\n\t\trun_until( time );\n\tgme_scope_vrc6_state( (oscs [2].regs [2] & 0x80) ? 1 : 0, oscs [2].regs [0] & 0x3F, oscs [2].period(), ((oscs [0].regs [2] & 0x80) && !(oscs [0].regs [0] & 0x80)) ? 1 : 0, oscs [0].regs [0] & 15, oscs [0].period(), ((oscs [1].regs [2] & 0x80) && !(oscs [1].regs [0] & 0x80)) ? 1 : 0, oscs [1].regs [0] & 15, oscs [1].period() );",
+            );
+        assert!(out.contains("gme_scope_vrc6_state("), "Nes_Vrc6_Apu.cpp patch did not apply");
+        out
+    });
+
     for f in &cpp_files {
         let patched = patched_dir.join(f);
         if patched.exists() {
