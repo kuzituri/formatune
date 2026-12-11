@@ -38,6 +38,8 @@ pub struct FtmDecoder {
     resample_phase: f64,
     raw_scratch: Vec<i16>,
     channel_waves: Vec<f32>,
+    channel_note_scratch: Vec<f32>,
+    channel_notes_cache: Vec<f32>,
 }
 
 unsafe impl Send for FtmDecoder {}
@@ -194,6 +196,8 @@ impl FtmDecoder {
             resample_phase: 0.0,
             raw_scratch: Vec::with_capacity(2048),
             channel_waves: vec![0.0; ch_count.min(MAX_SCOPE_CHANNELS) * CHANNEL_WAVE_SAMPLES],
+            channel_note_scratch: vec![0.0; ch_count.min(MAX_SCOPE_CHANNELS) * 2],
+            channel_notes_cache: vec![-1.0; ch_count.min(MAX_SCOPE_CHANNELS) * 2],
         })
     }
 
@@ -205,6 +209,28 @@ impl FtmDecoder {
         let needed = max_ch * CHANNEL_WAVE_SAMPLES;
         if self.channel_waves.len() != needed {
             self.channel_waves.resize(needed, 0.0);
+        }
+        if self.channel_note_scratch.len() != max_ch * 2 {
+            self.channel_note_scratch.resize(max_ch * 2, 0.0);
+        }
+        if self.channel_notes_cache.len() != max_ch * 2 {
+            self.channel_notes_cache.resize(max_ch * 2, -1.0);
+        }
+        let note_n = unsafe {
+            sys::ftm_get_channel_notes(self.handle, self.channel_note_scratch.as_mut_ptr(), max_ch as i32)
+        }.max(0) as usize;
+        for ch in 0..note_n.min(max_ch) {
+            let raw_m = self.channel_note_scratch[ch * 2];
+            let raw_v = self.channel_note_scratch[ch * 2 + 1];
+            if raw_m >= 12.0 {
+                self.channel_notes_cache[ch * 2] = raw_m;
+                self.channel_notes_cache[ch * 2 + 1] = raw_v;
+            } else if raw_m < -1.5 || raw_v < 0.03 {
+                self.channel_notes_cache[ch * 2] = -1.0;
+                self.channel_notes_cache[ch * 2 + 1] = 0.0;
+            } else if self.channel_notes_cache[ch * 2] >= 12.0 {
+                self.channel_notes_cache[ch * 2 + 1] = raw_v.clamp(0.15, 1.0);
+            }
         }
         unsafe {
             sys::ftm_get_channel_waveforms(
@@ -333,6 +359,16 @@ impl AudioDecoder for FtmDecoder {
         }
         out.clear();
         out.extend_from_slice(&self.channel_waves[..ch * CHANNEL_WAVE_SAMPLES]);
+        ch
+    }
+
+    fn channel_notes(&self, out: &mut Vec<f32>) -> usize {
+        let ch = self.voice_names.len().min(MAX_SCOPE_CHANNELS);
+        if ch == 0 || self.channel_notes_cache.len() < ch * 2 {
+            return 0;
+        }
+        out.clear();
+        out.extend_from_slice(&self.channel_notes_cache[..ch * 2]);
         ch
     }
 

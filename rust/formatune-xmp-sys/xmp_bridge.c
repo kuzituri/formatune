@@ -128,3 +128,38 @@ int xmp_bridge_get_channel_waveforms(xmp_context ctx, float *out, int max_channe
     }
     return ch_count;
 }
+
+int xmp_bridge_get_channel_notes(xmp_context ctx, float *out, int max_channels) {
+    if (!ctx || !out || max_channels <= 0) return 0;
+    struct xmp_module_info mi;
+    struct xmp_frame_info fi;
+    memset(&mi, 0, sizeof(mi));
+    memset(&fi, 0, sizeof(fi));
+    xmp_get_module_info(ctx, &mi);
+    xmp_get_frame_info(ctx, &fi);
+    if (!mi.mod) return 0;
+
+    int ch_count = mi.mod->chn;
+    if (ch_count < 0) ch_count = 0;
+    if (ch_count > max_channels) ch_count = max_channels;
+    if (ch_count > XMP_MAX_CHANNELS) ch_count = XMP_MAX_CHANNELS;
+
+    for (int ch = 0; ch < ch_count; ++ch) {
+        const struct xmp_channel_info *ci = &fi.channel_info[ch];
+        if (ci->volume == 0 || ci->period == 0) {
+            out[ch * 2] = -1.0f;
+            out[ch * 2 + 1] = 0.0f;
+        } else {
+            /* libxmp note: 48 == C-4 == MIDI 60 */
+            float midi = (float)((int)ci->note + 12);
+            if (midi < 12.0f) midi = 12.0f;
+            if (midi > 115.0f) midi = 115.0f;
+            float vel = (float)ci->volume / 64.0f;
+            if (vel > 1.0f) vel = 1.0f;
+            if (vel < 0.1f) vel = 0.1f;
+            out[ch * 2] = midi;
+            out[ch * 2 + 1] = vel;
+        }
+    }
+    return ch_count;
+}

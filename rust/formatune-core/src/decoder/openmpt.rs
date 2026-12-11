@@ -27,6 +27,8 @@ pub struct OpenMptDecoder {
     channel_vu_scratch: Vec<f32>,
     channel_phases: Vec<f32>,
     channel_waves: Vec<f32>,
+    channel_note_scratch: Vec<f32>,
+    channel_notes_cache: Vec<f32>,
 }
 
 unsafe impl Send for OpenMptDecoder {}
@@ -142,6 +144,8 @@ impl OpenMptDecoder {
             channel_vu_scratch: vec![0.0; scope_ch],
             channel_phases: vec![0.0; scope_ch],
             channel_waves: vec![0.0; scope_ch * CHANNEL_WAVE_SAMPLES],
+            channel_note_scratch: vec![0.0; scope_ch * 2],
+            channel_notes_cache: vec![-1.0; scope_ch * 2],
         })
     }
 }
@@ -254,6 +258,16 @@ impl AudioDecoder for OpenMptDecoder {
         ch
     }
 
+    fn channel_notes(&self, out: &mut Vec<f32>) -> usize {
+        let ch = self.channels.min(MAX_SCOPE_CHANNELS);
+        if ch == 0 || self.channel_notes_cache.len() < ch * 2 {
+            return 0;
+        }
+        out.clear();
+        out.extend_from_slice(&self.channel_notes_cache[..ch * 2]);
+        ch
+    }
+
     fn set_mute_mask(&mut self, mask: u32) {
         self.mute_mask = mask;
         unsafe {
@@ -330,6 +344,36 @@ impl AudioDecoder for OpenMptDecoder {
                 );
             }
             if scope_ch > 0 {
+                if self.channel_note_scratch.len() != scope_ch * 2 {
+                    self.channel_note_scratch.resize(scope_ch * 2, 0.0);
+                }
+                if self.channel_notes_cache.len() != scope_ch * 2 {
+                    self.channel_notes_cache.resize(scope_ch * 2, -1.0);
+                }
+                let note_n = unsafe {
+                    sys::fm_openmpt_get_channel_notes(self.handle, self.channel_note_scratch.as_mut_ptr(), scope_ch as i32)
+                }.max(0) as usize;
+                for ch in 0..note_n.min(scope_ch) {
+                    if ch < 32 && ((self.mute_mask >> ch) & 1) != 0 {
+                        self.channel_notes_cache[ch * 2] = -1.0;
+                        self.channel_notes_cache[ch * 2 + 1] = 0.0;
+                        continue;
+                    }
+                    let raw_m = self.channel_note_scratch[ch * 2];
+                    let raw_v = self.channel_note_scratch[ch * 2 + 1];
+                    if raw_m >= 12.0 {
+                        self.channel_notes_cache[ch * 2] = raw_m;
+                        self.channel_notes_cache[ch * 2 + 1] = raw_v;
+                    } else if raw_m < -1.5 {
+                        self.channel_notes_cache[ch * 2] = -1.0;
+                        self.channel_notes_cache[ch * 2 + 1] = 0.0;
+                    } else if raw_v < 0.03 {
+                        self.channel_notes_cache[ch * 2] = -1.0;
+                        self.channel_notes_cache[ch * 2 + 1] = 0.0;
+                    } else if self.channel_notes_cache[ch * 2] >= 12.0 {
+                        self.channel_notes_cache[ch * 2 + 1] = raw_v;
+                    }
+                }
                 unsafe {
                     sys::fm_openmpt_get_channel_vu(
                         self.handle,

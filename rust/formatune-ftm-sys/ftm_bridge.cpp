@@ -811,4 +811,62 @@ int ftm_get_channel_waveforms(void *handle, float *out, int max_channels, int sa
     return n;
 }
 
-} // extern "C"
+
+int ftm_get_channel_notes(void *handle, float *out, int max_channels) {
+    if (!handle || !out || max_channels <= 0) return 0;
+    FtmContext *ctx = reinterpret_cast<FtmContext *>(handle);
+    const std::vector<int> &chs = ctx->doc.getChannelsFromChip();
+    int n = (int)chs.size();
+    if (n > max_channels) n = max_channels;
+
+    TrackerController *tc = ctx->sg.trackerController();
+    unsigned int frame = tc ? tc->frame() : 0;
+    unsigned int row = tc ? tc->row() : 0;
+    unsigned int num_frames = ctx->doc.GetFrameCount();
+    unsigned int pat_len = ctx->doc.GetPatternLength();
+    if (num_frames > 0 && frame >= num_frames) frame = num_frames - 1;
+    if (pat_len > 0 && row >= pat_len) row = pat_len - 1;
+
+    for (int i = 0; i < n; ++i) {
+        bool muted = (i < 32) && (((ctx->last_mute_mask >> i) & 1u) != 0);
+        if (muted || num_frames == 0 || pat_len == 0) {
+            out[i * 2] = -2.0f;
+            out[i * 2 + 1] = 0.0f;
+            continue;
+        }
+        stChanNote note;
+        memset(&note, 0, sizeof(note));
+        unsigned int pat = ctx->doc.GetPatternAtFrame(frame, i);
+        ctx->doc.GetDataAtPattern((unsigned int)ctx->current_track, pat, i, row, &note);
+
+        /* Compute channel waveform peak for gate/velocity */
+        float peak = 0.0f;
+        int chan_id = chs[(size_t)i];
+        if (chan_id >= 0 && chan_id < FTM_SCOPE_MAX_CHANS) {
+            for (int b = 0; b < FTM_SCOPE_SAMPLES; ++b) {
+                float a = fabsf(g_scope.latest_norm[chan_id][b]);
+                if (a > peak) peak = a;
+            }
+        }
+
+        /* FamiTracker note: 1=C .. 12=B, 13=HALT (---), 14=RELEASE (===), octave 0..7 */
+        if (note.Note >= 1 && note.Note <= 12) {
+            int midi = ((int)note.Octave + 1) * 12 + ((int)note.Note - 1);
+            if (midi < 12) midi = 12;
+            if (midi > 115) midi = 115;
+            float vel = note.Vol < 16 ? ((float)note.Vol / 15.0f) : (peak > 0.05f ? peak : 0.8f);
+            if (vel < 0.2f) vel = 0.2f;
+            if (vel > 1.0f) vel = 1.0f;
+            out[i * 2] = (float)midi;
+            out[i * 2 + 1] = vel;
+        } else if (note.Note == 13 || note.Note == 14) {
+            out[i * 2] = -2.0f; /* note off / release */
+            out[i * 2 + 1] = 0.0f;
+        } else {
+            out[i * 2] = 0.0f; /* hold previous latched note if audible */
+            out[i * 2 + 1] = peak;
+        }
+    }
+    return n;
+}
+}

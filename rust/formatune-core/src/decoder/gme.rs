@@ -7,6 +7,7 @@ use formatune_gme_sys as sys;
 
 use crate::decoder::{capture_triggered_wave, AudioDecoder, CHANNEL_WAVE_SAMPLES};
 use crate::dsp::pitch_detect::detect_midi_note_and_amp;
+use crate::dsp::sequence::{parse_nspc_sequence, SequenceTimeline};
 use crate::metadata::{DecoderSettings, TrackMetadata};
 
 const GME_CHANNEL_RING_LEN: usize = 1024;
@@ -29,6 +30,7 @@ pub struct GmeDecoder {
     channel_mono_scratch: Vec<Vec<f32>>,
     channel_waves: Vec<[f32; CHANNEL_WAVE_SAMPLES]>,
     flat_scope_scratch: Vec<f32>,
+    nspc_sequence: Option<SequenceTimeline>,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -224,6 +226,7 @@ impl GmeDecoder {
         } else {
             0
         };
+        let nspc_sequence = if format_ext.eq_ignore_ascii_case("SPC") { parse_nspc_sequence(data) } else { None };
         let internal_scope_mode = if multi_channel || !try_multi_channel {
             0
         } else if format_ext == "SPC" || format_ext == "SP2" {
@@ -263,6 +266,7 @@ impl GmeDecoder {
             channel_mono_scratch: vec![vec![0.0; GME_CHANNEL_RING_LEN]; scope_channels],
             channel_waves: vec![[0.0; CHANNEL_WAVE_SAMPLES]; total_scope_channels],
             flat_scope_scratch: vec![0.0; total_scope_channels * CHANNEL_WAVE_SAMPLES],
+            nspc_sequence,
         };
         decoder.start_track(0)?;
         Ok(decoder)
@@ -481,6 +485,13 @@ impl AudioDecoder for GmeDecoder {
             out.extend_from_slice(ch);
         }
         self.channel_waves.len()
+    }
+
+    fn channel_notes_at(&self, pos_ms: u64, out: &mut Vec<f32>) -> usize {
+        if let Some(seq) = &self.nspc_sequence {
+            return seq.sample_active_notes(pos_ms, self.mute_mask, out);
+        }
+        self.channel_notes(out)
     }
 
     fn channel_notes(&self, out: &mut Vec<f32>) -> usize {

@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use rustysynth::{MidiFile, MidiFileSequencer, SoundFont, Synthesizer, SynthesizerSettings};
 
 use crate::decoder::AudioDecoder;
+use crate::dsp::sequence::{parse_smf_sequence, SequenceTimeline};
 use crate::metadata::TrackMetadata;
 
 static LOADED_SF2: OnceLock<Mutex<Option<(String, Arc<SoundFont>)>>> = OnceLock::new();
@@ -54,6 +55,7 @@ pub struct MidiDecoder {
     scope_ring: [[f32; 256]; 2],
     scope_pos: usize,
     channel_waves: [[f32; crate::decoder::CHANNEL_WAVE_SAMPLES]; 2],
+    sequence: Option<SequenceTimeline>,
 }
 
 impl MidiDecoder {
@@ -67,6 +69,7 @@ impl MidiDecoder {
                     .to_string()
             })?;
 
+        let sequence = parse_smf_sequence(data);
         let mut cursor = Cursor::new(data);
         let midi_file = Arc::new(
             MidiFile::new(&mut cursor).map_err(|e| format!("Invalid MIDI file: {e}"))?,
@@ -95,6 +98,7 @@ impl MidiDecoder {
             scope_ring: [[0.0; 256]; 2],
             scope_pos: 0,
             channel_waves: [[0.0; crate::decoder::CHANNEL_WAVE_SAMPLES]; 2],
+            sequence,
         })
     }
 
@@ -163,6 +167,14 @@ impl AudioDecoder for MidiDecoder {
             out.extend_from_slice(&self.channel_waves[ch]);
         }
         2
+    }
+
+    fn channel_notes_at(&self, pos_ms: u64, out: &mut Vec<f32>) -> usize {
+        if let Some(seq) = &self.sequence {
+            seq.sample_active_notes(pos_ms, self.mute_mask, out)
+        } else {
+            0
+        }
     }
 
     fn set_mute_mask(&mut self, mask: u32) {

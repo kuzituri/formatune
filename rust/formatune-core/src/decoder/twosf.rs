@@ -6,6 +6,7 @@ use flate2::read::ZlibDecoder;
 use formatune_2sf_sys as sys;
 
 use crate::decoder::{capture_triggered_wave, AudioDecoder, CHANNEL_WAVE_SAMPLES};
+use crate::dsp::sequence::{parse_nitro_sseq_sequence, SequenceTimeline};
 use crate::metadata::{DecoderSettings, TrackMetadata};
 use crate::psf_common::{resolve_psf_chain, PsfContainer};
 
@@ -29,6 +30,7 @@ pub struct TwoSfDecoder {
     raw_scratch: Vec<i16>,
     channel_waves: [[f32; CHANNEL_WAVE_SAMPLES]; 16],
     scope_scratch: Vec<f32>,
+    sseq_sequence: Option<SequenceTimeline>,
 }
 
 unsafe impl Send for TwoSfDecoder {}
@@ -130,6 +132,8 @@ impl TwoSfDecoder {
         let arm9_clockdown = parse_tag_i32("_vio2sf_arm9_clockdown_level", 0);
         let arm7_clockdown = parse_tag_i32("_vio2sf_arm7_clockdown_level", 0);
 
+        let sseq_sequence = parse_nitro_sseq_sequence(&rom, &savestate);
+
         let mut dec = Self {
             handle: ptr::null_mut(),
             rom,
@@ -149,6 +153,7 @@ impl TwoSfDecoder {
             raw_scratch: Vec::with_capacity(4096),
             channel_waves: [[0.0; CHANNEL_WAVE_SAMPLES]; 16],
             scope_scratch: vec![0.0; 16 * 256],
+            sseq_sequence,
         };
 
         dec.reset_emulator()?;
@@ -324,6 +329,14 @@ impl AudioDecoder for TwoSfDecoder {
             out.extend_from_slice(&self.channel_waves[ch]);
         }
         16
+    }
+
+    fn channel_notes_at(&self, pos_ms: u64, out: &mut Vec<f32>) -> usize {
+        if let Some(seq) = &self.sseq_sequence {
+            seq.sample_active_notes(pos_ms, self.mute_mask, out)
+        } else {
+            0
+        }
     }
 
     fn set_mute_mask(&mut self, mask: u32) {

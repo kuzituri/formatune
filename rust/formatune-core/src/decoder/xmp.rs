@@ -22,6 +22,7 @@ pub struct XmpDecoder {
     patterns: i32,
     mute_mask: u32,
     channel_waves: Vec<f32>,
+    channel_notes_cache: Vec<f32>,
 }
 
 // Safety: xmp_context is exclusively owned and only mutated via &mut self under Engine Mutex.
@@ -112,6 +113,7 @@ impl XmpDecoder {
             patterns: s.patterns,
             mute_mask: 0,
             channel_waves: vec![0.0; channels * CHANNEL_WAVE_SAMPLES],
+            channel_notes_cache: vec![-1.0; channels * 2],
         })
     }
 
@@ -221,6 +223,16 @@ impl AudioDecoder for XmpDecoder {
         ch
     }
 
+    fn channel_notes(&self, out: &mut Vec<f32>) -> usize {
+        let ch = self.channels.min(MAX_SCOPE_CHANNELS);
+        if ch == 0 || self.channel_notes_cache.len() < ch * 2 {
+            return 0;
+        }
+        out.clear();
+        out.extend_from_slice(&self.channel_notes_cache[..ch * 2]);
+        ch
+    }
+
     fn set_mute_mask(&mut self, mask: u32) {
         self.mute_mask = mask;
         for ch in 0..self.channels.min(32) {
@@ -301,6 +313,18 @@ impl AudioDecoder for XmpDecoder {
                     )
                 }
                 .max(0) as usize;
+                if self.channel_notes_cache.len() != ch * 2 {
+                    self.channel_notes_cache.resize(ch * 2, -1.0);
+                }
+                let note_got = unsafe {
+                    sys::xmp_bridge_get_channel_notes(self.ctx, self.channel_notes_cache.as_mut_ptr(), ch as c_int)
+                }.max(0) as usize;
+                for c in 0..note_got.min(ch) {
+                    if c < 32 && ((self.mute_mask >> c) & 1) != 0 {
+                        self.channel_notes_cache[c * 2] = -1.0;
+                        self.channel_notes_cache[c * 2 + 1] = 0.0;
+                    }
+                }
                 for c in 0..got.min(ch) {
                     if ((self.mute_mask >> c) & 1) != 0 {
                         let start = c * CHANNEL_WAVE_SAMPLES;

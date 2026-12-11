@@ -33,6 +33,7 @@ extern "C" {
         out_stereo: *mut i16,
         frames: usize,
     ) -> usize;
+    pub fn fm_openmpt_get_channel_notes(h: *mut c_void, out_notes: *mut f32, max_channels: i32) -> i32;
     pub fn fm_openmpt_get_channel_vu(
         h: *mut c_void,
         out_vu: *mut f32,

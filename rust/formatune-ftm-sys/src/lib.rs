@@ -42,6 +42,7 @@ extern "C" {
         is_looping_out: *mut c_int,
     ) -> c_int;
     pub fn ftm_render_stereo(handle: *mut c_void, out_stereo: *mut i16, stereo_frames: u32);
+    pub fn ftm_get_channel_notes(handle: *mut c_void, out: *mut f32, max_channels: c_int) -> c_int;
     pub fn ftm_get_channel_waveforms(
         handle: *mut c_void,
         out: *mut f32,

@@ -782,7 +782,7 @@ impl FormatuneEngine {
 
             let is_seq = !matches!(self.decoder_kind, DecoderKind::Ffmpeg | DecoderKind::Vgmstream);
             if is_seq {
-                let note_ch = dec.channel_notes(&mut self.channel_notes);
+                let note_ch = dec.channel_notes_at(self.loop_fade.position_ms(), &mut self.channel_notes);
                 if note_ch > 0 && self.channel_notes.len() >= note_ch * 2 {
                     self.channel_note_count = note_ch;
                 } else if self.has_per_channel_waveforms && self.channel_wave_count > 0 {
