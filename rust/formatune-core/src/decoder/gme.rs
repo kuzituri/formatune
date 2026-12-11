@@ -562,8 +562,8 @@ impl AudioDecoder for GmeDecoder {
                     out.push(self.nes_notes_cache[v * 3]);
                     out.push(self.nes_notes_cache[v * 3 + 1]);
                     out.push(self.nes_notes_cache[v * 3 + 2]);
-                } else if (self.format_ext == "NSF" || self.format_ext == "NSFE") && (v == 3 || v == 4) {
-                    // NES Noise / DMC: unpitched
+                } else if (self.format_ext == "NSF" || self.format_ext == "NSFE") && v == 3 {
+                    // NES Noise: unpitched
                     out.push(-1.0);
                     out.push(0.0);
                     out.push(0.0);
