@@ -13,6 +13,162 @@ struct RingBuf {
     int write_pos;
 };
 
+struct SpcVoiceState {
+    int srcn;
+    int pitch;
+    int env;
+    int vol_l;
+    int vol_r;
+    int is_noise;
+    int dir_page;
+};
+
+struct BrrPitchCacheEntry {
+    int valid;
+    uint16_t s_addr;
+    uint16_t l_addr;
+    float base_midi; // < 0 means unpitched/percussion
+};
+
+static SpcVoiceState g_spc_voices[8] = {};
+static const uint8_t *g_spc_ram = nullptr;
+static BrrPitchCacheEntry g_brr_cache[256] = {};
+
+static float calibrate_brr_base_midi(const uint8_t *ram, uint16_t start_addr, uint16_t loop_addr) {
+    if (!ram || start_addr == 0 || start_addr >= 0xFFF0) return -1.0f;
+
+    static float pcm[8192];
+    int pcm_len = 0;
+    int loop_start_idx = -1;
+    int addr = (int)start_addr;
+    int p1 = 0;
+    int p2 = 0;
+    int blocks = 0;
+
+    while (pcm_len + 16 <= 8192 && blocks < 512) {
+        if (addr < 0 || addr + 9 > 0x10000) break;
+        if (addr == (int)loop_addr && loop_start_idx < 0 && blocks > 0) {
+            loop_start_idx = pcm_len;
+        }
+        uint8_t hdr = ram[addr];
+        int shift = hdr >> 4;
+        int filt = (hdr >> 2) & 3;
+        int loop_flag = (hdr >> 1) & 1;
+        int end_flag = hdr & 1;
+
+        for (int i = 0; i < 8; ++i) {
+            uint8_t byte = ram[addr + 1 + i];
+            for (int nib_idx = 0; nib_idx < 2; ++nib_idx) {
+                int nib = (nib_idx == 0) ? (byte >> 4) : (byte & 0x0F);
+                if (nib >= 8) nib -= 16;
+                int s = (shift <= 12) ? ((nib << shift) >> 1) : (nib < 0 ? -2048 : 0);
+                if (filt == 1) {
+                    s += p1 + ((-p1) >> 4);
+                } else if (filt == 2) {
+                    s += (p1 << 1) + ((-((p1 << 1) + p1)) >> 5) - p2 + (p2 >> 4);
+                } else if (filt == 3) {
+                    s += (p1 << 1) + ((-(p1 * 13)) >> 6) - p2 + ((p2 * 3) >> 4);
+                }
+                if (s > 32767) s = 32767;
+                else if (s < -32768) s = -32768;
+                int16_t s16 = (int16_t)((uint16_t)(s << 1));
+                s = (int)(s16 >> 1);
+                p2 = p1;
+                p1 = s;
+                pcm[pcm_len++] = (float)s / 16384.0f;
+            }
+        }
+        blocks++;
+        addr += 9;
+        if (end_flag) {
+            if (loop_flag && loop_addr < 0xFFF7) {
+                if (loop_start_idx < 0) loop_start_idx = pcm_len;
+                addr = (int)loop_addr;
+            } else {
+                break;
+            }
+        }
+    }
+
+    if (pcm_len < 64) return -1.0f;
+
+    // Prefer looped steady-state region; for unlooped samples skip initial attack transient
+    int seg_start = 0;
+    if (loop_start_idx >= 0 && (pcm_len - loop_start_idx) >= 128) {
+        seg_start = loop_start_idx;
+    } else if (pcm_len > 512) {
+        seg_start = 256;
+    }
+    int seg_len = pcm_len - seg_start;
+    if (seg_len > 2048) seg_len = 2048;
+    if (seg_len < 64) return -1.0f;
+
+    const float *seg = pcm + seg_start;
+    float mean = 0.0f;
+    for (int i = 0; i < seg_len; ++i) mean += seg[i];
+    mean /= (float)seg_len;
+
+    float energy = 0.0f;
+    for (int i = 0; i < seg_len; ++i) {
+        float v = seg[i] - mean;
+        energy += v * v;
+    }
+    if (energy / (float)seg_len < 1e-5f) return -1.0f;
+
+    int max_lag = seg_len / 2;
+    if (max_lag > 900) max_lag = 900;
+    int w = seg_len - max_lag;
+    if (w > 512) w = 512;
+    if (w < 32 || max_lag < 8) return -1.0f;
+
+    static float cmndf[904];
+    cmndf[0] = 1.0f;
+    float running = 0.0f;
+    int step = (w > 256) ? 2 : 1;
+    for (int tau = 1; tau <= max_lag; ++tau) {
+        float d = 0.0f;
+        for (int i = 0; i < w; i += step) {
+            float diff = (seg[i] - mean) - (seg[i + tau] - mean);
+            d += diff * diff;
+        }
+        running += d;
+        cmndf[tau] = (running > 1e-12f) ? (d * (float)tau / running) : 1.0f;
+    }
+
+    int best_tau = 0;
+    for (int tau = 4; tau < max_lag; ++tau) {
+        if (cmndf[tau] < 0.16f && cmndf[tau] <= cmndf[tau - 1] && cmndf[tau] <= cmndf[tau + 1]) {
+            best_tau = tau;
+            break;
+        }
+    }
+    if (best_tau == 0) {
+        float min_v = 1.0f;
+        for (int tau = 4; tau < max_lag; ++tau) {
+            if (cmndf[tau] < min_v) {
+                min_v = cmndf[tau];
+                best_tau = tau;
+            }
+        }
+        if (min_v > 0.28f) return -1.0f;
+    }
+
+    float tau_f = (float)best_tau;
+    if (best_tau >= 1 && best_tau < max_lag) {
+        float a = cmndf[best_tau - 1];
+        float b = cmndf[best_tau];
+        float c = cmndf[best_tau + 1];
+        float denom = 2.0f * (a - 2.0f * b + c);
+        if (fabsf(denom) > 1e-6f) {
+            float delta = (a - c) / denom;
+            if (delta > -0.5f && delta < 0.5f) tau_f += delta;
+        }
+    }
+    if (tau_f < 2.0f) return -1.0f;
+    float freq = 32000.0f / tau_f;
+    return 69.0f + 12.0f * log2f(freq / 440.0f);
+}
+
 static RingBuf g_spc_rings[8] = {};
 static RingBuf g_ym_rings[6] = {};
 static int g_ym_cur_ch = 0;
@@ -107,6 +263,9 @@ extern "C" {
 
 void gme_scope_reset(void) {
     memset(g_spc_rings, 0, sizeof(g_spc_rings));
+    memset(g_spc_voices, 0, sizeof(g_spc_voices));
+    memset(g_brr_cache, 0, sizeof(g_brr_cache));
+    g_spc_ram = nullptr;
     memset(g_ym_rings, 0, sizeof(g_ym_rings));
     g_ym_cur_ch = 0;
     memset(&g_pcm_ring, 0, sizeof(g_pcm_ring));
@@ -310,4 +469,66 @@ int gme_scope_get_ring(int mode, int ch, float *out, int out_len) {
     }
     return native_sr;
 }
-} // extern "C"
+
+void gme_scope_spc_voice(
+    int ch, int srcn, int pitch, int env, int vol_l, int vol_r, int is_noise, int dir_page, const uint8_t *ram
+) {
+    if (ch < 0 || ch >= 8) return;
+    g_spc_voices[ch].srcn = srcn & 0xFF;
+    g_spc_voices[ch].pitch = pitch & 0x3FFF;
+    g_spc_voices[ch].env = env;
+    g_spc_voices[ch].vol_l = vol_l;
+    g_spc_voices[ch].vol_r = vol_r;
+    g_spc_voices[ch].is_noise = is_noise;
+    g_spc_voices[ch].dir_page = dir_page & 0xFF00;
+    g_spc_ram = ram;
+}
+
+int gme_scope_spc_get_notes(float *out_notes, int max_channels) {
+    if (!out_notes || max_channels <= 0) return 0;
+    int n = max_channels < 8 ? max_channels : 8;
+    const uint8_t *ram = g_spc_ram;
+    for (int ch = 0; ch < n; ++ch) {
+        const SpcVoiceState &vs = g_spc_voices[ch];
+        int vl = vs.vol_l < 0 ? -vs.vol_l : vs.vol_l;
+        int vr = vs.vol_r < 0 ? -vs.vol_r : vs.vol_r;
+        int vmax = vl > vr ? vl : vr;
+        if (!ram || vs.env <= 24 || vs.pitch <= 0 || vs.is_noise || vmax < 4) {
+            out_notes[ch * 2] = -1.0f;
+            out_notes[ch * 2 + 1] = 0.0f;
+            continue;
+        }
+        int ent = (vs.dir_page + vs.srcn * 4) & 0xFFFF;
+        if (ent + 4 > 0x10000) {
+            out_notes[ch * 2] = -1.0f;
+            out_notes[ch * 2 + 1] = 0.0f;
+            continue;
+        }
+        uint16_t s_addr = (uint16_t)(ram[ent] | ((uint16_t)ram[ent + 1] << 8));
+        uint16_t l_addr = (uint16_t)(ram[ent + 2] | ((uint16_t)ram[ent + 3] << 8));
+        BrrPitchCacheEntry &ce = g_brr_cache[vs.srcn];
+        if (!ce.valid || ce.s_addr != s_addr || ce.l_addr != l_addr) {
+            ce.s_addr = s_addr;
+            ce.l_addr = l_addr;
+            ce.base_midi = calibrate_brr_base_midi(ram, s_addr, l_addr);
+            ce.valid = 1;
+        }
+        if (ce.base_midi < 0.0f) {
+            out_notes[ch * 2] = -1.0f;
+            out_notes[ch * 2 + 1] = 0.0f;
+            continue;
+        }
+        float midi = ce.base_midi + 12.0f * log2f((float)vs.pitch / 4096.0f);
+        if (midi < 12.0f) midi = 12.0f;
+        if (midi > 115.0f) midi = 115.0f;
+        float env_n = (float)vs.env / 2047.0f;
+        float vol_n = (float)vmax / 127.0f;
+        float vel = env_n * vol_n;
+        if (vel < 0.12f) vel = 0.12f;
+        if (vel > 1.0f) vel = 1.0f;
+        out_notes[ch * 2] = midi;
+        out_notes[ch * 2 + 1] = vel;
+    }
+    return n;
+}
+}

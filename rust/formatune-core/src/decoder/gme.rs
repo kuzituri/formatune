@@ -7,7 +7,6 @@ use formatune_gme_sys as sys;
 
 use crate::decoder::{capture_triggered_wave, AudioDecoder, CHANNEL_WAVE_SAMPLES};
 use crate::dsp::pitch_detect::detect_midi_note_and_amp;
-use crate::dsp::sequence::{parse_nspc_sequence, SequenceTimeline};
 use crate::metadata::{DecoderSettings, TrackMetadata};
 
 const GME_CHANNEL_RING_LEN: usize = 1024;
@@ -30,7 +29,7 @@ pub struct GmeDecoder {
     channel_mono_scratch: Vec<Vec<f32>>,
     channel_waves: Vec<[f32; CHANNEL_WAVE_SAMPLES]>,
     flat_scope_scratch: Vec<f32>,
-    nspc_sequence: Option<SequenceTimeline>,
+    spc_notes_cache: [f32; 16],
 }
 
 #[derive(Debug, Default, Clone)]
@@ -226,7 +225,6 @@ impl GmeDecoder {
         } else {
             0
         };
-        let nspc_sequence = if format_ext.eq_ignore_ascii_case("SPC") { parse_nspc_sequence(data) } else { None };
         let internal_scope_mode = if multi_channel || !try_multi_channel {
             0
         } else if format_ext == "SPC" || format_ext == "SP2" {
@@ -266,7 +264,7 @@ impl GmeDecoder {
             channel_mono_scratch: vec![vec![0.0; GME_CHANNEL_RING_LEN]; scope_channels],
             channel_waves: vec![[0.0; CHANNEL_WAVE_SAMPLES]; total_scope_channels],
             flat_scope_scratch: vec![0.0; total_scope_channels * CHANNEL_WAVE_SAMPLES],
-            nspc_sequence,
+            spc_notes_cache: [-1.0, 0.0, -1.0, 0.0, -1.0, 0.0, -1.0, 0.0, -1.0, 0.0, -1.0, 0.0, -1.0, 0.0, -1.0, 0.0],
         };
         decoder.start_track(0)?;
         Ok(decoder)
@@ -487,17 +485,26 @@ impl AudioDecoder for GmeDecoder {
         self.channel_waves.len()
     }
 
-    fn has_direct_sequence(&self) -> bool { self.nspc_sequence.is_some() }
+    fn has_direct_sequence(&self) -> bool { self.internal_scope_mode == 1 }
 
-    fn channel_notes_at(&self, pos_ms: u64, out: &mut Vec<f32>) -> usize {
-        if let Some(seq) = &self.nspc_sequence {
-            return seq.sample_active_notes(pos_ms, self.mute_mask, out);
-        }
+    fn channel_notes_at(&self, _pos_ms: u64, out: &mut Vec<f32>) -> usize {
         self.channel_notes(out)
     }
 
     fn channel_notes(&self, out: &mut Vec<f32>) -> usize {
         out.clear();
+        if self.internal_scope_mode == 1 {
+            for ch in 0..8 {
+                if ((self.mute_mask >> ch) & 1) != 0 {
+                    out.push(-1.0);
+                    out.push(0.0);
+                } else {
+                    out.push(self.spc_notes_cache[ch * 2]);
+                    out.push(self.spc_notes_cache[ch * 2 + 1]);
+                }
+            }
+            return 8;
+        }
         if self.multi_channel && !self.channel_mono_scratch.is_empty() {
             let count = self.channel_mono_scratch.len();
             let sr = self.sample_rate as f32;
@@ -621,6 +628,11 @@ impl AudioDecoder for GmeDecoder {
                 let needed = max_ch * CHANNEL_WAVE_SAMPLES;
                 if self.flat_scope_scratch.len() < needed {
                     self.flat_scope_scratch.resize(needed, 0.0);
+                }
+                if self.internal_scope_mode == 1 {
+                    unsafe {
+                        sys::gme_scope_spc_get_notes(self.spc_notes_cache.as_mut_ptr(), 8);
+                    }
                 }
                 let got = unsafe {
                     sys::gme_scope_get_waveforms(
@@ -1357,5 +1369,25 @@ mod tests {
         let nsf_out = String::from_utf8(prepared_nsf).unwrap();
         assert!(nsf_out.contains("::NSF,1,First Track"));
         assert!(nsf_out.contains("::NSF,2,Second Track"));
+    }
+
+    #[test]
+    fn gme_spc_live_dsp_brr_notes_produces_active_notes() {
+        let bytes = include_bytes!("../../../../android/app/src/main/assets/samples/crystal_echo.spc");
+        let mut dec = GmeDecoder::open_bytes(bytes, 44_100, "crystal_echo.spc").unwrap();
+        assert!(dec.has_direct_sequence());
+        let mut pcm = vec![0i16; 2048 * 2];
+        let mut notes = Vec::new();
+        let mut saw_note = false;
+        for _ in 0..8 {
+            dec.render_i16(&mut pcm).unwrap();
+            let ch = dec.channel_notes(&mut notes);
+            assert_eq!(ch, 8);
+            if notes.chunks_exact(2).any(|p| p[0] >= 12.0 && p[1] > 0.1) {
+                saw_note = true;
+                break;
+            }
+        }
+        assert!(saw_note, "Bundled SPC should emit BRR-calibrated DSP notes, got {notes:?}");
     }
 }
