@@ -25,9 +25,6 @@
 [submodule "rust/vendor/vorbis"]
 	path = rust/vendor/vorbis
 	url = https://github.com/xiph/vorbis.git
-[submodule "rust/vendor/dr_libs"]
-	path = rust/vendor/dr_libs
-	url = https://github.com/mackron/dr_libs.git
 [submodule "rust/vendor/vio2sf"]
 	path = rust/vendor/vio2sf
 	url = https://gitlab.com/kode54/vio2sf.git
