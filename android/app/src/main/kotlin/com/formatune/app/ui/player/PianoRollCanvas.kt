@@ -37,7 +37,7 @@ private const val PIANO_DEFAULT_START_MIDI = 36 // C2..C7 centered by default
 private const val PIANO_MAX_CHANNELS = 32
 private const val PIANO_HISTORY_FRAMES = 320 // ~2.6s at 120Hz (5.3s at 60Hz)
 private const val PIANO_HISTORY_WINDOW_MS = 2400.0
-private const val PIANO_FALLING_MAX_NOTES = 256
+private const val PIANO_FALLING_MAX_NOTES = 384
 private const val PIANO_LOOKAHEAD_MS = 2400f
 
 private fun isBlackKey(midi: Int): Boolean {

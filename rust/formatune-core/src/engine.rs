@@ -825,19 +825,24 @@ impl FormatuneEngine {
                 }
                 if dec.supports_falling_notes() {
                     self.falling_notes_supported = true;
+                    const FALLING_LOOKBEHIND_MS: u64 = 700;
+                    const FALLING_LOOKAHEAD_MS: u64 = 2800;
                     let pos_f64 = self.loop_fade.position_ms_f64();
                     let pos_ms = pos_f64 as u64;
                     let frac_ms = (pos_f64 - pos_ms as f64) as f32;
-                    let fcount = dec.falling_notes_at(pos_ms, 2800, &mut self.falling_notes);
+                    let query_ms = pos_ms.saturating_sub(FALLING_LOOKBEHIND_MS);
+                    let behind_ms = (pos_ms - query_ms) as f32;
+                    let fcount = dec.falling_notes_at(query_ms, FALLING_LOOKAHEAD_MS + (pos_ms - query_ms), &mut self.falling_notes);
                     let shift = semitones as f32;
+                    let time_shift = behind_ms + frac_ms;
                     for i in 0..fcount {
                         let base = i * 5;
                         if base + 4 < self.falling_notes.len() {
                             if shift.abs() > 0.01 {
                                 self.falling_notes[base + 1] = (self.falling_notes[base + 1] + shift).clamp(12.0, 115.0);
                             }
-                            self.falling_notes[base + 3] -= frac_ms;
-                            self.falling_notes[base + 4] -= frac_ms;
+                            self.falling_notes[base + 3] -= time_shift;
+                            self.falling_notes[base + 4] -= time_shift;
                         }
                     }
                     self.falling_note_count = fcount;
@@ -931,19 +936,24 @@ impl FormatuneEngine {
             return;
         }
         self.falling_notes_supported = true;
+        const FALLING_LOOKBEHIND_MS: u64 = 700;
+        const FALLING_LOOKAHEAD_MS: u64 = 2800;
         let pos_f64 = self.loop_fade.position_ms_f64();
         let pos_ms = pos_f64 as u64;
         let frac_ms = (pos_f64 - pos_ms as f64) as f32;
-        let count = dec.falling_notes_at(pos_ms, 2800, &mut self.falling_notes);
+        let query_ms = pos_ms.saturating_sub(FALLING_LOOKBEHIND_MS);
+        let behind_ms = (pos_ms - query_ms) as f32;
+        let count = dec.falling_notes_at(query_ms, FALLING_LOOKAHEAD_MS + (pos_ms - query_ms), &mut self.falling_notes);
         let shift = self.config.pitch_semitones as f32;
+        let time_shift = behind_ms + frac_ms;
         for i in 0..count {
             let base = i * 5;
             if base + 4 < self.falling_notes.len() {
                 if shift.abs() > 0.01 {
                     self.falling_notes[base + 1] = (self.falling_notes[base + 1] + shift).clamp(12.0, 115.0);
                 }
-                self.falling_notes[base + 3] -= frac_ms;
-                self.falling_notes[base + 4] -= frac_ms;
+                self.falling_notes[base + 3] -= time_shift;
+                self.falling_notes[base + 4] -= time_shift;
             }
         }
         self.falling_note_count = count;

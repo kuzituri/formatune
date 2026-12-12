@@ -380,7 +380,7 @@ impl AudioDecoder for TwoSfDecoder {
                     out.clear();
                     return 0;
                 }
-                let n = seq.collect_window_notes(0, lookahead_ms - delay, self.mute_mask, out, 256);
+                let n = seq.collect_window_notes(0, lookahead_ms - delay, self.mute_mask, out, 384);
                 let shift = delay as f32;
                 for i in 0..n {
                     out[i * 5 + 3] += shift;
@@ -388,7 +388,7 @@ impl AudioDecoder for TwoSfDecoder {
                 }
                 n
             } else {
-                seq.collect_window_notes(pos_ms - offset, lookahead_ms, self.mute_mask, out, 256)
+                seq.collect_window_notes(pos_ms - offset, lookahead_ms, self.mute_mask, out, 384)
             }
         } else {
             0

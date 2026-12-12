@@ -420,7 +420,7 @@ impl AudioDecoder for FtmDecoder {
 
     fn falling_notes_at(&self, pos_ms: u64, lookahead_ms: u64, out: &mut Vec<f32>) -> usize {
         if let Some(seq) = &self.sequence {
-            seq.collect_window_notes(pos_ms, lookahead_ms, self.mute_mask, out, 256)
+            seq.collect_window_notes(pos_ms, lookahead_ms, self.mute_mask, out, 384)
         } else {
             0
         }
