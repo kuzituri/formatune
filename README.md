@@ -5,7 +5,7 @@
 
   <p>
     <a href="https://github.com/kuzituri/formatune/releases/latest">
-      <img src="https://img.shields.io/github/v/release/=flat-square&color=2656FF" alt="Latest Release" />
+      <img src="https://img.shields.io/github/v/release/kuzituri/formatune?style=flat-square&color=2656FF" alt="Latest Release" />
     </a>
     <a href="https://github.com/kuzituri/formatune/actions/workflows/ci.yml">
       <img src="https://img.shields.io/github/actions/workflow/status/kuzituri/formatune/ci.yml?branch=main&style=flat-square" alt="CI Status" />
