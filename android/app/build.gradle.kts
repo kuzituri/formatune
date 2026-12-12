@@ -18,7 +18,7 @@ android {
     minSdk = 26
     targetSdk = 36
     versionCode = overrideVersionCode ?: 2
-    versionName = overrideVersionName ?: "0.1.0-beta.1"
+    versionName = overrideVersionName ?: "0.1.0"
   }
 
   val keystorePropsFile = rootProject.file("keystore.properties")
