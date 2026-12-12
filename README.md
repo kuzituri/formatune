@@ -1,76 +1,144 @@
-# Formatune
+<div align="center">
+  <img src="android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.webp" width="96" height="96" alt="Formatune Icon" />
+  <h1>Formatune</h1>
+  <p><strong>A modern, open-source multi-format retro game &amp; tracker music player for Android</strong></p>
 
-**Formatune** is a modern, open-source multi-format retro game & tracker music player for Android, inspired by **Modizer**, **ZXTune**, and **Droidsound-E**.
+  <p>
+    <a href="https://github.com/kuzituri/formatune/releases/latest">
+      <img src="https://img.shields.io/github/v/release/=flat-square&color=2656FF" alt="Latest Release" />
+    </a>
+    <a href="https://github.com/kuzituri/formatune/actions/workflows/ci.yml">
+      <img src="https://img.shields.io/github/actions/workflow/status/kuzituri/formatune/ci.yml?branch=main&style=flat-square" alt="CI Status" />
+    </a>
+    <a href="LICENSE">
+      <img src="https://img.shields.io/badge/license-GPL--3.0-FF5738?style=flat-square" alt="License: GPL-3.0" />
+    </a>
+    <img src="https://img.shields.io/badge/Android-8.0%2B%20(API%2026%2B)-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android 8.0+" />
+  </p>
 
-Built with a **Rust audio core** (`formatune-core` + C/C++ open-source decoders via JNI) and a native **Kotlin + Jetpack Compose (Material 3 / Material You)** interface.
+  <p>
+    <strong>English</strong> &nbsp;|&nbsp; <a href="README.ja.md">日本語</a>
+  </p>
+</div>
+
+---
+
+**Formatune** is an open-source multi-format retro game music, chiptune, and tracker player for Android, inspired by **Modizer**, **ZXTune**, and **Droidsound-E**.
+
+It combines a platform-independent **Rust audio engine & DSP core** (`formatune-core` + statically linked open-source C/C++ decoders via JNI) with a native **Kotlin + Jetpack Compose (Material 3 / Material You)** interface.
+
+---
+
+## Download
+
+Pre-built signed APKs are available on the [**GitHub Releases**](https://github.com/kuzituri/formatune/releases/latest) page:
+
+- **`Formatune-vX.Y.Z-arm64-v8a.apk` (Recommended)**: Lightweight build optimized for modern 64-bit ARM Android devices.
+- **`Formatune-vX.Y.Z-universal.apk`**: Universal build including all supported ABIs (`arm64-v8a` + `x86_64`).
+- **`SHA256SUMS.txt`**: Checksums for verifying APK integrity.
+
+**Requirements**: Android 8.0 (API 26) or higher. Material You Dynamic Color is supported on Android 12+.
 
 ---
 
 ## Features
 
-- **12 Open-Source Audio Engines** (details in [docs/DECODERS.md](docs/DECODERS.md)):
-  - **Game_Music_Emu (`libgme`)**: `SPC` (SNES 8ch S-DSP + hardware echo toggle), `NSF`, `NSFE`, `GBS`, `VGM`, `VGZ`, `HES`, `AY`, `GYM`, `KSS`, `SAP`
-  - **vgmstream + libvorbis + FFmpeg (Audio-Full)**: `FSB` (FSB4/FSB5 MP3/Vorbis/ADPCM/XMA/Opus), `SVS`, `PSH`, `BRSTM`, `BCSTM`, `BFSTM`, `ADX`, `HCA`, `DSP`, `IDSP`, `VAG`, `XA`, `WAV`, `OGG`, `WEM`, `SCD`, `AWB`, `MSF`, `STR`, `AIX`, `GENH`, `HPS`, `AST`, `RSD`, `RWSD`, `ATRAC3/3+`, `XMA`, plus standalone `FLAC`, `MP3`, `M4A` (`AAC`/`ALAC`), `Opus`, `WMA`, `AIFF`, `CAF`, `APE`, `WavPack`, `TTA`, `TAK` (in-memory `AVIOContext` / `libstreamfile_t`, full metadata tags, automatic loop points & multi-channel mute)
-  - **sexypsf (Built-in HLE PS1 BIOS)** + **aopsf (Built-in HLE PS2)** + **Highly Experimental**: `PSF`, `MINIPSF`, `PSF2`, `MINIPSF2` play out-of-the-box without external BIOS files (`sexypsf` + `aopsf`); optional custom `hebios.bin` enables Highly Experimental for 24ch SPU mute/solo (automatic `.psflib`/`.psf2lib` resolution in SAF folders)
-  - **libxmp & libopenmpt**: `MPTM` (OpenMPT extended modules, Ogg/MP3/FLAC samples, subsongs), `MOD`, `XM`, `S3M`, `IT`, `MED`, `STM`, `MTM`, `ULT`, `669`, `FAR`, `OKT`, `PTM`, `MDL`, `IMF`, `AMF`, `DBM`, `UMX` (50+ tracker formats, up to 32ch mute/solo, subsongs)
-  - **viogsf, vio2sf & lazyusf2**: `GSF`/`MINIGSF` (GBA 6ch), `2SF`/`MINI2SF` (Nintendo DS 16ch), and `USF`/`MINIUSF` + `.usflib` (Nintendo 64, HLE/LLE RSP audio toggle)
-  - **famitracker-cx**: `FTM`, `0CC`, `DNM` (FamiTracker, 0CC-FamiTracker & Dn-FamiTracker 2A03 + VRC6/VRC7/FDS/MMC5/N106, multi-track & per-channel mute/solo)
-  - **RustySynth**: `MID`, `MIDI`, `SMF`, `RMI` + SoundFont2 (`.sf2`)
-  - **Built-in Demo**: 4-channel Pure-Rust 8-bit chiptune showcase + bundled sample tracks
-- **Per-Channel Mixer**: Real-time **Mute (M)** / **Solo (S)** per sound chip voice or stream channel
-- **Tempo & Pitch Control**: Independent or tape-linked Tempo (`0.25x`–`2.00x`) and Pitch (`-12` to `+12` semitones) + Stereo Separation + Hardware Echo / Reverb toggle
-- **Loop & Fade Control**: Finite loop count + sample-accurate quadratic fade-out, or **Infinite Loop (`∞`)**
-- **Material 3 / Material You UI**: Dynamic Color (Android 12+), tap-to-switch **Oscilloscope / 24-band Spectrum Analyzer**, Track Details sheet, **Real Folder Browser** with breadcrumbs & Favorites, per-decoder **Engine Settings** sheet, background playback
+### Real-Time Visualizers & Piano Roll
+- **Falling Lookahead Piano Roll**: Smooth top-to-bottom falling notes for `MIDI`, `2SF`, and `FTM` with VSYNC-PLL visual clocking, automatic 2SF audio-onset alignment, and real-time `AudioTimestamp` hardware output latency compensation.
+- **Direct Hardware-Register / Voice Piano Roll (`PIANO • SEQ`)**: Live per-channel note visualization driven directly by sound chip registers and sequence engines for `SPC` (S-DSP + BRR base-pitch calibration), `PSF`/`PSF2` (SPU VAG calibration), `GSF` (MP2K 12ch + GBA PSG), `VGM`/`VGZ`/`GYM` (YM2612 + SN76489 PSG), `NSF`/`NSFe` (2A03 + VRC6 + DMC), `GBS` (GB APU), and tracker formats (`MOD`, `XM`, `S3M`, `IT`, `MPTM`, etc.).
+- **9-Octave Horizontal Scroll (C0–C9)**: Drag horizontally across the full 109-key range in both inline and fullscreen views.
+- **Per-Channel Oscilloscope & 24-Band Spectrum Analyzer**: Tap to switch modes or expand to a dedicated fullscreen oscilloscope / piano roll view.
+
+### Per-Channel Mixer & DSP
+- **Per-Channel Mute (M) / Solo (S)**: Real-time voice/channel control for sound chips, trackers, and multi-channel game streams (up to 32 channels).
+- **10-Band Graphic Equalizer**: 32Hz–16kHz vertical fader EQ with 5 built-in presets (*Flat*, *Bass Boost*, *Vocal/Mid*, *Treble Boost*, *V-Shape*) and bit-exact bypass when disabled.
+- **Tempo & Pitch Control**: Independent (WSOLA time-stretch) or tape-linked **Tempo (`0.25x`–`2.00x`)** and **Pitch (`-12` to `+12` semitones)**.
+- **Stereo & Hardware Effects**: Stereo separation control plus independent toggles for **SNES SPC700 Echo** and **PS1/PS2 SPU Reverb**.
+- **Loop & Fade Control**: Configurable finite loop count with sample-accurate quadratic fade-out, or **Infinite Loop (`∞`)**.
+
+### Modern Android Experience
+- **Material 3 / Material You UI**: Dynamic Color (Android 12+), dark/light theme support, and full English / Japanese localization.
+- **Real Folder Browser (SAF)**: Breadcrumb navigation, Favorites, Playlists, and automatic resolution of `.psflib`, `.psf2lib`, `.2sflib`, `.gsflib`, `.usflib`, and `.m3u` sidecar files in the same folder.
+- **Searchable Per-Plugin Settings**: Full-screen plugin settings grouped by decoder, plus Track Details sheet.
+- **Stutter-Free Background Playback**: Dynamic foreground/background `AudioTrack` buffering and continuous `MediaSession` notification seek bar sync across infinite loop wraps.
+
+---
+
+## Supported Formats & Audio Engines
+
+Formatune integrates **12 open-source audio engines** (see [docs/DECODERS.md](docs/DECODERS.md) for architecture details):
+
+| Engine | Formats | Highlights |
+|---|---|---|
+| **Game_Music_Emu (`libgme`)** | `SPC`, `NSF`, `NSFE`, `GBS`, `VGM`, `VGZ`, `HES`, `AY`, `GYM`, `KSS`, `SAP` | Per-channel Mute/Solo, SPC700 hardware echo toggle, live hardware-register piano roll (SPC/VGM/NSF+VRC6/GBS) |
+| **vgmstream + libvorbis + FFmpeg 7.1.1 (Audio-Full)** | `FSB`, `SVS`, `PSH`, `BRSTM`, `BCSTM`, `BFSTM`, `ADX`, `HCA`, `DSP`, `IDSP`, `VAG`, `XA`, `WEM`, `SCD`, `AWB`, `MSF`, `STR`, `AIX`, `GENH`, `HPS`, `AST`, `RSD`, `RWSD`, `ATRAC3/3+`, `XMA`, plus standalone `FLAC`, `MP3`, `M4A` (`AAC`/`ALAC`), `Opus`, `OGG`, `WAV`, `WMA`, `AIFF`, `CAF`, `APE`, `WavPack`, `TTA`, `TAK` | In-memory `AVIOContext` / `libstreamfile_t`, full metadata & loop tags, multi-channel mute, automatic MP4/M4A `stco` repair |
+| **sexypsf** & **aopsf** | `PSF`, `MINIPSF`, `PSF2`, `MINIPSF2` (+ `.psflib` / `.psf2lib`) | Built-in open-source HLE PS1/PS2 engines — plays out-of-the-box without external BIOS files; live SPU VAG piano roll |
+| **Highly Experimental** | `PSF`, `MINIPSF`, `PSF2`, `MINIPSF2` | Optional custom `hebios.bin` unlocks 24ch/48ch SPU Mute/Solo, SPU reverb toggle, and live SPU piano roll |
+| **libopenmpt** & **libxmp** | `MPTM`, `MOD`, `XM`, `S3M`, `IT`, `MED`, `STM`, `MTM`, `ULT`, `669`, `FAR`, `OKT`, `PTM`, `MDL`, `IMF`, `AMF`, `DBM`, `UMX` (50+ tracker formats) | Up to 32ch Mute/Solo, subsongs, Ogg/MP3/FLAC samples, direct tracker note piano roll |
+| **viogsf** | `GSF`, `MINIGSF` (+ `.gsflib`) | GBA 6ch Mute/Solo, DirectSound interpolation/declicking/filtering options, live MP2K 12ch + PSG piano roll |
+| **vio2sf** | `2SF`, `MINI2SF` (+ `.2sflib`) | Nintendo DS 16ch Mute/Solo, Nitro SSEQ falling lookahead piano roll |
+| **lazyusf2** | `USF`, `MINIUSF` (+ `.usflib`) | Nintendo 64 audio with HLE/LLE RSP audio toggle |
+| **famitracker-cx** | `FTM`, `0CC`, `DNM` | FamiTracker / 0CC / Dn-FamiTracker (2A03 + VRC6/VRC7/FDS/MMC5/N106/S5B), multi-track, falling piano roll |
+| **RustySynth** | `MID`, `MIDI`, `SMF`, `RMI` (+ `.sf2` SoundFont2) | Pure-Rust SoundFont2 synthesizer with falling lookahead piano roll |
+| **Built-in Demo** | Bundled Pure-Rust 4ch 8-bit chiptune tracks | Instant playback showcase with per-channel Mute/Solo |
 
 ---
 
 ## Architecture
 
-```text
+``text
 formatune/
 ├── rust/
-│   ├── formatune-core/           # Platform-independent Rust audio engine & DSP
+│   ├── formatune-core/           # Platform-independent Rust audio engine, DSP, EQ, WSOLA & sequence parsers
 │   ├── formatune-android/        # Android JNI cdylib (libformatune.so)
 │   ├── formatune-*-sys/          # Static C/C++ FFI crates (gme, vgmstream, he, sexypsf, aopsf, xmp, gsf, 2sf, usf, ftm, openmpt)
 │   └── vendor/                   # Git submodules for upstream open-source decoders
-└── android/                      # Kotlin + Jetpack Compose (Material 3) Android app
-```
+├── android/                      # Kotlin + Jetpack Compose (Material 3) Android app
+├── scripts/                      # FFmpeg 7.1.1 static build scripts (Android NDK & Linux host)
+└── docs/                         # Technical documentation (DECODERS.md)
+``
 
 ---
 
 ## Building from Source
 
 ### Prerequisites
-- Rust toolchain (`rustup`) with Android targets:
-  ```bash
+- **Rust toolchain** (`rustup`) with Android targets and `cargo-ndk`:
+  ``bash
   rustup target add aarch64-linux-android x86_64-linux-android
   cargo install cargo-ndk
-  ```
-- Android SDK (API 36) & Android NDK (r29+), JDK 17 or 21
+  ``
+- **Android SDK (API 36)** & **Android NDK (r27+)**
+- **JDK 17** or **21**
+- **`nasm`** & standard POSIX build tools (for building static FFmpeg 7.1.1)
 
 ### Build Steps
-```bash
-# 1. Clone with submodules
+``bash
+# 1. Clone with all submodules
 git clone --recursive https://github.com/kuzituri/formatune.git
 cd formatune
 
-# 2. Run Rust core unit tests
+# 2. Build static FFmpeg 7.1.1 (audio-full) for Android NDK
+bash scripts/build-ffmpeg-android.sh
+
+# 3. (Optional) Build static FFmpeg for Linux host & run Rust core unit tests
+bash scripts/build-ffmpeg-linux.sh
 cargo test --manifest-path rust/Cargo.toml -p formatune-core
 
-# 3. Cross-compile native libraries for Android (arm64-v8a & x86_64)
+# 4. Cross-compile native JNI libraries (arm64-v8a & x86_64)
 cd rust
-cargo ndk -P 26 -t arm64-v8a -t x86_64 -o ../android/app/src/main/jniLibs build -p formatune-android --release
+cargo ndk -P 26 -t arm64-v8a -t x86_64 -o ../android/app/src/main/jniLibs build --release -p formatune-android
 
-# 4. Build Android debug APK
+# 5. Build Android APK
 cd ../android
 ./gradlew assembleDebug
-```
+``
 
-> **Note**: PlayStation 1 (`PSF`/`MINIPSF`) and PlayStation 2 (`PSF2`/`MINIPSF2`) playback works out-of-the-box with the built-in open-source HLE engines (`sexypsf` and `aopsf`). Optional custom `hebios.bin` (for Highly Experimental) and `.sf2` SoundFonts (for `MIDI`) can be configured under **Engine Settings (gear icon)**. No copyrighted BIOS or SoundFont files are included in this repository.
+> **Note**: PlayStation 1 (`PSF`/`MINIPSF`) and PlayStation 2 (`PSF2`/`MINIPSF2`) playback works out-of-the-box using the built-in open-source HLE engines (`sexypsf` and `aopsf`). Optional custom `hebios.bin` (for Highly Experimental) and `.sf2` SoundFonts (for `MIDI`) can be configured under **Engine Settings**. No copyrighted BIOS or SoundFont files are included in this repository.
 
 ---
 
 ## License
 
-Formatune is licensed under the **GNU General Public License v3.0** — see [LICENSE](LICENSE).
+Formatune is licensed under the **GNU General Public License v3.0** — see [LICENSE](LICENSE).  
 Third-party decoder licenses and attributions are listed in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
