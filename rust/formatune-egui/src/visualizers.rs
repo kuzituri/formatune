@@ -5,10 +5,7 @@ use formatune_core::decoder::CHANNEL_WAVE_SAMPLES;
 use formatune_core::VoiceInfo;
 
 use crate::audio::VizState;
-use crate::theme::{
-    channel_color, ACCENT_COBALT, ACCENT_COBALT_LIGHT, ACCENT_CORAL, BG_CARD, BG_DEEP,
-    BORDER_SUBTLE, TEXT_MUTED, TEXT_PRIMARY,
-};
+use crate::theme::{channel_color, ThemePalette};
 
 #[derive(Clone)]
 struct RealtimeNoteSlice {
@@ -17,11 +14,8 @@ struct RealtimeNoteSlice {
 }
 
 pub struct VisualizerState {
-    /// Per-channel adaptive auto-gain smoothed peak levels.
     scope_peaks: Vec<f32>,
-    /// Peak hold for 24-band spectrum analyzer.
     spectrum_peaks: Vec<f32>,
-    /// History of realtime pitch notes for non-falling formats.
     realtime_history: VecDeque<RealtimeNoteSlice>,
     last_track_signature: String,
 }
@@ -68,24 +62,29 @@ impl VisualizerState {
         self.realtime_history.push_back(RealtimeNoteSlice { notes: active });
     }
 
-    pub fn draw_master_scope(&self, ui: &mut egui::Ui, viz: &VizState, height: f32) {
-        let desired = Vec2::new(ui.available_width().max(120.0), height.max(90.0));
+    pub fn draw_master_scope(
+        &self,
+        ui: &mut egui::Ui,
+        viz: &VizState,
+        p: &ThemePalette,
+        height: f32,
+    ) {
+        let desired = Vec2::new(ui.available_width().max(100.0), height.max(64.0));
         let (rect, _) = ui.allocate_exact_size(desired, Sense::hover());
         let painter = ui.painter_at(rect);
 
         painter.rect(
             rect,
-            CornerRadius::same(10),
-            Color32::from_rgb(0x0B, 0x0E, 0x17),
-            Stroke::new(1.0_f32, BORDER_SUBTLE),
+            CornerRadius::same(8),
+            p.bg_viz,
+            Stroke::new(1.0_f32, p.border),
             egui::StrokeKind::Inside,
         );
 
-        // Subtle oscilloscope reticle lines
         let mid_y = rect.center().y;
         let q1_y = rect.top() + rect.height() * 0.25;
         let q3_y = rect.top() + rect.height() * 0.75;
-        let grid_col = Color32::from_rgba_unmultiplied(0x52, 0x7A, 0xFF, 22);
+        let grid_col = Color32::from_rgba_unmultiplied(p.accent_soft.r(), p.accent_soft.g(), p.accent_soft.b(), 22);
         for y in [q1_y, q3_y] {
             painter.line_segment(
                 [Pos2::new(rect.left() + 8.0, y), Pos2::new(rect.right() - 8.0, y)],
@@ -94,12 +93,15 @@ impl VisualizerState {
         }
         painter.line_segment(
             [Pos2::new(rect.left() + 8.0, mid_y), Pos2::new(rect.right() - 8.0, mid_y)],
-            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(0x52, 0x7A, 0xFF, 52)),
+            Stroke::new(
+                1.0_f32,
+                Color32::from_rgba_unmultiplied(p.accent_soft.r(), p.accent_soft.g(), p.accent_soft.b(), 52),
+            ),
         );
 
         let samples = &viz.waveform;
         if samples.len() >= 2 {
-            let pad_x = 12.0;
+            let pad_x = 10.0;
             let w = (rect.width() - pad_x * 2.0).max(1.0);
             let amp = (rect.height() * 0.42).max(4.0);
             let n = samples.len();
@@ -111,35 +113,43 @@ impl VisualizerState {
             }
             painter.add(egui::Shape::line(
                 pts.clone(),
-                Stroke::new(4.5_f32, Color32::from_rgba_unmultiplied(0x26, 0x56, 0xFF, 50)),
+                Stroke::new(
+                    4.0_f32,
+                    Color32::from_rgba_unmultiplied(p.accent.r(), p.accent.g(), p.accent.b(), 55),
+                ),
             ));
             painter.add(egui::Shape::line(
                 pts,
-                Stroke::new(2.0_f32, ACCENT_COBALT_LIGHT),
+                Stroke::new(1.9_f32, p.accent_soft),
             ));
         }
     }
 
-    pub fn draw_spectrum(&mut self, ui: &mut egui::Ui, viz: &VizState, height: f32) {
-        let desired = Vec2::new(ui.available_width().max(120.0), height.max(100.0));
+    pub fn draw_spectrum(
+        &mut self,
+        ui: &mut egui::Ui,
+        viz: &VizState,
+        p: &ThemePalette,
+        height: f32,
+    ) {
+        let desired = Vec2::new(ui.available_width().max(100.0), height.max(72.0));
         let (rect, _) = ui.allocate_exact_size(desired, Sense::hover());
         let painter = ui.painter_at(rect);
 
         painter.rect(
             rect,
-            CornerRadius::same(10),
-            Color32::from_rgb(0x0B, 0x0E, 0x17),
-            Stroke::new(1.0_f32, BORDER_SUBTLE),
+            CornerRadius::same(8),
+            p.bg_viz,
+            Stroke::new(1.0_f32, p.border),
             egui::StrokeKind::Inside,
         );
 
-        let pad_x = 12.0;
-        let pad_y = 12.0;
+        let pad_x = 10.0;
+        let pad_y = 10.0;
         let usable_w = (rect.width() - pad_x * 2.0).max(1.0);
         let usable_h = (rect.height() - pad_y * 2.0).max(1.0);
 
-        // Subtle horizontal dB guide lines
-        let grid_col = Color32::from_rgba_unmultiplied(0x52, 0x7A, 0xFF, 20);
+        let grid_col = Color32::from_rgba_unmultiplied(p.accent_soft.r(), p.accent_soft.g(), p.accent_soft.b(), 20);
         for frac in [0.25_f32, 0.5, 0.75] {
             let y = rect.bottom() - pad_y - usable_h * frac;
             painter.line_segment(
@@ -154,7 +164,7 @@ impl VisualizerState {
             self.spectrum_peaks.resize(count, 0.0);
         }
 
-        let gap = 5.0;
+        let gap = 4.0;
         let bar_w = ((usable_w - gap * (count as f32 - 1.0)) / count as f32).max(2.0);
 
         for i in 0..count {
@@ -167,7 +177,7 @@ impl VisualizerState {
             }
 
             let t = i as f32 / (count.saturating_sub(1).max(1)) as f32;
-            let bar_color = lerp_color(ACCENT_COBALT, ACCENT_CORAL, t);
+            let bar_color = lerp_color(p.accent, p.secondary, t);
 
             let x = rect.left() + pad_x + i as f32 * (bar_w + gap);
             let bar_h = (raw * usable_h).max(2.0);
@@ -177,13 +187,12 @@ impl VisualizerState {
             );
             painter.rect_filled(bar_rect, CornerRadius::same(3), bar_color);
 
-            // Peak cap
             if *peak > 0.02 {
                 let py = rect.bottom() - pad_y - (*peak * usable_h);
                 painter.rect_filled(
                     Rect::from_min_max(Pos2::new(x, py - 2.0), Pos2::new(x + bar_w, py)),
                     CornerRadius::same(1),
-                    TEXT_PRIMARY,
+                    Color32::from_rgb(0xF5, 0xF5, 0xF7),
                 );
             }
         }
@@ -195,6 +204,7 @@ impl VisualizerState {
         ui: &mut egui::Ui,
         viz: &VizState,
         voices: &[VoiceInfo],
+        p: &ThemePalette,
         columns: usize,
     ) -> (Option<usize>, Option<usize>) {
         let mut mute_clicked = None;
@@ -205,7 +215,7 @@ impl VisualizerState {
             ui.centered_and_justified(|ui| {
                 ui.label(
                     egui::RichText::new("No per-channel oscilloscope data for this track")
-                        .color(TEXT_MUTED),
+                        .color(p.text_muted),
                 );
             });
             return (None, None);
@@ -216,15 +226,15 @@ impl VisualizerState {
         }
 
         let cols = columns.clamp(1, 4);
-        let spacing = 10.0;
-        let total_w = (ui.available_width() - 4.0).max(240.0);
-        let card_w = ((total_w - spacing * (cols as f32 - 1.0)) / cols as f32).max(160.0);
-        let inner_w = (card_w - 20.0).max(120.0);
+        let spacing = 8.0;
+        let total_w = (ui.available_width() - 4.0).max(220.0);
+        let card_w = ((total_w - spacing * (cols as f32 - 1.0)) / cols as f32).max(150.0);
+        let inner_w = (card_w - 18.0).max(110.0);
         let scope_h = match cols {
-            1 => 104.0,
-            2 => 84.0,
-            3 => 72.0,
-            _ => 62.0,
+            1 => 96.0,
+            2 => 76.0,
+            3 => 64.0,
+            _ => 54.0,
         };
 
         for row_start in (0..ch_count).step_by(cols) {
@@ -242,33 +252,32 @@ impl VisualizerState {
                     let color = channel_color(ch);
 
                     egui::Frame::new()
-                        .fill(BG_CARD)
+                        .fill(p.bg_surface)
                         .stroke(Stroke::new(
                             1.0_f32,
-                            if solo { ACCENT_CORAL } else { BORDER_SUBTLE },
+                            if solo { p.secondary } else { p.border },
                         ))
-                        .corner_radius(CornerRadius::same(10))
-                        .inner_margin(egui::Margin::same(10))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(egui::Margin::same(8))
                         .show(ui, |ui| {
                             ui.set_width(inner_w);
                             ui.vertical(|ui| {
                                 ui.set_width(inner_w);
 
-                                // Header row with fixed width so it never collapses the scope below
                                 ui.allocate_ui_with_layout(
-                                    Vec2::new(inner_w, 22.0),
+                                    Vec2::new(inner_w, 20.0),
                                     egui::Layout::left_to_right(egui::Align::Center),
                                     |ui| {
-                                        let label_color = if muted { TEXT_MUTED } else { color };
+                                        let label_color = if muted { p.text_muted } else { color };
                                         ui.add(
                                             egui::Label::new(
                                                 egui::RichText::new(format!(
-                                                    "{:02}  {}",
+                                                    "{:02} {}",
                                                     ch + 1,
                                                     name
                                                 ))
                                                 .strong()
-                                                .size(12.0)
+                                                .size(11.5)
                                                 .color(label_color),
                                             )
                                             .truncate(),
@@ -279,31 +288,31 @@ impl VisualizerState {
                                                 if voice.is_some() {
                                                     let s_btn = egui::Button::new(
                                                         egui::RichText::new("S")
-                                                            .size(10.5)
+                                                            .size(10.0)
                                                             .strong()
-                                                            .color(TEXT_PRIMARY),
+                                                            .color(if solo {
+                                                                p.on_accent()
+                                                            } else {
+                                                                p.text_primary
+                                                            }),
                                                     )
-                                                    .fill(if solo {
-                                                        ACCENT_CORAL
-                                                    } else {
-                                                        BG_DEEP
-                                                    })
-                                                    .min_size(Vec2::new(22.0, 20.0));
+                                                    .fill(if solo { p.secondary } else { p.bg_card })
+                                                    .min_size(Vec2::new(20.0, 18.0));
                                                     if ui.add(s_btn).clicked() {
                                                         solo_clicked = Some(ch);
                                                     }
                                                     let m_btn = egui::Button::new(
                                                         egui::RichText::new("M")
-                                                            .size(10.5)
+                                                            .size(10.0)
                                                             .strong()
-                                                            .color(TEXT_PRIMARY),
+                                                            .color(if muted {
+                                                                p.on_accent()
+                                                            } else {
+                                                                p.text_primary
+                                                            }),
                                                     )
-                                                    .fill(if muted {
-                                                        ACCENT_COBALT
-                                                    } else {
-                                                        BG_DEEP
-                                                    })
-                                                    .min_size(Vec2::new(22.0, 20.0));
+                                                    .fill(if muted { p.accent } else { p.bg_card })
+                                                    .min_size(Vec2::new(20.0, 18.0));
                                                     if ui.add(m_btn).clicked() {
                                                         mute_clicked = Some(ch);
                                                     }
@@ -315,7 +324,6 @@ impl VisualizerState {
 
                                 ui.add_space(4.0);
 
-                                // Waveform viewport with explicit guaranteed width & height
                                 let (rect, resp) = ui.allocate_exact_size(
                                     Vec2::new(inner_w, scope_h),
                                     Sense::click(),
@@ -325,14 +333,13 @@ impl VisualizerState {
                                 }
 
                                 let painter = ui.painter_at(rect);
-                                painter.rect_filled(
-                                    rect,
-                                    CornerRadius::same(6),
-                                    Color32::from_rgb(0x0B, 0x0E, 0x17),
-                                );
+                                painter.rect_filled(rect, CornerRadius::same(6), p.bg_viz);
                                 let mid_y = rect.center().y;
                                 painter.line_segment(
-                                    [Pos2::new(rect.left() + 4.0, mid_y), Pos2::new(rect.right() - 4.0, mid_y)],
+                                    [
+                                        Pos2::new(rect.left() + 4.0, mid_y),
+                                        Pos2::new(rect.right() - 4.0, mid_y),
+                                    ],
                                     Stroke::new(
                                         1.0_f32,
                                         Color32::from_rgba_unmultiplied(255, 255, 255, 20),
@@ -380,12 +387,12 @@ impl VisualizerState {
                                         );
                                         painter.add(egui::Shape::line(
                                             pts.clone(),
-                                            Stroke::new(3.5_f32, glow_col),
+                                            Stroke::new(3.2_f32, glow_col),
                                         ));
                                     }
                                     painter.add(egui::Shape::line(
                                         pts,
-                                        Stroke::new(1.8_f32, stroke_col),
+                                        Stroke::new(1.7_f32, stroke_col),
                                     ));
                                 }
                             });
@@ -402,6 +409,7 @@ impl VisualizerState {
         &self,
         ui: &mut egui::Ui,
         viz: &VizState,
+        p: &ThemePalette,
         min_midi: u8,
         max_midi: u8,
     ) {
@@ -410,19 +418,20 @@ impl VisualizerState {
         let note_span = (max_note - min_note + 1).max(12) as f32;
 
         let avail = ui.available_size();
-        let total_h = avail.y.max(260.0);
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(avail.x.max(200.0), total_h), Sense::hover());
+        let total_h = avail.y.max(180.0);
+        let (rect, _) =
+            ui.allocate_exact_size(Vec2::new(avail.x.max(160.0), total_h), Sense::hover());
         let painter = ui.painter_at(rect);
 
         painter.rect(
             rect,
-            CornerRadius::same(10),
-            Color32::from_rgb(0x0B, 0x0E, 0x17),
-            Stroke::new(1.0_f32, BORDER_SUBTLE),
+            CornerRadius::same(8),
+            p.bg_viz,
+            Stroke::new(1.0_f32, p.border),
             egui::StrokeKind::Inside,
         );
 
-        let keyboard_h = 58.0;
+        let keyboard_h = (total_h * 0.22).clamp(36.0, 56.0);
         let roll_rect = Rect::from_min_max(
             Pos2::new(rect.left() + 2.0, rect.top() + 2.0),
             Pos2::new(rect.right() - 2.0, rect.bottom() - keyboard_h),
@@ -434,7 +443,6 @@ impl VisualizerState {
 
         let key_w = roll_rect.width() / note_span;
 
-        // Vertical octave / black-key lane guides
         for midi in min_note..=max_note {
             let x = roll_rect.left() + (midi - min_note) as f32 * key_w;
             let pc = midi.rem_euclid(12);
@@ -451,7 +459,10 @@ impl VisualizerState {
             if pc == 0 {
                 painter.line_segment(
                     [Pos2::new(x, roll_rect.top()), Pos2::new(x, roll_rect.bottom())],
-                    Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(0x52, 0x7A, 0xFF, 45)),
+                    Stroke::new(
+                        1.0_f32,
+                        Color32::from_rgba_unmultiplied(p.accent_soft.r(), p.accent_soft.g(), p.accent_soft.b(), 42),
+                    ),
                 );
             }
         }
@@ -551,16 +562,14 @@ impl VisualizerState {
             }
         }
 
-        // Hit line
         painter.line_segment(
             [
                 Pos2::new(roll_rect.left(), roll_rect.bottom()),
                 Pos2::new(roll_rect.right(), roll_rect.bottom()),
             ],
-            Stroke::new(2.0_f32, ACCENT_COBALT),
+            Stroke::new(2.0_f32, p.accent),
         );
 
-        // Piano keyboard (white keys then black keys)
         for midi in min_note..=max_note {
             let pc = midi.rem_euclid(12);
             if is_black_key(pc) {
@@ -586,9 +595,9 @@ impl VisualizerState {
                     Pos2::new(kr.center().x, kr.bottom() - 8.0),
                     egui::Align2::CENTER_CENTER,
                     format!("C{octave}"),
-                    FontId::proportional(9.5),
+                    FontId::proportional(9.0),
                     if hit.is_some() {
-                        BG_DEEP
+                        Color32::from_rgb(0x0E, 0x11, 0x1B)
                     } else {
                         Color32::from_rgb(0x45, 0x4E, 0x66)
                     },
@@ -625,8 +634,8 @@ impl VisualizerState {
             Pos2::new(roll_rect.right() - 10.0, roll_rect.top() + 12.0),
             egui::Align2::RIGHT_CENTER,
             mode_label,
-            FontId::monospace(10.5),
-            TEXT_MUTED,
+            FontId::monospace(10.0),
+            Color32::from_rgb(0x94, 0xA0, 0xB8),
         );
     }
 }

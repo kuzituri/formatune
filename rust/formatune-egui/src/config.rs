@@ -1,9 +1,11 @@
-﻿use std::fs;
+use std::fs;
 use std::path::PathBuf;
 
 use directories::ProjectDirs;
 use formatune_core::PlaybackConfig;
 use serde::{Deserialize, Serialize};
+
+use crate::theme::ThemePreset;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -18,10 +20,26 @@ impl Default for UiLanguage {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspacePreset {
+    Standard,
+    Visualizer,
+    Compact,
+}
+
+impl Default for WorkspacePreset {
+    fn default() -> Self {
+        Self::Standard
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
     pub language: UiLanguage,
+    pub theme: ThemePreset,
+    pub workspace: WorkspacePreset,
     pub master_volume: f32,
     pub last_folder: Option<PathBuf>,
     pub soundfont_path: Option<PathBuf>,
@@ -30,12 +48,15 @@ pub struct AppConfig {
     pub scope_columns: usize,
     pub piano_min_midi: u8,
     pub piano_max_midi: u8,
+    pub single_click_play: bool,
 }
 
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
             language: UiLanguage::Ja,
+            theme: ThemePreset::FormatuneDark,
+            workspace: WorkspacePreset::Standard,
             master_volume: 0.9,
             last_folder: None,
             soundfont_path: None,
@@ -44,6 +65,7 @@ impl Default for AppConfig {
             scope_columns: 2,
             piano_min_midi: 24, // C1
             piano_max_midi: 96, // C7
+            single_click_play: false,
         }
     }
 }

@@ -8,6 +8,8 @@ license = "GPL-3.0-or-later"
 [dependencies]
 formatune-core = { path = "../formatune-core" }
 eframe = "0.31"
+egui_extras = "0.31"
+egui_dock = "0.16"
 cpal = "0.15"
 rfd = "0.15"
 serde = { version = "1.0", features = ["derive"] }
