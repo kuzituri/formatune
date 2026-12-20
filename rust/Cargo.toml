@@ -13,6 +13,7 @@ members = [
     "formatune-aopsf-sys",
     "formatune-core",
     "formatune-android",
+    "formatune-egui",
 ]
 resolver = "2"
 
