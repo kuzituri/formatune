@@ -141,6 +141,9 @@ class FormatuneEngineFFI:
         lib.formatune_inspect_subtracks.argtypes = [c_char_p]
         lib.formatune_inspect_subtracks.restype = c_void_p
 
+        lib.formatune_inspect_file_meta.argtypes = [c_char_p]
+        lib.formatune_inspect_file_meta.restype = c_void_p
+
         lib.formatune_load_demo.argtypes = [c_void_p]
         lib.formatune_load_demo.restype = c_void_p
 
@@ -191,6 +194,9 @@ class FormatuneEngineFFI:
 
         lib.formatune_set_fade_secs.argtypes = [c_void_p, c_uint32]
         lib.formatune_set_fade_secs.restype = None
+
+        lib.formatune_set_default_length_secs.argtypes = [c_void_p, c_uint32]
+        lib.formatune_set_default_length_secs.restype = None
 
         lib.formatune_set_stereo_depth.argtypes = [c_void_p, c_double]
         lib.formatune_set_stereo_depth.restype = None
@@ -284,6 +290,10 @@ class FormatuneEngineFFI:
         finally:
             self._lib.formatune_free_string(ptr)
 
+    def inspect_file_meta(self, path: str | Path) -> dict[str, Any]:
+        ptr = self._lib.formatune_inspect_file_meta(str(path).encode("utf-8"))
+        return self._consume_json_ptr(ptr)
+
     def load_demo(self) -> dict[str, Any]:
         ptr = self._lib.formatune_load_demo(self._handle)
         return self._consume_json_ptr(ptr)
@@ -337,6 +347,9 @@ class FormatuneEngineFFI:
 
     def set_fade_secs(self, secs: int) -> None:
         self._lib.formatune_set_fade_secs(self._handle, int(secs))
+
+    def set_default_length_secs(self, secs: int) -> None:
+        self._lib.formatune_set_default_length_secs(self._handle, int(secs))
 
     def set_stereo_depth(self, depth: float) -> None:
         self._lib.formatune_set_stereo_depth(self._handle, float(depth))

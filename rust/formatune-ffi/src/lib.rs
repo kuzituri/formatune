@@ -419,6 +419,112 @@ pub extern "C" fn formatune_inspect_subtracks(path_utf8: *const c_char) -> *mut 
     }
 }
 
+fn parse_psf_tag_quick(data: &[u8]) -> Option<(String, u64)> {
+    let needle = b"[TAG]";
+    let start = data.windows(needle.len()).rposition(|w| w == needle)?;
+    let tag_text = String::from_utf8_lossy(&data[start + needle.len()..]);
+    let mut title = String::new();
+    let mut dur_ms = 0u64;
+    for line in tag_text.lines() {
+        if let Some((k, v)) = line.split_once('=') {
+            let key = k.trim().to_ascii_lowercase();
+            let val = v.trim();
+            if key == "title" && !val.is_empty() {
+                title = val.to_string();
+            } else if key == "length" && !val.is_empty() {
+                // Parse mm:ss(.ms) or ss(.ms)
+                let parts: Vec<&str> = val.split(':').collect();
+                let secs: f64 = match parts.as_slice() {
+                    [m, s] => {
+                        m.trim().parse::<f64>().unwrap_or(0.0) * 60.0
+                            + s.trim().parse::<f64>().unwrap_or(0.0)
+                    }
+                    [h, m, s] => {
+                        h.trim().parse::<f64>().unwrap_or(0.0) * 3600.0
+                            + m.trim().parse::<f64>().unwrap_or(0.0) * 60.0
+                            + s.trim().parse::<f64>().unwrap_or(0.0)
+                    }
+                    [s] => s.trim().parse::<f64>().unwrap_or(0.0),
+                    _ => 0.0,
+                };
+                if secs > 0.0 {
+                    dur_ms = (secs * 1000.0).round() as u64;
+                }
+            }
+        }
+    }
+    Some((title, dur_ms))
+}
+
+#[no_mangle]
+pub extern "C" fn formatune_inspect_file_meta(path_utf8: *const c_char) -> *mut c_char {
+    let Some(path_str) = from_c_str(path_utf8) else {
+        return err_json("Invalid UTF-8 path");
+    };
+    let path = PathBuf::from(&path_str);
+    let file_name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("unknown");
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    let data = match fs::read(&path) {
+        Ok(b) => b,
+        Err(e) => return err_json(&format!("Failed to read file: {e}")),
+    };
+
+    // Fast path 1: xSF / PSF family — parse [TAG] directly without booting emulators
+    if matches!(
+        ext.as_str(),
+        "psf" | "minipsf" | "psf2" | "minipsf2" | "2sf" | "mini2sf" | "gsf" | "minigsf" | "usf" | "miniusf"
+    ) {
+        let (title, dur_ms) = parse_psf_tag_quick(&data).unwrap_or_default();
+        let val = serde_json::json!({
+            "title": title,
+            "durationMs": dur_ms,
+            "subtracks": [],
+        });
+        return to_c_string(&val.to_string());
+    }
+
+    // Fast path 2: GME / FTM / FSB — inspect_subtracks_with_libs gives tags + subtracks
+    if matches!(
+        ext.as_str(),
+        "gbs" | "nsf" | "nsfe" | "spc" | "vgm" | "vgz" | "hes" | "ay" | "gym" | "kss" | "sap" | "ftm" | "0cc" | "dnm" | "fsb"
+    ) {
+        let libs = collect_companion_libs(&path);
+        if let Ok(list) = FormatuneEngine::inspect_subtracks_with_libs(&data, file_name, &libs) {
+            let title = list.first().map(|s| s.title.clone()).unwrap_or_default();
+            let dur_ms = list.first().map(|s| s.duration_ms).unwrap_or(0);
+            let val = serde_json::json!({
+                "title": title,
+                "durationMs": dur_ms,
+                "subtracks": list,
+            });
+            return to_c_string(&val.to_string());
+        }
+    }
+
+    // Fallback: temporary engine probe for FFmpeg / Tracker / MIDI tags
+    let mut eng = FormatuneEngine::new(44_100);
+    let libs = HashMap::new();
+    match eng.load_bytes_with_libs(&data, file_name, &libs) {
+        Ok(snap) => {
+            let val = serde_json::json!({
+                "title": snap.metadata.song,
+                "durationMs": snap.effective_duration_ms,
+                "subtracks": snap.subtracks,
+            });
+            to_c_string(&val.to_string())
+        }
+        Err(_) => to_c_string("{\"title\":\"\",\"durationMs\":0,\"subtracks\":[]}"),
+    }
+}
+
 #[no_mangle]
 pub extern "C" fn formatune_load_demo(h: *mut DesktopHandle) -> *mut c_char {
     if h.is_null() {
@@ -631,6 +737,15 @@ pub extern "C" fn formatune_set_fade_secs(h: *mut DesktopHandle, secs: u32) {
     if !h.is_null() {
         if let Ok(mut eng) = unsafe { &*h }.engine.lock() {
             eng.set_fade_secs(secs);
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn formatune_set_default_length_secs(h: *mut DesktopHandle, secs: u32) {
+    if !h.is_null() {
+        if let Ok(mut eng) = unsafe { &*h }.engine.lock() {
+            eng.set_default_length_secs(secs);
         }
     }
 }

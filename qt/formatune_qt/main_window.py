@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QByteArray, QSettings, Qt, QTimer, Signal
+from PySide6.QtCore import QByteArray, QSettings, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QAction, QActionGroup, QDragEnterEvent, QDropEvent, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -46,11 +46,11 @@ from .export_dialog import ExportDialog
 from .ffi import (
     EQ_BAND_COUNT,
     EQ_FREQUENCIES_HZ,
-    MULTITRACK_EXTENSIONS,
     FormatuneEngineFFI,
     format_badge,
     is_supported_audio,
 )
+from .settings_panel import SettingsPanel, default_decoder_settings
 from .themes import THEMES, ThemePalette, build_stylesheet
 from .visualizers import (
     ChannelScopesWidget,
@@ -92,6 +92,16 @@ def _config_path() -> Path:
     base = Path(os.environ.get("APPDATA") or Path.home()) / "Formatune"
     base.mkdir(parents=True, exist_ok=True)
     return base / "qt_config.json"
+
+
+def _clean_tag_title(raw: str, file_name: str) -> str:
+    t = (raw or "").strip()
+    if not t or t.lower() == "untitled":
+        return ""
+    stem = Path(file_name).stem.strip()
+    if t.lower() == stem.lower():
+        return ""
+    return t
 
 
 class SeekSlider(QSlider):
@@ -147,7 +157,61 @@ class LibraryEntry:
     name: str
     ext: str
     rel_folder: str
+    title: str = ""
+    duration_ms: int = 0
     subtracks: list[SubtrackEntry] = field(default_factory=list)
+
+
+class _MetaScanWorker(QThread):
+    """Background worker that inspects song title tags, durations, and subtracks."""
+
+    batch_ready = Signal(int, list)  # (generation, list[(idx, title, duration_ms, subtracks)])
+
+    def __init__(
+        self,
+        engine: FormatuneEngineFFI,
+        generation: int,
+        items: list[tuple[int, Path]],
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._engine = engine
+        self._gen = generation
+        self._items = items
+        self._cancelled = False
+
+    def cancel(self) -> None:
+        self._cancelled = True
+
+    def run(self) -> None:
+        batch: list[tuple[int, str, int, list[SubtrackEntry]]] = []
+        for idx, path in self._items:
+            if self._cancelled:
+                return
+            try:
+                info = self._engine.inspect_file_meta(path)
+                raw_title = str(info.get("title") or "")
+                title = _clean_tag_title(raw_title, path.name)
+                dur_ms = int(info.get("durationMs") or 0)
+                raw_subs = info.get("subtracks") or []
+                subs: list[SubtrackEntry] = []
+                if isinstance(raw_subs, list) and len(raw_subs) > 1:
+                    subs = [
+                        SubtrackEntry(
+                            index=int(st.get("index", i)),
+                            title=str(st.get("title") or "").strip(),
+                            duration_ms=int(st.get("durationMs") or 0),
+                        )
+                        for i, st in enumerate(raw_subs)
+                    ]
+                batch.append((idx, title, dur_ms, subs))
+            except Exception:
+                continue
+            if len(batch) >= 12:
+                self.batch_ready.emit(self._gen, batch)
+                batch = []
+        if batch and not self._cancelled:
+            self.batch_ready.emit(self._gen, batch)
 
 
 class FormatuneMainWindow(QMainWindow):
@@ -171,23 +235,29 @@ class FormatuneMainWindow(QMainWindow):
         self._snapshot: dict[str, Any] = {}
         self._library_root: Path | None = None
         self._library_entries: list[LibraryEntry] = []
-        # Flattened visible playback queue of (entry_idx, track_index)
         self._play_queue: list[tuple[int, int]] = []
-        # Map (entry_idx, track_index) -> QTreeWidgetItem for active selection sync
         self._item_by_key: dict[tuple[int, int], QTreeWidgetItem] = {}
         self._selected_folder_filter: str = ""
         self._current_entry_idx: int = -1
         self._current_track_index: int = 0
         self._duration_ms: int = 0
+        self._scan_gen: int = 0
+        self._scan_worker: _MetaScanWorker | None = None
+
         self._eq_enabled: bool = bool(self._config.get("eqEnabled", False))
         self._eq_gains: list[float] = list(self._config.get("eqGains", [0.0] * EQ_BAND_COUNT))
         if len(self._eq_gains) != EQ_BAND_COUNT:
             self._eq_gains = [0.0] * EQ_BAND_COUNT
-        self._decoder_settings: dict[str, Any] = dict(self._config.get("decoderSettings", {}))
+        self._decoder_settings: dict[str, Any] = {
+            **default_decoder_settings(),
+            **dict(self._config.get("decoderSettings", {})),
+        }
+        self._default_length_secs: int = int(self._config.get("defaultLengthSecs", 150))
 
-        # Apply saved volume / SoundFont / BIOS / EQ
+        # Apply saved volume / SoundFont / BIOS / EQ / Decoder settings
         vol = float(self._config.get("volume", 0.85))
         self.engine.set_master_volume(vol)
+        self.engine.set_default_length_secs(self._default_length_secs)
         if sf := self._config.get("soundfontPath"):
             if Path(sf).is_file():
                 self.engine.set_soundfont_file(sf)
@@ -195,8 +265,7 @@ class FormatuneMainWindow(QMainWindow):
             if Path(bios).is_file():
                 self.engine.set_psf_bios_file(bios)
         self.engine.set_eq(self._eq_enabled, self._eq_gains)
-        if self._decoder_settings:
-            self.engine.set_decoder_settings(self._decoder_settings)
+        self.engine.set_decoder_settings(self._decoder_settings)
 
         self._build_central_tracks()
         self._build_docks()
@@ -209,7 +278,6 @@ class FormatuneMainWindow(QMainWindow):
         if not self._restore_window_state():
             self.apply_layout_preset("standard")
 
-        # Restore previous folder if available
         if last_folder := self._config.get("lastFolder"):
             p = Path(last_folder)
             if p.is_dir():
@@ -217,7 +285,6 @@ class FormatuneMainWindow(QMainWindow):
 
         self._sync_snapshot(self.engine.snapshot())
 
-        # 60fps visualization + playback timer
         self._viz_timer = QTimer(self)
         self._viz_timer.setInterval(16)
         self._viz_timer.timeout.connect(self._on_viz_tick)
@@ -243,8 +310,6 @@ class FormatuneMainWindow(QMainWindow):
         filter_row.addWidget(self.track_count_lbl)
         layout.addLayout(filter_row)
 
-        # Multi-column QTreeWidget: single-track files are flat rows,
-        # multi-track files (GBS, NSF, NSFE, HES, etc.) expand subtracks inline!
         self.tracks_tree = QTreeWidget()
         self.tracks_tree.setColumnCount(5)
         self.tracks_tree.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
@@ -282,7 +347,7 @@ class FormatuneMainWindow(QMainWindow):
         self.folders_dock.setWidget(self.folder_tree)
         self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.folders_dock)
 
-        # 2. Now Playing dock (Metadata + Master Scope + Spectrum)
+        # 2. Now Playing dock
         self.now_playing_dock = QDockWidget(self)
         self.now_playing_dock.setObjectName("DockNowPlaying")
         np_w = QWidget()
@@ -336,12 +401,13 @@ class FormatuneMainWindow(QMainWindow):
         self.now_playing_dock.setWidget(np_w)
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.now_playing_dock)
 
-        # 3. Per-Channel Oscilloscope dock
+        # 3. Per-Channel Oscilloscope dock (with M/S & Reset)
         self.scopes_dock = QDockWidget(self)
         self.scopes_dock.setObjectName("DockScopes")
         self.channel_scopes = ChannelScopesWidget()
         self.channel_scopes.mute_requested.connect(self._on_voice_mute)
         self.channel_scopes.solo_requested.connect(self._on_voice_solo)
+        self.channel_scopes.reset_requested.connect(self._on_reset_mixer)
         self.scopes_dock.setWidget(self.channel_scopes)
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.scopes_dock)
 
@@ -352,38 +418,36 @@ class FormatuneMainWindow(QMainWindow):
         self.piano_dock.setWidget(self.piano_roll)
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.piano_dock)
 
-        # 5. Channel Mixer dock
-        self.mixer_dock = QDockWidget(self)
-        self.mixer_dock.setObjectName("DockMixer")
-        mixer_root = QWidget()
-        mixer_lay = QVBoxLayout(mixer_root)
-        mixer_lay.setContentsMargins(8, 8, 8, 8)
-        mixer_lay.setSpacing(6)
-        self.mixer_reset_btn = QPushButton()
-        self.mixer_reset_btn.clicked.connect(self._on_reset_mixer)
-        mixer_lay.addWidget(self.mixer_reset_btn)
-        self.mixer_scroll = QScrollArea()
-        self.mixer_scroll.setWidgetResizable(True)
-        self.mixer_inner = QWidget()
-        self.mixer_list_lay = QVBoxLayout(self.mixer_inner)
-        self.mixer_list_lay.setContentsMargins(0, 0, 0, 0)
-        self.mixer_list_lay.setSpacing(4)
-        self.mixer_list_lay.addStretch(1)
-        self.mixer_scroll.setWidget(self.mixer_inner)
-        mixer_lay.addWidget(self.mixer_scroll, 1)
-        self.mixer_dock.setWidget(mixer_root)
-        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.mixer_dock)
-
-        # 6. DSP & 10-Band EQ dock
+        # 5. DSP & 10-Band EQ dock
         self.dsp_dock = QDockWidget(self)
         self.dsp_dock.setObjectName("DockDspEq")
         self.dsp_dock.setWidget(self._build_dsp_eq_widget())
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.dsp_dock)
 
-        # 7. Settings dock
+        # 6. Comprehensive Settings dock
         self.settings_dock = QDockWidget(self)
         self.settings_dock.setObjectName("DockSettings")
-        self.settings_dock.setWidget(self._build_settings_widget())
+        sf_name = Path(self._config["soundfontPath"]).name if self._config.get("soundfontPath") else "-"
+        bios_name = Path(self._config["psfBiosPath"]).name if self._config.get("psfBiosPath") else "-"
+        self.settings_panel = SettingsPanel(
+            decoder_settings=self._decoder_settings,
+            theme_key=self._theme_key,
+            ja=self._ja,
+            default_length_secs=self._default_length_secs,
+            soundfont_name=sf_name,
+            bios_name=bios_name,
+            parent=self,
+        )
+        self.settings_panel.decoder_settings_changed.connect(self._on_decoder_settings_changed)
+        self.settings_panel.default_length_changed.connect(self._on_default_length_changed)
+        self.settings_panel.loop_count_changed.connect(self._on_loop_count_changed)
+        self.settings_panel.fade_secs_changed.connect(self._on_fade_secs_changed)
+        self.settings_panel.theme_changed.connect(self._apply_theme)
+        self.settings_panel.language_changed.connect(self._set_lang)
+        self.settings_panel.layout_preset_requested.connect(self.apply_layout_preset)
+        self.settings_panel.pick_soundfont_requested.connect(self._pick_soundfont)
+        self.settings_panel.pick_psf_bios_requested.connect(self._pick_psf_bios)
+        self.settings_dock.setWidget(self.settings_panel)
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.settings_dock)
 
     def _build_dsp_eq_widget(self) -> QWidget:
@@ -433,15 +497,15 @@ class FormatuneMainWindow(QMainWindow):
         self.loop_count_spin = QSpinBox()
         self.loop_count_spin.setRange(1, 10)
         self.loop_count_spin.setValue(2)
-        self.loop_count_spin.valueChanged.connect(lambda v: self.engine.set_loop_count(v))
+        self.loop_count_spin.valueChanged.connect(self._on_loop_count_changed)
         self.lbl_loop_count = QLabel()
         dsp_form.addRow(self.lbl_loop_count, self.loop_count_spin)
 
         self.fade_secs_spin = QSpinBox()
-        self.fade_secs_spin.setRange(1, 30)
-        self.fade_secs_spin.setValue(5)
+        self.fade_secs_spin.setRange(0, 30)
+        self.fade_secs_spin.setValue(8)
         self.fade_secs_spin.setSuffix(" s")
-        self.fade_secs_spin.valueChanged.connect(lambda v: self.engine.set_fade_secs(v))
+        self.fade_secs_spin.valueChanged.connect(self._on_fade_secs_changed)
         self.lbl_fade_secs = QLabel()
         dsp_form.addRow(self.lbl_fade_secs, self.fade_secs_spin)
 
@@ -499,78 +563,6 @@ class FormatuneMainWindow(QMainWindow):
 
         eq_lay.addLayout(bands_grid)
         lay.addWidget(self.grp_eq)
-        lay.addStretch(1)
-
-        scroll.setWidget(root)
-        return scroll
-
-    def _build_settings_widget(self) -> QWidget:
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        root = QWidget()
-        lay = QVBoxLayout(root)
-        lay.setContentsMargins(8, 8, 8, 8)
-        lay.setSpacing(10)
-
-        self.grp_assets = QGroupBox()
-        a_form = QFormLayout(self.grp_assets)
-
-        sf_row = QHBoxLayout()
-        self.sf_lbl = QLabel(self._config.get("soundfontPath") or "-")
-        self.sf_lbl.setObjectName("MutedLabel")
-        self.sf_lbl.setWordWrap(True)
-        self.sf_btn = QPushButton()
-        self.sf_btn.clicked.connect(self._pick_soundfont)
-        sf_row.addWidget(self.sf_lbl, 1)
-        sf_row.addWidget(self.sf_btn)
-        a_form.addRow("SoundFont (.sf2)", sf_row)
-
-        bios_row = QHBoxLayout()
-        self.bios_lbl = QLabel(self._config.get("psfBiosPath") or "-")
-        self.bios_lbl.setObjectName("MutedLabel")
-        self.bios_lbl.setWordWrap(True)
-        self.bios_btn = QPushButton()
-        self.bios_btn.clicked.connect(self._pick_psf_bios)
-        bios_row.addWidget(self.bios_lbl, 1)
-        bios_row.addWidget(self.bios_btn)
-        a_form.addRow("PSF BIOS (hebios.bin)", bios_row)
-        lay.addWidget(self.grp_assets)
-
-        self.grp_dec = QGroupBox()
-        d_form = QFormLayout(self.grp_dec)
-
-        self.spc_gauss_chk = QCheckBox()
-        self.spc_gauss_chk.setChecked(bool(self._decoder_settings.get("spcGaussianInterpolation", True)))
-        self.spc_gauss_chk.toggled.connect(self._push_decoder_settings)
-        d_form.addRow("SPC", self.spc_gauss_chk)
-
-        self.gme_fx_chk = QCheckBox()
-        self.gme_fx_chk.setChecked(bool(self._decoder_settings.get("gmeEffectsEnabled", True)))
-        self.gme_fx_chk.toggled.connect(self._push_decoder_settings)
-        d_form.addRow("GME", self.gme_fx_chk)
-
-        self.mpt_interp_combo = QComboBox()
-        self.mpt_interp_combo.addItems(["0 (None)", "1 (Linear)", "2 (Cubic)", "4 (Sinc 8-tap)"])
-        cur_interp = int(self._decoder_settings.get("openmptInterpolationFilter", 4))
-        idx_map = {0: 0, 1: 1, 2: 2, 4: 3}
-        self.mpt_interp_combo.setCurrentIndex(idx_map.get(cur_interp, 3))
-        self.mpt_interp_combo.currentIndexChanged.connect(self._push_decoder_settings)
-        d_form.addRow("OpenMPT Filter", self.mpt_interp_combo)
-
-        self.midi_reverb_chk = QCheckBox()
-        self.midi_reverb_chk.setChecked(bool(self._decoder_settings.get("midiReverb", True)))
-        self.midi_reverb_chk.toggled.connect(self._push_decoder_settings)
-        d_form.addRow("MIDI", self.midi_reverb_chk)
-
-        self.default_len_spin = QSpinBox()
-        self.default_len_spin.setRange(30, 600)
-        self.default_len_spin.setValue(int(self._decoder_settings.get("defaultLengthSecs", 150)))
-        self.default_len_spin.setSuffix(" s")
-        self.default_len_spin.valueChanged.connect(self._push_decoder_settings)
-        self.lbl_default_len = QLabel()
-        d_form.addRow(self.lbl_default_len, self.default_len_spin)
-
-        lay.addWidget(self.grp_dec)
         lay.addStretch(1)
 
         scroll.setWidget(root)
@@ -701,7 +693,6 @@ class FormatuneMainWindow(QMainWindow):
             self.now_playing_dock,
             self.scopes_dock,
             self.piano_dock,
-            self.mixer_dock,
             self.dsp_dock,
             self.settings_dock,
         ):
@@ -719,19 +710,7 @@ class FormatuneMainWindow(QMainWindow):
             self.menu_theme.addAction(act)
             self._theme_actions[key] = act
 
-        self.menu_lang = mb.addMenu("")
-        self.act_lang_ja = QAction("日本語", self, checkable=True)
-        self.act_lang_en = QAction("English", self, checkable=True)
-        lang_grp = QActionGroup(self)
-        lang_grp.addAction(self.act_lang_ja)
-        lang_grp.addAction(self.act_lang_en)
-        self.act_lang_ja.setChecked(self._ja)
-        self.act_lang_en.setChecked(not self._ja)
-        self.act_lang_ja.triggered.connect(lambda: self._set_lang(True))
-        self.act_lang_en.triggered.connect(lambda: self._set_lang(False))
-        self.menu_lang.addAction(self.act_lang_ja)
-        self.menu_lang.addAction(self.act_lang_en)
-
+        # Top Toolbar (clean, no top-right JP/EN button)
         top_tb = QToolBar("Main", self)
         top_tb.setObjectName("MainToolBar")
         top_tb.setMovable(False)
@@ -774,10 +753,6 @@ class FormatuneMainWindow(QMainWindow):
         self.sr_lbl.setObjectName("MutedLabel")
         top_tb.addWidget(self.sr_lbl)
 
-        self.lang_btn = QPushButton("JP / EN")
-        self.lang_btn.clicked.connect(lambda: self._set_lang(not self._ja))
-        top_tb.addWidget(self.lang_btn)
-
         self.addToolBar(Qt.ToolBarArea.TopToolBarArea, top_tb)
 
     def _build_shortcuts(self) -> None:
@@ -805,7 +780,6 @@ class FormatuneMainWindow(QMainWindow):
             self.now_playing_dock,
             self.scopes_dock,
             self.piano_dock,
-            self.mixer_dock,
             self.dsp_dock,
             self.settings_dock,
         )
@@ -816,7 +790,7 @@ class FormatuneMainWindow(QMainWindow):
             self.layout_combo.setCurrentIndex(0)
             self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.folders_dock)
             self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.now_playing_dock)
-            for d in (self.scopes_dock, self.piano_dock, self.mixer_dock, self.dsp_dock, self.settings_dock):
+            for d in (self.scopes_dock, self.piano_dock, self.dsp_dock, self.settings_dock):
                 self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, d)
                 self.tabifyDockWidget(self.now_playing_dock, d)
             for d in all_docks:
@@ -827,7 +801,6 @@ class FormatuneMainWindow(QMainWindow):
         elif preset == "visualizer":
             self.layout_combo.setCurrentIndex(1)
             self.folders_dock.hide()
-            self.mixer_dock.hide()
             self.dsp_dock.hide()
             self.settings_dock.hide()
 
@@ -866,6 +839,7 @@ class FormatuneMainWindow(QMainWindow):
         self.spectrum.set_theme(pal)
         self.channel_scopes.set_theme(pal)
         self.piano_roll.set_theme(pal)
+        self.settings_panel.sync_theme_key(key)
         if key in self._theme_actions:
             self._theme_actions[key].setChecked(True)
         idx = self.theme_combo.findData(key)
@@ -876,8 +850,6 @@ class FormatuneMainWindow(QMainWindow):
 
     def _set_lang(self, ja: bool) -> None:
         self._ja = ja
-        self.act_lang_ja.setChecked(ja)
-        self.act_lang_en.setChecked(not ja)
         self._apply_language()
         self._refresh_track_list()
 
@@ -896,7 +868,6 @@ class FormatuneMainWindow(QMainWindow):
         self.act_preset_cmp.setText("レイアウト: Compact" if ja else "Layout: Compact")
 
         self.menu_theme.setTitle("テーマ" if ja else "Theme")
-        self.menu_lang.setTitle("言語" if ja else "Language")
 
         self.tb_open_file.setText("ファイルを開く" if ja else "Open File")
         self.tb_open_folder.setText("フォルダを開く" if ja else "Open Folder")
@@ -907,15 +878,18 @@ class FormatuneMainWindow(QMainWindow):
         self.now_playing_dock.setWindowTitle("再生中" if ja else "Now Playing")
         self.scopes_dock.setWindowTitle("チャンネル波形" if ja else "Channel Oscilloscope")
         self.piano_dock.setWindowTitle("ピアノロール" if ja else "Piano Roll")
-        self.mixer_dock.setWindowTitle("ミキサー" if ja else "Channel Mixer")
         self.dsp_dock.setWindowTitle("DSP & 10バンドEQ" if ja else "DSP & 10-Band EQ")
         self.settings_dock.setWindowTitle("設定" if ja else "Settings")
 
-        self.search_edit.setPlaceholderText("曲・サブトラックを検索 (Ctrl+F)..." if ja else "Filter tracks & subtracks (Ctrl+F)...")
-        self.tracks_tree.setHeaderLabels(
-            ["#", "形式", "曲名 / ファイル名", "時間", "フォルダ"]
+        self.search_edit.setPlaceholderText(
+            "曲名・ファイル名・サブトラックを検索 (Ctrl+F)..."
             if ja
-            else ["#", "Fmt", "Title / File", "Time", "Folder"]
+            else "Filter by title, filename, or subtrack (Ctrl+F)..."
+        )
+        self.tracks_tree.setHeaderLabels(
+            ["#", "形式", "曲名", "時間", "フォルダ"]
+            if ja
+            else ["#", "Fmt", "Title", "Time", "Folder"]
         )
         self.lbl_master_scope.setText("マスター波形オシロスコープ" if ja else "Master Waveform Oscilloscope")
         self.lbl_spectrum.setText("24バンド・スペクトラムアナライザー" if ja else "24-Band Spectrum Analyzer")
@@ -924,7 +898,7 @@ class FormatuneMainWindow(QMainWindow):
             if ja
             else "Play a multi-channel format (SPC/NSF/GBS/VGM/MIDI/Tracker) to view scopes"
         )
-        self.mixer_reset_btn.setText("ミュート / ソロをすべて解除" if ja else "Reset All Mute / Solo")
+        self.channel_scopes.set_reset_text("ミュート / ソロ解除" if ja else "Reset Mute / Solo")
 
         self.grp_tp.setTitle("テンポ & ピッチ" if ja else "Tempo & Pitch")
         self.lbl_tempo.setText("テンポ" if ja else "Tempo")
@@ -941,35 +915,50 @@ class FormatuneMainWindow(QMainWindow):
         self.grp_eq.setTitle("10バンド・グラフィックEQ" if ja else "10-Band Graphic EQ")
         self.eq_enable_chk.setText("EQ 有効" if ja else "Enable EQ")
 
-        self.grp_assets.setTitle("外部音源 / BIOS" if ja else "External Assets / BIOS")
-        self.sf_btn.setText("選択..." if ja else "Browse...")
-        self.bios_btn.setText("選択..." if ja else "Browse...")
-
-        self.grp_dec.setTitle("デコーダー詳細設定" if ja else "Decoder Options")
-        self.spc_gauss_chk.setText("ガウシアン補間を有効にする" if ja else "Gaussian Interpolation")
-        self.gme_fx_chk.setText("ステレオ/エコーエフェクトを有効にする" if ja else "Stereo / Echo Effects")
-        self.midi_reverb_chk.setText("MIDI リバーブを有効にする" if ja else "Enable MIDI Reverb")
-        self.lbl_default_len.setText("既定の再生時間" if ja else "Default Length")
-
+        self.settings_panel.apply_language(ja)
         self._update_loop_btn_text()
 
-    # ------------------------------------------------------------------ Library & Subtracks
+    # ------------------------------------------------------------------ Library & Async Tag Scan
 
-    def _inspect_entry_subtracks(self, path: Path) -> list[SubtrackEntry]:
-        ext = path.suffix.lstrip(".").lower()
-        if ext not in MULTITRACK_EXTENSIONS:
-            return []
-        raw = self.engine.inspect_subtracks(path)
-        if len(raw) <= 1:
-            return []
-        return [
-            SubtrackEntry(
-                index=int(st.get("index", i)),
-                title=str(st.get("title") or "").strip(),
-                duration_ms=int(st.get("durationMs") or 0),
-            )
-            for i, st in enumerate(raw)
-        ]
+    def _start_meta_scan(self) -> None:
+        if self._scan_worker is not None:
+            self._scan_worker.cancel()
+            self._scan_worker.wait(500)
+            self._scan_worker = None
+        self._scan_gen += 1
+        items = [(i, e.path) for i, e in enumerate(self._library_entries)]
+        if not items:
+            return
+        worker = _MetaScanWorker(self.engine, self._scan_gen, items, self)
+        worker.batch_ready.connect(self._on_meta_batch)
+        self._scan_worker = worker
+        worker.start()
+
+    def _on_meta_batch(self, gen: int, batch: list) -> None:
+        if gen != self._scan_gen:
+            return
+        needs_rebuild = False
+        for idx, title, dur_ms, subs in batch:
+            if not (0 <= idx < len(self._library_entries)):
+                continue
+            entry = self._library_entries[idx]
+            if title:
+                entry.title = title
+            if dur_ms > 0:
+                entry.duration_ms = dur_ms
+            if subs and len(subs) != len(entry.subtracks):
+                entry.subtracks = subs
+                needs_rebuild = True
+            elif not needs_rebuild:
+                # Fast in-place update for single-track items
+                item = self._item_by_key.get((idx, 0))
+                if item is not None and item.parent() is None:
+                    if entry.title:
+                        item.setText(2, entry.title)
+                    if entry.duration_ms > 0:
+                        item.setText(3, _fmt_ms(entry.duration_ms))
+        if needs_rebuild:
+            self._refresh_track_list()
 
     def _build_entry(self, path: Path, rel_folder: str) -> LibraryEntry:
         return LibraryEntry(
@@ -977,7 +966,6 @@ class FormatuneMainWindow(QMainWindow):
             name=path.name,
             ext=format_badge(path.name),
             rel_folder=rel_folder,
-            subtracks=self._inspect_entry_subtracks(path),
         )
 
     def open_file_dialog(self) -> None:
@@ -999,6 +987,7 @@ class FormatuneMainWindow(QMainWindow):
         self._current_track_index = 0
         self._rebuild_folder_tree()
         self._refresh_track_list()
+        self._start_meta_scan()
         self.play_entry(0, 0)
 
     def open_folder_dialog(self) -> None:
@@ -1028,6 +1017,7 @@ class FormatuneMainWindow(QMainWindow):
         self._config["lastFolder"] = str(root)
         self._rebuild_folder_tree()
         self._refresh_track_list()
+        self._start_meta_scan()
         if auto_play and entries:
             self.play_entry(0, 0)
 
@@ -1059,7 +1049,6 @@ class FormatuneMainWindow(QMainWindow):
         query = self.search_edit.text().strip().lower()
         folder_filter = self._selected_folder_filter
 
-        # Preserve expanded state of multi-track entries
         expanded_entries: set[int] = set()
         for i in range(self.tracks_tree.topLevelItemCount()):
             top = self.tracks_tree.topLevelItem(i)
@@ -1085,8 +1074,10 @@ class FormatuneMainWindow(QMainWindow):
                 continue
 
             has_subs = len(e.subtracks) > 1
+            display_title = e.title if e.title else e.name
             file_matches = (
                 not query
+                or query in display_title.lower()
                 or query in e.name.lower()
                 or query in e.ext.lower()
                 or query in e.rel_folder.lower()
@@ -1097,7 +1088,8 @@ class FormatuneMainWindow(QMainWindow):
                     continue
                 row_num += 1
                 total_playable += 1
-                item = QTreeWidgetItem([str(row_num), e.ext, e.name, "", e.rel_folder])
+                item = QTreeWidgetItem([str(row_num), e.ext, display_title, _fmt_ms(e.duration_ms), e.rel_folder])
+                item.setToolTip(2, e.name)
                 item.setTextAlignment(0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
                 item.setTextAlignment(1, Qt.AlignmentFlag.AlignCenter)
                 item.setTextAlignment(3, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
@@ -1226,10 +1218,18 @@ class FormatuneMainWindow(QMainWindow):
             return
 
         self._current_entry_idx = entry_idx
-        self._current_track_index = int((snap.get("metadata") or {}).get("trackIndex", track_index))
+        meta = snap.get("metadata") or {}
+        self._current_track_index = int(meta.get("trackIndex", track_index))
         self.piano_roll.clear_history()
 
-        # If this file wasn't pre-inspected but turned out to have >1 subtracks, populate inline now
+        # Sync tag title / duration / subtracks back into library entry
+        tag_title = _clean_tag_title(str(meta.get("song") or ""), entry.name)
+        dur_ms = int(snap.get("effectiveDurationMs") or 0)
+        if tag_title and len(entry.subtracks) <= 1:
+            entry.title = tag_title
+        if dur_ms > 0 and len(entry.subtracks) <= 1:
+            entry.duration_ms = dur_ms
+
         snap_subs = snap.get("subtracks") or []
         if len(snap_subs) > 1 and len(entry.subtracks) != len(snap_subs):
             entry.subtracks = [
@@ -1242,6 +1242,12 @@ class FormatuneMainWindow(QMainWindow):
             ]
             self._refresh_track_list()
         else:
+            item = self._item_by_key.get((entry_idx, 0))
+            if item is not None and item.parent() is None:
+                if entry.title:
+                    item.setText(2, entry.title)
+                if entry.duration_ms > 0:
+                    item.setText(3, _fmt_ms(entry.duration_ms))
             self._highlight_current_item()
 
         self._sync_snapshot(snap)
@@ -1312,40 +1318,7 @@ class FormatuneMainWindow(QMainWindow):
         else:
             self.loop_btn.setText("∞ Infinite" if inf else "↻ Finite")
 
-    # ------------------------------------------------------------------ Mixer / DSP / EQ / Settings
-
-    def _rebuild_mixer_rows(self, voices: list[dict[str, Any]]) -> None:
-        while self.mixer_list_lay.count() > 1:
-            item = self.mixer_list_lay.takeAt(0)
-            if item.widget():
-                item.widget().deleteLater()
-
-        for i, v in enumerate(voices):
-            row_w = QFrame()
-            row_w.setObjectName("NowPlayingCard")
-            hl = QHBoxLayout(row_w)
-            hl.setContentsMargins(8, 4, 8, 4)
-            hl.setSpacing(6)
-
-            lbl = QLabel(v.get("name") or f"Ch {i + 1}")
-            hl.addWidget(lbl, 1)
-
-            m_btn = QPushButton("M")
-            m_btn.setCheckable(True)
-            m_btn.setChecked(bool(v.get("muted", False)))
-            m_btn.setProperty("danger", True)
-            m_btn.setFixedSize(28, 22)
-            m_btn.clicked.connect(lambda _c, idx=i: self._on_voice_mute(idx))
-            hl.addWidget(m_btn)
-
-            s_btn = QPushButton("S")
-            s_btn.setCheckable(True)
-            s_btn.setChecked(bool(v.get("solo", False)))
-            s_btn.setFixedSize(28, 22)
-            s_btn.clicked.connect(lambda _c, idx=i: self._on_voice_solo(idx))
-            hl.addWidget(s_btn)
-
-            self.mixer_list_lay.insertWidget(i, row_w)
+    # ------------------------------------------------------------------ Voice M/S, DSP/EQ & Settings
 
     def _on_voice_mute(self, idx: int) -> None:
         self.engine.toggle_voice_mute(idx)
@@ -1373,6 +1346,32 @@ class FormatuneMainWindow(QMainWindow):
         self.engine.reset_tempo_pitch()
         self.tempo_slider.setValue(100)
         self.pitch_slider.setValue(0)
+
+    def _on_loop_count_changed(self, v: int) -> None:
+        self.engine.set_loop_count(v)
+        for spin in (self.loop_count_spin, self.settings_panel.loop_count_spin):
+            if spin.value() != v:
+                spin.blockSignals(True)
+                spin.setValue(v)
+                spin.blockSignals(False)
+
+    def _on_fade_secs_changed(self, v: int) -> None:
+        self.engine.set_fade_secs(v)
+        for spin in (self.fade_secs_spin, self.settings_panel.fade_spin):
+            if spin.value() != v:
+                spin.blockSignals(True)
+                spin.setValue(v)
+                spin.blockSignals(False)
+
+    def _on_default_length_changed(self, secs: int) -> None:
+        self._default_length_secs = secs
+        self.engine.set_default_length_secs(secs)
+        self._config["defaultLengthSecs"] = secs
+
+    def _on_decoder_settings_changed(self, ds: dict[str, Any]) -> None:
+        self._decoder_settings = dict(ds)
+        self.engine.set_decoder_settings(self._decoder_settings)
+        self._config["decoderSettings"] = self._decoder_settings
 
     def _on_eq_preset(self, name: str) -> None:
         gains = EQ_PRESETS.get(name)
@@ -1403,7 +1402,7 @@ class FormatuneMainWindow(QMainWindow):
         if "error" in res:
             QMessageBox.warning(self, "SoundFont Error", str(res["error"]))
         else:
-            self.sf_lbl.setText(Path(path).name)
+            self.settings_panel.set_soundfont_name(Path(path).name)
             self._config["soundfontPath"] = path
 
     def _pick_psf_bios(self) -> None:
@@ -1416,20 +1415,8 @@ class FormatuneMainWindow(QMainWindow):
         if "error" in res:
             QMessageBox.warning(self, "BIOS Error", str(res["error"]))
         else:
-            self.bios_lbl.setText(Path(path).name)
+            self.settings_panel.set_bios_name(Path(path).name)
             self._config["psfBiosPath"] = path
-
-    def _push_decoder_settings(self) -> None:
-        interp_vals = [0, 1, 2, 4]
-        self._decoder_settings["spcGaussianInterpolation"] = self.spc_gauss_chk.isChecked()
-        self._decoder_settings["gmeEffectsEnabled"] = self.gme_fx_chk.isChecked()
-        self._decoder_settings["openmptInterpolationFilter"] = interp_vals[
-            max(0, min(3, self.mpt_interp_combo.currentIndex()))
-        ]
-        self._decoder_settings["midiReverb"] = self.midi_reverb_chk.isChecked()
-        self._decoder_settings["defaultLengthSecs"] = self.default_len_spin.value()
-        self.engine.set_decoder_settings(self._decoder_settings)
-        self._config["decoderSettings"] = self._decoder_settings
 
     def open_export_dialog(self) -> None:
         if not self._snapshot.get("loaded"):
@@ -1469,7 +1456,9 @@ class FormatuneMainWindow(QMainWindow):
 
         self.np_title.setText(title)
         fmt_text = (meta.get("format") or "").strip() or (format_badge(file_name) if file_name else "READY")
-        self.np_badge.setText(fmt_text if fmt_text != "UNKNOWN" else "READY")
+        badge = fmt_text if fmt_text != "UNKNOWN" else "READY"
+        self.np_badge.setText(badge)
+        self.settings_panel.set_active_format(badge)
         self.np_game.setText(game)
         self.np_game.setVisible(bool(game))
 
@@ -1493,9 +1482,6 @@ class FormatuneMainWindow(QMainWindow):
 
         self._duration_ms = int(snap.get("effectiveDurationMs") or 0)
         self.dur_lbl.setText(_fmt_ms_zero(self._duration_ms))
-
-        voices = snap.get("voices") or []
-        self._rebuild_mixer_rows(voices)
 
         cfg = snap.get("config") or {}
         is_inf = str(cfg.get("loopMode", "")).lower() == "infinite"
@@ -1555,6 +1541,7 @@ class FormatuneMainWindow(QMainWindow):
             self._current_track_index = 0
             self._rebuild_folder_tree()
             self._refresh_track_list()
+            self._start_meta_scan()
             self.play_entry(0, 0)
 
     # ------------------------------------------------------------------ Persistence
@@ -1579,12 +1566,12 @@ class FormatuneMainWindow(QMainWindow):
             pass
         settings = QSettings("Formatune", "FormatuneQt")
         settings.setValue("geometry", self.saveGeometry())
-        settings.setValue("windowState_v3", self.saveState())
+        settings.setValue("windowState_v4", self.saveState())
 
     def _restore_window_state(self) -> bool:
         settings = QSettings("Formatune", "FormatuneQt")
         geom = settings.value("geometry")
-        state = settings.value("windowState_v3")
+        state = settings.value("windowState_v4")
         if isinstance(geom, QByteArray) and not geom.isEmpty():
             self.restoreGeometry(geom)
         if isinstance(state, QByteArray) and not state.isEmpty():
@@ -1593,6 +1580,9 @@ class FormatuneMainWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:  # noqa: N802
         self._viz_timer.stop()
+        if self._scan_worker is not None:
+            self._scan_worker.cancel()
+            self._scan_worker.wait(500)
         self._save_config()
         self.engine.close()
         super().closeEvent(event)

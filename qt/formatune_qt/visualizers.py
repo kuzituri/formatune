@@ -324,6 +324,7 @@ class ChannelScopesWidget(QWidget):
 
     mute_requested = Signal(int)
     solo_requested = Signal(int)
+    reset_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -334,6 +335,14 @@ class ChannelScopesWidget(QWidget):
         root = QVBoxLayout(self)
         root.setContentsMargins(4, 4, 4, 4)
         root.setSpacing(4)
+
+        top_bar = QHBoxLayout()
+        top_bar.setContentsMargins(2, 0, 2, 2)
+        top_bar.addStretch(1)
+        self._reset_btn = QPushButton("ミュート / ソロ解除")
+        self._reset_btn.clicked.connect(self.reset_requested.emit)
+        top_bar.addWidget(self._reset_btn)
+        root.addLayout(top_bar)
 
         self._empty_label = QLabel("チャンネル波形データ待機中 / Waiting for per-channel audio...")
         self._empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -357,6 +366,9 @@ class ChannelScopesWidget(QWidget):
 
     def set_empty_text(self, text: str) -> None:
         self._empty_label.setText(text)
+
+    def set_reset_text(self, text: str) -> None:
+        self._reset_btn.setText(text)
 
     def _rebuild_cards(self, count: int) -> None:
         for card in self._cards:
