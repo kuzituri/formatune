@@ -1,5 +1,7 @@
 package com.formatune.app.ui.export
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
@@ -18,11 +20,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -44,6 +49,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -60,15 +66,23 @@ fun ExportTrackSheet(
     item: LibraryItem,
     exportState: ExportUiState,
     onDismiss: () -> Unit,
-    onStartExport: (format: ExportFormat, loopCount: Int, fadeOut: Boolean, fadeSecs: Int) -> Unit,
+    onStartExport: (
+        format: ExportFormat,
+        loopCount: Int,
+        fadeOut: Boolean,
+        fadeSecs: Int,
+        copyToClipboardOnly: Boolean,
+    ) -> Unit,
     onCancelExport: () -> Unit,
 ) {
-    // Defaults: MP3, 2 loops, fade-out ON (8s)
+    // Defaults: MP3, 2 loops, fade-out ON (8s), clipboard-only OFF
     var selectedFormatName by rememberSaveable(item.id) { mutableStateOf(ExportFormat.MP3.name) }
     var loopCount by rememberSaveable(item.id) { mutableIntStateOf(2) }
     var fadeOut by rememberSaveable(item.id) { mutableStateOf(true) }
     var fadeSecs by rememberSaveable(item.id) { mutableIntStateOf(8) }
+    var copyToClipboardOnly by rememberSaveable(item.id) { mutableStateOf(false) }
 
+    val context = LocalContext.current
     val selectedFormat = runCatching { ExportFormat.valueOf(selectedFormatName) }
         .getOrDefault(ExportFormat.MP3)
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -301,6 +315,40 @@ fun ExportTrackSheet(
                 }
             }
 
+            // Clipboard-only option (default OFF)
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.export_clipboard_only_label),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = stringResource(R.string.export_clipboard_only_desc),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(modifier = Modifier.size(8.dp))
+                    Switch(
+                        checked = copyToClipboardOnly,
+                        onCheckedChange = { copyToClipboardOnly = it },
+                        enabled = !exportState.isExporting,
+                    )
+                }
+            }
+
             // Output destination hint
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -308,13 +356,17 @@ fun ExportTrackSheet(
                 modifier = Modifier.padding(horizontal = 4.dp),
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.AudioFile,
+                    imageVector = if (copyToClipboardOnly) Icons.Rounded.ContentCopy else Icons.Rounded.AudioFile,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(16.dp),
                 )
                 Text(
-                    text = stringResource(R.string.export_destination_hint, selectedFormat.extension),
+                    text = stringResource(
+                        if (copyToClipboardOnly) R.string.export_clipboard_destination_hint
+                        else R.string.export_destination_hint,
+                        selectedFormat.extension,
+                    ),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -357,6 +409,66 @@ fun ExportTrackSheet(
                             progress = { exportState.progress.coerceIn(0f, 1f) },
                             modifier = Modifier.fillMaxWidth(),
                         )
+                    }
+                }
+            } else if (exportState.copiedToClipboard) {
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.CheckCircle,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Text(
+                                text = stringResource(
+                                    R.string.export_copied_to_clipboard,
+                                    "${exportState.trackTitle.ifBlank { item.title }}.${exportState.format.extension}",
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            )
+                        }
+                        val shareUriStr = exportState.clipboardShareUri
+                        if (shareUriStr != null) {
+                            val shareChooserTitle = stringResource(R.string.export_share_chooser_title)
+                            FilledTonalButton(
+                                onClick = {
+                                    val shareUri = Uri.parse(shareUriStr)
+                                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                        type = exportState.clipboardMimeType ?: "audio/*"
+                                        putExtra(Intent.EXTRA_STREAM, shareUri)
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    }
+                                    context.startActivity(
+                                        Intent.createChooser(shareIntent, shareChooserTitle),
+                                    )
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(12.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Share,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(modifier = Modifier.size(6.dp))
+                                Text(stringResource(R.string.export_btn_share))
+                            }
+                        }
                     }
                 }
             } else if (exportState.savedDisplayPath != null) {
@@ -435,17 +547,30 @@ fun ExportTrackSheet(
                         Text(stringResource(R.string.export_btn_close))
                     }
                     Button(
-                        onClick = { onStartExport(selectedFormat, loopCount, fadeOut, fadeSecs) },
+                        onClick = {
+                            onStartExport(
+                                selectedFormat,
+                                loopCount,
+                                fadeOut,
+                                fadeSecs,
+                                copyToClipboardOnly,
+                            )
+                        },
                         modifier = Modifier.weight(1.4f),
                         shape = RoundedCornerShape(14.dp),
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.FileDownload,
+                            imageVector = if (copyToClipboardOnly) Icons.Rounded.ContentCopy else Icons.Rounded.FileDownload,
                             contentDescription = null,
                             modifier = Modifier.size(18.dp),
                         )
                         Spacer(modifier = Modifier.size(6.dp))
-                        Text(stringResource(R.string.export_btn_convert))
+                        Text(
+                            stringResource(
+                                if (copyToClipboardOnly) R.string.export_btn_convert_clipboard
+                                else R.string.export_btn_convert,
+                            ),
+                        )
                     }
                 }
             }

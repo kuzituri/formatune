@@ -471,13 +471,14 @@ fun FormatuneApp() {
                 pendingExportItem = null
                 AudioPlayerController.clearExportStatus()
             },
-            onStartExport = { format, loops, fadeOut, fadeSecs ->
+            onStartExport = { format, loops, fadeOut, fadeSecs, copyToClipboardOnly ->
                 AudioPlayerController.startExport(
                     item = exportTarget,
                     format = format,
                     loopCount = loops,
                     fadeOut = fadeOut,
                     fadeSecs = fadeSecs,
+                    copyToClipboardOnly = copyToClipboardOnly,
                 )
             },
             onCancelExport = { AudioPlayerController.cancelExport() },

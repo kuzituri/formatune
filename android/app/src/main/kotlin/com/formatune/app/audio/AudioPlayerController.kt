@@ -1,5 +1,7 @@
 package com.formatune.app.audio
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -14,6 +16,7 @@ import android.os.Process
 import android.os.SystemClock
 import android.provider.MediaStore
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import com.formatune.app.R
 import com.formatune.app.data.BrowserEntry
 import com.formatune.app.data.BrowserLocation
@@ -1676,6 +1679,9 @@ object AudioPlayerController {
             }
             audioTrack = null
         }
+        runCatching {
+            File(appContext.cacheDir, "export_clipboard").deleteRecursively()
+        }
         initialized.set(false)
     }
 
@@ -1733,6 +1739,7 @@ object AudioPlayerController {
         loopCount: Int = 2,
         fadeOut: Boolean = true,
         fadeSecs: Int = 8,
+        copyToClipboardOnly: Boolean = false,
     ) {
         if (!::appContext.isInitialized || !::engine.isInitialized) return
         if (_exportState.value.isExporting) return
@@ -1747,6 +1754,9 @@ object AudioPlayerController {
             format = format,
             progress = 0f,
             savedDisplayPath = null,
+            copiedToClipboard = false,
+            clipboardShareUri = null,
+            clipboardMimeType = null,
             errorMessage = null,
         )
 
@@ -1844,17 +1854,38 @@ object AudioPlayerController {
                 }
 
                 val baseName = sanitizeExportFileName(item.title.ifBlank { item.fileName.substringBeforeLast('.') })
-                val savedPath = saveExportedAudioToStorage(tmpFile, baseName, format)
-
-                _exportState.value = ExportUiState(
-                    isExporting = false,
-                    trackTitle = item.title,
-                    format = format,
-                    progress = 1f,
-                    savedDisplayPath = savedPath,
-                    errorMessage = null,
-                )
-                _statusMessage.value = appContext.getString(R.string.export_saved_to, savedPath)
+                if (copyToClipboardOnly) {
+                    val (clipUri, clipFileName) = copyExportedAudioToClipboardCache(tmpFile, baseName, format)
+                    kotlinx.coroutines.withContext(Dispatchers.Main) {
+                        val clipboard = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        val clip = ClipData.newUri(appContext.contentResolver, clipFileName, clipUri)
+                        clipboard?.setPrimaryClip(clip)
+                    }
+                    _exportState.value = ExportUiState(
+                        isExporting = false,
+                        trackTitle = item.title,
+                        format = format,
+                        progress = 1f,
+                        savedDisplayPath = null,
+                        copiedToClipboard = true,
+                        clipboardShareUri = clipUri.toString(),
+                        clipboardMimeType = format.mimeType,
+                        errorMessage = null,
+                    )
+                    _statusMessage.value = appContext.getString(R.string.export_copied_to_clipboard, clipFileName)
+                } else {
+                    val savedPath = saveExportedAudioToStorage(tmpFile, baseName, format)
+                    _exportState.value = ExportUiState(
+                        isExporting = false,
+                        trackTitle = item.title,
+                        format = format,
+                        progress = 1f,
+                        savedDisplayPath = savedPath,
+                        copiedToClipboard = false,
+                        errorMessage = null,
+                    )
+                    _statusMessage.value = appContext.getString(R.string.export_saved_to, savedPath)
+                }
             } catch (t: Throwable) {
                 pollJob.cancel()
                 val err = t.message ?: appContext.getString(R.string.export_failed_generic)
@@ -1871,6 +1902,30 @@ object AudioPlayerController {
                 runCatching { tmpFile.delete() }
             }
         }
+    }
+
+    private fun copyExportedAudioToClipboardCache(
+        sourceFile: File,
+        baseName: String,
+        format: ExportFormat,
+    ): Pair<Uri, String> {
+        val clipDir = File(appContext.cacheDir, "export_clipboard")
+        if (clipDir.exists()) {
+            clipDir.listFiles()?.forEach { old -> runCatching { old.delete() } }
+        } else {
+            clipDir.mkdirs()
+        }
+        val fileName = "$baseName.${format.extension}"
+        val target = File(clipDir, fileName)
+        sourceFile.inputStream().use { inp ->
+            target.outputStream().use { out -> inp.copyTo(out) }
+        }
+        val uri = FileProvider.getUriForFile(
+            appContext,
+            "${appContext.packageName}.fileprovider",
+            target,
+        )
+        return uri to fileName
     }
 
     private fun sanitizeExportFileName(raw: String): String {

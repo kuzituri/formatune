@@ -220,5 +220,8 @@ data class ExportUiState(
     val format: ExportFormat = ExportFormat.MP3,
     val progress: Float = 0f,
     val savedDisplayPath: String? = null,
+    val copiedToClipboard: Boolean = false,
+    val clipboardShareUri: String? = null,
+    val clipboardMimeType: String? = null,
     val errorMessage: String? = null,
 )

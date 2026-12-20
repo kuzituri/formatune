@@ -229,8 +229,15 @@
     <string name="export_destination_hint">Saves to Music/Formatune (*.%1$s)</string>
     <string name="export_in_progress">Converting to %1$s…</string>
     <string name="export_btn_convert">Convert &amp; Save</string>
+    <string name="export_btn_convert_clipboard">Convert &amp; Copy</string>
     <string name="export_btn_close">Close</string>
     <string name="export_btn_cancel">Cancel</string>
+    <string name="export_btn_share">Share to App (Discord, etc.)</string>
+    <string name="export_clipboard_only_label">Copy to Clipboard Only</string>
+    <string name="export_clipboard_only_desc">Skip saving to Music folder; copy via temporary cache (can also share directly)</string>
+    <string name="export_clipboard_destination_hint">Temporary cache only • Not saved to Music (*.%1$s)</string>
+    <string name="export_copied_to_clipboard">Copied %1$s to clipboard (not saved to storage)</string>
+    <string name="export_share_chooser_title">Share converted audio</string>
     <string name="export_saved_to">Saved to %1$s</string>
     <string name="export_cancelled">Conversion cancelled</string>
     <string name="export_failed_generic">Conversion failed</string>

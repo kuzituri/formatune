@@ -19,6 +19,10 @@ class ExportModelsTest {
         assertEquals(2, opts.loopCount)
         assertTrue(opts.fadeOut)
         assertEquals(8, opts.fadeSecs)
+
+        val uiState = ExportUiState()
+        assertEquals(false, uiState.copiedToClipboard)
+        assertEquals(null, uiState.clipboardShareUri)
     }
 
     @Test

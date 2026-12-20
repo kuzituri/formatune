@@ -229,8 +229,15 @@
     <string name="export_destination_hint">保存先: Music/Formatune（*.%1$s）</string>
     <string name="export_in_progress">%1$s に変換中…</string>
     <string name="export_btn_convert">変換して保存</string>
+    <string name="export_btn_convert_clipboard">変換してコピー</string>
     <string name="export_btn_close">閉じる</string>
     <string name="export_btn_cancel">キャンセル</string>
+    <string name="export_btn_share">アプリへ共有（Discord など）</string>
+    <string name="export_clipboard_only_label">ファイルを残さずクリップボードにコピー</string>
+    <string name="export_clipboard_only_desc">Music フォルダへ保存せず一時キャッシュ経由でコピーします（共有も可能）</string>
+    <string name="export_clipboard_destination_hint">一時キャッシュのみ使用・Music へは保存しません（*.%1$s）</string>
+    <string name="export_copied_to_clipboard">%1$s をクリップボードにコピーしました（端末ストレージには未保存）</string>
+    <string name="export_share_chooser_title">変換した音声を共有</string>
     <string name="export_saved_to">%1$s に保存しました</string>
     <string name="export_cancelled">変換をキャンセルしました</string>
     <string name="export_failed_generic">変換に失敗しました</string>
