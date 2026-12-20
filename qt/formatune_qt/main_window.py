@@ -252,6 +252,7 @@ class FormatuneMainWindow(QMainWindow):
         self.tracks_tree.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.tracks_tree.setAlternatingRowColors(True)
         self.tracks_tree.setRootIsDecorated(True)
+        self.tracks_tree.setExpandsOnDoubleClick(False)
         self.tracks_tree.setUniformRowHeights(True)
         self.tracks_tree.setAllColumnsShowFocus(True)
         self.tracks_tree.setSortingEnabled(False)
@@ -265,6 +266,8 @@ class FormatuneMainWindow(QMainWindow):
         self.tracks_tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.tracks_tree.customContextMenuRequested.connect(self._on_track_context_menu)
         self.tracks_tree.itemDoubleClicked.connect(self._on_track_item_activated)
+        self.tracks_tree.itemExpanded.connect(self._on_parent_expand_changed)
+        self.tracks_tree.itemCollapsed.connect(self._on_parent_expand_changed)
         layout.addWidget(self.tracks_tree, 1)
 
         self.setCentralWidget(container)
@@ -1069,7 +1072,11 @@ class FormatuneMainWindow(QMainWindow):
         self._play_queue.clear()
         self._item_by_key.clear()
 
-        auto_expand_single = len(self._library_entries) <= 5
+        multitrack_count = sum(
+            1 for e in self._library_entries
+            if (not folder_filter or e.rel_folder == folder_filter) and len(e.subtracks) > 1
+        )
+        auto_expand_multi = multitrack_count <= 20
         row_num = 0
         total_playable = 0
 
@@ -1108,8 +1115,15 @@ class FormatuneMainWindow(QMainWindow):
                     continue
 
                 row_num += 1
+                should_expand = (
+                    auto_expand_multi
+                    or bool(query)
+                    or idx in expanded_entries
+                    or idx == self._current_entry_idx
+                )
+                arrow = "▾ " if should_expand else "▸ "
                 suffix = f" ({len(e.subtracks)}曲)" if self._ja else f" ({len(e.subtracks)} tracks)"
-                parent = QTreeWidgetItem([str(row_num), e.ext, f"{e.name}{suffix}", "", e.rel_folder])
+                parent = QTreeWidgetItem([str(row_num), e.ext, f"{arrow}{e.name}{suffix}", "", e.rel_folder])
                 parent.setTextAlignment(0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
                 parent.setTextAlignment(1, Qt.AlignmentFlag.AlignCenter)
                 parent.setData(0, Qt.ItemDataRole.UserRole, ("parent", idx, 0))
@@ -1133,12 +1147,23 @@ class FormatuneMainWindow(QMainWindow):
                     self._play_queue.append((idx, st.index))
                     self._item_by_key[(idx, st.index)] = child
 
-                if auto_expand_single or bool(query) or idx in expanded_entries or idx == self._current_entry_idx:
-                    parent.setExpanded(True)
+                parent.setExpanded(should_expand)
 
         unit = "曲" if self._ja else "tracks"
         self.track_count_lbl.setText(f"{total_playable} {unit}")
         self._highlight_current_item()
+
+    def _on_parent_expand_changed(self, item: QTreeWidgetItem) -> None:
+        data = item.data(0, Qt.ItemDataRole.UserRole)
+        if not isinstance(data, tuple) or data[0] != "parent":
+            return
+        idx = int(data[1])
+        if not (0 <= idx < len(self._library_entries)):
+            return
+        e = self._library_entries[idx]
+        arrow = "▾ " if item.isExpanded() else "▸ "
+        suffix = f" ({len(e.subtracks)}曲)" if self._ja else f" ({len(e.subtracks)} tracks)"
+        item.setText(2, f"{arrow}{e.name}{suffix}")
 
     def _highlight_current_item(self) -> None:
         item = self._item_by_key.get((self._current_entry_idx, self._current_track_index))
@@ -1554,20 +1579,17 @@ class FormatuneMainWindow(QMainWindow):
             pass
         settings = QSettings("Formatune", "FormatuneQt")
         settings.setValue("geometry", self.saveGeometry())
-        settings.setValue("windowState_v2", self.saveState())
+        settings.setValue("windowState_v3", self.saveState())
 
     def _restore_window_state(self) -> bool:
         settings = QSettings("Formatune", "FormatuneQt")
         geom = settings.value("geometry")
-        state = settings.value("windowState_v2")
-        ok = False
+        state = settings.value("windowState_v3")
         if isinstance(geom, QByteArray) and not geom.isEmpty():
             self.restoreGeometry(geom)
-            ok = True
         if isinstance(state, QByteArray) and not state.isEmpty():
-            self.restoreState(state)
-            ok = True
-        return ok
+            return bool(self.restoreState(state))
+        return False
 
     def closeEvent(self, event) -> None:  # noqa: N802
         self._viz_timer.stop()
