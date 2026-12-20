@@ -123,6 +123,25 @@ extern "C" {
         out_buf: *mut c_char,
         out_cap: usize,
     ) -> c_int;
+
+    // Ogg Vorbis encoder bridge (using bundled libogg + libvorbisenc)
+    pub fn formatune_vorbis_enc_create(
+        sample_rate: c_int,
+        channels: c_int,
+        quality: f32,
+        title: *const c_char,
+        artist: *const c_char,
+        album: *const c_char,
+        write_cb: unsafe extern "C" fn(user_data: *mut c_void, data: *const u8, len: usize) -> c_int,
+        user_data: *mut c_void,
+    ) -> *mut c_void;
+    pub fn formatune_vorbis_enc_write_i16(
+        handle: *mut c_void,
+        pcm: *const i16,
+        frames: usize,
+    ) -> c_int;
+    pub fn formatune_vorbis_enc_finish(handle: *mut c_void) -> c_int;
+    pub fn formatune_vorbis_enc_destroy(handle: *mut c_void);
 }
 
 #[repr(C)]

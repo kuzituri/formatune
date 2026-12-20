@@ -121,6 +121,35 @@ class NativeEngine(sampleRate: Int = 44_100) {
 
     fun getFallingNotes(outBuf: FloatArray): Int = nativeGetFallingNotes(handle, outBuf)
 
+    fun exportTrack(
+        data: ByteArray?,
+        fileName: String,
+        libs: Map<String, ByteArray>,
+        isDemo: Boolean,
+        options: ExportOptions,
+        outputPath: String,
+    ): ExportNativeResponse {
+        val entries = libs.entries.toList()
+        val names = entries.map { it.key }.toTypedArray()
+        val blobs = entries.map { it.value }.toTypedArray()
+        val optionsJson = json.encodeToString(options)
+        val raw = nativeExportTrack(
+            data,
+            fileName,
+            names,
+            blobs,
+            isDemo,
+            optionsJson,
+            outputPath,
+        )
+        return runCatching { json.decodeFromString<ExportNativeResponse>(raw) }
+            .getOrElse { ExportNativeResponse(ok = false, error = it.message ?: "Export failed") }
+    }
+
+    fun getExportProgress(): Float = nativeGetExportProgress()
+
+    fun cancelExport() = nativeCancelExport()
+
     fun destroy() {
         if (handle != 0L) {
             nativeDestroy(handle)
@@ -197,5 +226,16 @@ class NativeEngine(sampleRate: Int = 44_100) {
         @JvmStatic private external fun nativeGetChannelWaveforms(handle: Long, outBuf: FloatArray): Int
         @JvmStatic private external fun nativeGetChannelNotes(handle: Long, outBuf: FloatArray): Int
         @JvmStatic private external fun nativeGetFallingNotes(handle: Long, outBuf: FloatArray): Int
+        @JvmStatic private external fun nativeExportTrack(
+            data: ByteArray?,
+            fileName: String,
+            libNames: Array<String>,
+            libBlobs: Array<ByteArray>,
+            isDemo: Boolean,
+            optionsJson: String,
+            outputPath: String,
+        ): String
+        @JvmStatic private external fun nativeGetExportProgress(): Float
+        @JvmStatic private external fun nativeCancelExport()
     }
 }

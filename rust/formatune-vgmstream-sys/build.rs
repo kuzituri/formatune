@@ -106,6 +106,7 @@ fn main() {
     println!("cargo:rerun-if-changed={}", src_dir.display());
     println!("cargo:rerun-if-changed=mpg123_ffmpeg_shim.c");
     println!("cargo:rerun-if-changed=ffmpeg_bridge.c");
+    println!("cargo:rerun-if-changed=vorbis_enc_bridge.c");
     println!("cargo:rerun-if-changed=svs_fixed.c");
     println!("cargo:rerun-if-env-changed=FFMPEG_DIR");
 
@@ -136,7 +137,7 @@ fn main() {
     collect_c_files(&vorbis_root.join("lib"), &mut vorbis_files);
     for f in &vorbis_files {
         let fname = f.file_name().and_then(|s| s.to_str()).unwrap_or("");
-        if matches!(fname, "barkmel.c" | "misc.c" | "psytune.c" | "tone.c" | "vorbisenc.c") {
+        if matches!(fname, "barkmel.c" | "misc.c" | "psytune.c" | "tone.c") {
             continue;
         }
         codec_build.file(f);
@@ -144,6 +145,7 @@ fn main() {
 
     codec_build.file(manifest_dir.join("mpg123_ffmpeg_shim.c"));
     codec_build.file(manifest_dir.join("ffmpeg_bridge.c"));
+    codec_build.file(manifest_dir.join("vorbis_enc_bridge.c"));
     codec_build.compile("vgmstream_codecs");
 
     // 2. Build vgmstream with VGM_USE_VORBIS, VGM_USE_MPEG & VGM_USE_FFMPEG enabled

@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Info
@@ -107,6 +108,7 @@ fun PlayerScreen(
     isFavorite: Boolean,
     onToggleFavorite: () -> Unit,
     onAddToPlaylist: () -> Unit = {},
+    onExportTrack: () -> Unit = {},
     activePlaylistName: String? = null,
     activePlaylistPositionText: String? = null,
     shuffleEnabled: Boolean = false,
@@ -253,6 +255,18 @@ fun PlayerScreen(
                             Icon(
                                 imageVector = Icons.AutoMirrored.Rounded.PlaylistAdd,
                                 contentDescription = stringResource(R.string.cd_add_to_playlist),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                        IconButton(
+                            onClick = onExportTrack,
+                            enabled = snapshot.loaded,
+                            modifier = Modifier.size(34.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.FileDownload,
+                                contentDescription = stringResource(R.string.cd_export_track),
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(20.dp),
                             )

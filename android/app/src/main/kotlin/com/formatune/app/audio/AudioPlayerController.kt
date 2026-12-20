@@ -1,5 +1,6 @@
 package com.formatune.app.audio
 
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.media.AudioAttributes
@@ -7,9 +8,13 @@ import android.media.AudioFormat
 import android.media.AudioTimestamp
 import android.media.AudioTrack
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
 import android.os.Process
 import android.os.SystemClock
+import android.provider.MediaStore
 import androidx.core.content.ContextCompat
+import com.formatune.app.R
 import com.formatune.app.data.BrowserEntry
 import com.formatune.app.data.BrowserLocation
 import com.formatune.app.data.LibraryItem
@@ -18,6 +23,7 @@ import com.formatune.app.data.Playlist
 import com.formatune.app.data.PlaylistEntry
 import com.formatune.app.data.PlaylistRepository
 import com.formatune.app.ui.theme.AppThemeMode
+import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -223,6 +229,11 @@ object AudioPlayerController {
 
     private val _controlsVisibility = MutableStateFlow(ControlsVisibility())
     val controlsVisibility: StateFlow<ControlsVisibility> = _controlsVisibility.asStateFlow()
+
+    private val _exportState = MutableStateFlow(ExportUiState())
+    val exportState: StateFlow<ExportUiState> = _exportState.asStateFlow()
+
+    private var exportJob: Job? = null
 
     @Volatile
     private var shuffledEntryIds: List<String> = emptyList()
@@ -1688,6 +1699,245 @@ object AudioPlayerController {
             }
         } else if (svc != null) {
             svc.syncWithSnapshot(snap)
+        }
+    }
+
+    // --- Track Audio Export / Conversion ---
+
+    fun getCurrentExportItem(): LibraryItem? {
+        val snap = _snapshot.value
+        val cur = currentItem ?: if (snap.loaded) MusicLibrary.BUILTIN_DEMO_ITEM else return null
+        val displayTitle = snap.metadata.song.ifBlank { cur.title }
+        return cur.copy(
+            title = displayTitle,
+            subtrackIndex = if (snap.metadata.trackCount > 1) snap.metadata.trackIndex else cur.subtrackIndex,
+        )
+    }
+
+    fun clearExportStatus() {
+        val cur = _exportState.value
+        if (!cur.isExporting) {
+            _exportState.value = ExportUiState()
+        }
+    }
+
+    fun cancelExport() {
+        if (::engine.isInitialized) {
+            engine.cancelExport()
+        }
+    }
+
+    fun startExport(
+        item: LibraryItem,
+        format: ExportFormat = ExportFormat.MP3,
+        loopCount: Int = 2,
+        fadeOut: Boolean = true,
+        fadeSecs: Int = 8,
+    ) {
+        if (!::appContext.isInitialized || !::engine.isInitialized) return
+        if (_exportState.value.isExporting) return
+
+        val clampedLoops = loopCount.coerceIn(1, 10)
+        val clampedFadeSecs = fadeSecs.coerceIn(1, 30)
+        val snapCfg = _snapshot.value.config
+
+        _exportState.value = ExportUiState(
+            isExporting = true,
+            trackTitle = item.title,
+            format = format,
+            progress = 0f,
+            savedDisplayPath = null,
+            errorMessage = null,
+        )
+
+        exportJob = scope.launch(Dispatchers.IO) {
+            val tmpFile = File(
+                appContext.cacheDir,
+                "formatune_export_${System.currentTimeMillis()}.${format.extension}",
+            )
+            val pollJob = launch {
+                while (true) {
+                    delay(100L)
+                    val p = runCatching { engine.getExportProgress() }.getOrDefault(0f)
+                    val cur = _exportState.value
+                    if (cur.isExporting) {
+                        _exportState.value = cur.copy(progress = p.coerceIn(0f, 0.99f))
+                    }
+                }
+            }
+            try {
+                val (rawBytes, libs, isDemo) = when (val src = item.source) {
+                    is LibraryItem.Source.BuiltinDemo -> Triple(null, emptyMap<String, ByteArray>(), true)
+                    is LibraryItem.Source.AssetSample -> {
+                        val b = appContext.assets.open(src.assetPath).use { it.readBytes() }
+                        Triple(b, emptyMap(), false)
+                    }
+                    is LibraryItem.Source.ContentUri -> {
+                        val b = appContext.contentResolver.openInputStream(Uri.parse(src.uri))
+                            ?.use { it.readBytes() }
+                            ?: throw IllegalStateException("Cannot read source audio file")
+                        val ext = item.fileName.substringAfterLast('.', "").lowercase()
+                        val companionLibs: Map<String, ByteArray> = if (
+                            ext == "minipsf" || ext == "minipsf2" || ext == "psf" || ext == "psf2" ||
+                            ext == "minigsf" || ext == "gsf" || ext == "mini2sf" || ext == "2sf" ||
+                            ext == "usf" || ext == "miniusf"
+                        ) {
+                            MusicLibrary.loadSiblingPsfLibs(
+                                appContext,
+                                src.treeUri,
+                                src.parentDocumentId,
+                            ) ?: emptyMap()
+                        } else if (MusicLibrary.isGmeM3uCapable(item.fileName)) {
+                            MusicLibrary.loadCompanionM3u(
+                                appContext,
+                                src.treeUri,
+                                src.parentDocumentId,
+                                item.fileName,
+                            ) ?: emptyMap()
+                        } else {
+                            emptyMap()
+                        }
+                        Triple(b, companionLibs, false)
+                    }
+                }
+
+                val options = ExportOptions(
+                    format = format,
+                    loopCount = clampedLoops,
+                    fadeOut = fadeOut,
+                    fadeSecs = clampedFadeSecs,
+                    defaultLengthSecs = snapCfg.defaultLengthSecs,
+                    sampleRate = SAMPLE_RATE,
+                    trackIndex = item.subtrackIndex ?: 0,
+                    echoEnabled = snapCfg.echoEnabled,
+                    stereoDepth = snapCfg.stereoDepth,
+                    decoderSettings = snapCfg.decoderSettings,
+                )
+
+                val response = engine.exportTrack(
+                    data = rawBytes,
+                    fileName = item.fileName,
+                    libs = libs,
+                    isDemo = isDemo,
+                    options = options,
+                    outputPath = tmpFile.absolutePath,
+                )
+
+                pollJob.cancel()
+
+                if (response.cancelled) {
+                    _exportState.value = ExportUiState()
+                    _statusMessage.value = appContext.getString(R.string.export_cancelled)
+                    return@launch
+                }
+                if (!response.ok || !tmpFile.exists() || tmpFile.length() == 0L) {
+                    val err = response.error ?: appContext.getString(R.string.export_failed_generic)
+                    _exportState.value = ExportUiState(
+                        isExporting = false,
+                        trackTitle = item.title,
+                        format = format,
+                        progress = 0f,
+                        errorMessage = err,
+                    )
+                    _statusMessage.value = appContext.getString(R.string.export_failed_with_reason, err)
+                    return@launch
+                }
+
+                val baseName = sanitizeExportFileName(item.title.ifBlank { item.fileName.substringBeforeLast('.') })
+                val savedPath = saveExportedAudioToStorage(tmpFile, baseName, format)
+
+                _exportState.value = ExportUiState(
+                    isExporting = false,
+                    trackTitle = item.title,
+                    format = format,
+                    progress = 1f,
+                    savedDisplayPath = savedPath,
+                    errorMessage = null,
+                )
+                _statusMessage.value = appContext.getString(R.string.export_saved_to, savedPath)
+            } catch (t: Throwable) {
+                pollJob.cancel()
+                val err = t.message ?: appContext.getString(R.string.export_failed_generic)
+                _exportState.value = ExportUiState(
+                    isExporting = false,
+                    trackTitle = item.title,
+                    format = format,
+                    progress = 0f,
+                    errorMessage = err,
+                )
+                _statusMessage.value = appContext.getString(R.string.export_failed_with_reason, err)
+            } finally {
+                pollJob.cancel()
+                runCatching { tmpFile.delete() }
+            }
+        }
+    }
+
+    private fun sanitizeExportFileName(raw: String): String {
+        val cleaned = raw
+            .replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_")
+            .trim()
+            .trim('.')
+            .take(80)
+        return cleaned.ifBlank { "Formatune_Export" }
+    }
+
+    private fun saveExportedAudioToStorage(
+        sourceFile: File,
+        baseName: String,
+        format: ExportFormat,
+    ): String {
+        val fileName = "$baseName.${format.extension}"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val relPath = "${Environment.DIRECTORY_MUSIC}/Formatune"
+            val values = ContentValues().apply {
+                put(MediaStore.Audio.Media.DISPLAY_NAME, fileName)
+                put(MediaStore.Audio.Media.MIME_TYPE, format.mimeType)
+                put(MediaStore.Audio.Media.RELATIVE_PATH, relPath)
+                put(MediaStore.Audio.Media.IS_PENDING, 1)
+            }
+            val resolver = appContext.contentResolver
+            val collection = MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            val uri = resolver.insert(collection, values)
+                ?: throw IllegalStateException("Failed to create MediaStore entry")
+            try {
+                resolver.openOutputStream(uri)?.use { out ->
+                    sourceFile.inputStream().use { inp -> inp.copyTo(out) }
+                } ?: throw IllegalStateException("Failed to open output stream")
+                val publish = ContentValues().apply {
+                    put(MediaStore.Audio.Media.IS_PENDING, 0)
+                }
+                resolver.update(uri, publish, null, null)
+                val actualName = resolver.query(
+                    uri,
+                    arrayOf(MediaStore.Audio.Media.DISPLAY_NAME),
+                    null,
+                    null,
+                    null,
+                )?.use { c ->
+                    if (c.moveToFirst()) c.getString(0) else null
+                } ?: fileName
+                return "$relPath/$actualName"
+            } catch (t: Throwable) {
+                runCatching { resolver.delete(uri, null, null) }
+                throw t
+            }
+        } else {
+            val dir = File(
+                appContext.getExternalFilesDir(Environment.DIRECTORY_MUSIC) ?: appContext.filesDir,
+                "Formatune",
+            )
+            if (!dir.exists()) dir.mkdirs()
+            var target = File(dir, fileName)
+            var suffix = 1
+            while (target.exists() && suffix < 1000) {
+                target = File(dir, "${baseName}_($suffix).${format.extension}")
+                suffix++
+            }
+            sourceFile.inputStream().use { inp ->
+                target.outputStream().use { out -> inp.copyTo(out) }
+            }
+            return "Music/Formatune/${target.name}"
         }
     }
 }

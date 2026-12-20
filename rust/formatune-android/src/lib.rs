@@ -1,12 +1,18 @@
 use std::collections::HashMap;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Mutex;
 
 use formatune_core::{
-    set_psf_bios, set_soundfont, DecoderSettings, EqConfig, FormatuneEngine, LoopMode, RenderStatus,
+    export_track_to_file, set_psf_bios, set_soundfont, DecoderSettings, EqConfig, ExportError,
+    ExportOptions, FormatuneEngine, LoopMode, RenderStatus,
 };
 use jni::objects::{JByteArray, JClass, JFloatArray, JObjectArray, JShortArray, JString};
-use jni::sys::{jboolean, jdouble, jint, jlong, jstring, JNI_FALSE, JNI_TRUE};
+use jni::sys::{jboolean, jdouble, jfloat, jint, jlong, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
+
+static EXPORT_PROGRESS_PER_MILLE: AtomicU32 = AtomicU32::new(0);
+static EXPORT_CANCELLED: AtomicBool = AtomicBool::new(false);
 
 #[derive(Default)]
 struct VizBuffer {
@@ -744,4 +750,113 @@ pub extern "system" fn Java_com_formatune_app_audio_NativeEngine_nativeGetFallin
         copy_notes as jint
     })
     .unwrap_or(-1)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_formatune_app_audio_NativeEngine_nativeExportTrack(
+    mut env: JNIEnv,
+    _class: JClass,
+    data: JByteArray,
+    file_name: JString,
+    lib_names: JObjectArray,
+    lib_blobs: JObjectArray,
+    is_demo: jboolean,
+    options_json: JString,
+    output_path: JString,
+) -> jstring {
+    EXPORT_CANCELLED.store(false, Ordering::SeqCst);
+    EXPORT_PROGRESS_PER_MILLE.store(0, Ordering::SeqCst);
+
+    let raw_bytes: Option<Vec<u8>> = if is_demo != JNI_FALSE || data.is_null() {
+        None
+    } else {
+        match env.convert_byte_array(&data) {
+            Ok(b) => Some(b),
+            Err(e) => {
+                return to_jstring(
+                    &env,
+                    &format!("{{\"ok\":false,\"error\":\"Byte read failed: {}\"}}", escape_json(&e.to_string())),
+                )
+            }
+        }
+    };
+
+    let name: String = env
+        .get_string(&file_name)
+        .map(|s| s.into())
+        .unwrap_or_else(|_| "track".to_string());
+    let opts_raw: String = env
+        .get_string(&options_json)
+        .map(|s| s.into())
+        .unwrap_or_else(|_| "{}".to_string());
+    let out_path_str: String = match env.get_string(&output_path) {
+        Ok(s) => s.into(),
+        Err(e) => {
+            return to_jstring(
+                &env,
+                &format!("{{\"ok\":false,\"error\":\"Invalid output path: {}\"}}", escape_json(&e.to_string())),
+            )
+        }
+    };
+
+    let options: ExportOptions = match serde_json::from_str(&opts_raw) {
+        Ok(o) => o,
+        Err(e) => {
+            return to_jstring(
+                &env,
+                &format!("{{\"ok\":false,\"error\":\"Invalid export options: {}\"}}", escape_json(&e.to_string())),
+            )
+        }
+    };
+
+    let libs = if lib_names.is_null() || lib_blobs.is_null() {
+        HashMap::new()
+    } else {
+        extract_libs_map(&mut env, &lib_names, &lib_blobs)
+    };
+
+    let result = export_track_to_file(
+        raw_bytes.as_deref(),
+        &name,
+        &libs,
+        &options,
+        Path::new(&out_path_str),
+        |progress| {
+            let pm = (progress.clamp(0.0, 1.0) * 1000.0).round() as u32;
+            EXPORT_PROGRESS_PER_MILLE.store(pm, Ordering::Relaxed);
+            !EXPORT_CANCELLED.load(Ordering::Relaxed)
+        },
+    );
+
+    match result {
+        Ok(res) => {
+            EXPORT_PROGRESS_PER_MILLE.store(1000, Ordering::SeqCst);
+            let json = format!(
+                "{{\"ok\":true,\"bytesWritten\":{},\"durationMs\":{},\"sampleRate\":{}}}",
+                res.bytes_written, res.duration_ms, res.sample_rate
+            );
+            to_jstring(&env, &json)
+        }
+        Err(ExportError::Cancelled) => to_jstring(&env, "{\"ok\":false,\"cancelled\":true}"),
+        Err(ExportError::Failed(msg)) => to_jstring(
+            &env,
+            &format!("{{\"ok\":false,\"error\":\"{}\"}}", escape_json(&msg)),
+        ),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_formatune_app_audio_NativeEngine_nativeGetExportProgress(
+    _env: JNIEnv,
+    _class: JClass,
+) -> jfloat {
+    (EXPORT_PROGRESS_PER_MILLE.load(Ordering::Relaxed) as f32) / 1000.0
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_formatune_app_audio_NativeEngine_nativeCancelExport(
+    _env: JNIEnv,
+    _class: JClass,
+) {
+    EXPORT_CANCELLED.store(true, Ordering::SeqCst);
 }

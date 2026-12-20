@@ -168,3 +168,57 @@ data class ControlsVisibility(
     val showTempoPitch: Boolean = true,
     val showLoopFade: Boolean = true,
 )
+
+@Serializable
+enum class ExportFormat(
+    val extension: String,
+    val mimeType: String,
+    val displayLabel: String,
+) {
+    @SerialName("mp3")
+    MP3("mp3", "audio/mpeg", "MP3"),
+
+    @SerialName("wav")
+    WAV("wav", "audio/wav", "WAV"),
+
+    @SerialName("ogg")
+    OGG("ogg", "audio/ogg", "OGG"),
+
+    @SerialName("flac")
+    FLAC("flac", "audio/flac", "FLAC"),
+}
+
+@Serializable
+data class ExportOptions(
+    val format: ExportFormat = ExportFormat.MP3,
+    val loopCount: Int = 2,
+    val fadeOut: Boolean = true,
+    val fadeSecs: Int = 8,
+    val defaultLengthSecs: Int = 150,
+    val sampleRate: Int = 44_100,
+    val trackIndex: Int = 0,
+    val mp3BitrateKbps: Int = 192,
+    val oggQuality: Float = 0.5f,
+    val echoEnabled: Boolean = true,
+    val stereoDepth: Double = 0.2,
+    val decoderSettings: DecoderSettings = DecoderSettings(),
+)
+
+@Serializable
+data class ExportNativeResponse(
+    val ok: Boolean = false,
+    val cancelled: Boolean = false,
+    val bytesWritten: Long = 0L,
+    val durationMs: Long = 0L,
+    val sampleRate: Int = 44_100,
+    val error: String? = null,
+)
+
+data class ExportUiState(
+    val isExporting: Boolean = false,
+    val trackTitle: String = "",
+    val format: ExportFormat = ExportFormat.MP3,
+    val progress: Float = 0f,
+    val savedDisplayPath: String? = null,
+    val errorMessage: String? = null,
+)

@@ -209,4 +209,30 @@
     <string name="notification_action_play">再生</string>
     <string name="notification_action_pause">一時停止</string>
     <string name="notification_action_next">次の曲</string>
+
+    <!-- 曲の変換 / エクスポート -->
+    <string name="cd_export_track">曲を変換して保存</string>
+    <string name="export_sheet_title">曲を変換</string>
+    <string name="export_format_label">出力フォーマット</string>
+    <string name="export_format_mp3_desc">192 kbps・標準</string>
+    <string name="export_format_wav_desc">非圧縮 PCM</string>
+    <string name="export_format_ogg_desc">Vorbis VBR</string>
+    <string name="export_format_flac_desc">可逆圧縮</string>
+    <string name="export_loop_count_label">ループ数</string>
+    <string name="export_loop_count_desc">ループ情報がある曲の繰り返し回数（1〜10）</string>
+    <string name="export_loop_count_value">%1$d ループ</string>
+    <string name="export_fade_out_label">フェードアウト</string>
+    <string name="export_fade_out_on_desc">曲の終わりを滑らかにフェードアウトします</string>
+    <string name="export_fade_out_off_desc">フェードアウトせずそのまま終了します</string>
+    <string name="export_fade_secs_label">フェードアウト時間</string>
+    <string name="export_fade_secs_value">%1$d 秒</string>
+    <string name="export_destination_hint">保存先: Music/Formatune（*.%1$s）</string>
+    <string name="export_in_progress">%1$s に変換中…</string>
+    <string name="export_btn_convert">変換して保存</string>
+    <string name="export_btn_close">閉じる</string>
+    <string name="export_btn_cancel">キャンセル</string>
+    <string name="export_saved_to">%1$s に保存しました</string>
+    <string name="export_cancelled">変換をキャンセルしました</string>
+    <string name="export_failed_generic">変換に失敗しました</string>
+    <string name="export_failed_with_reason">変換に失敗しました: %1$s</string>
 </resources>

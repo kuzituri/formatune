@@ -25,6 +25,7 @@ import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderSpecial
 import androidx.compose.material.icons.rounded.GraphicEq
@@ -83,6 +84,7 @@ fun LibraryScreen(
     onToggleFavorite: (String) -> Unit,
     onAddToPlaylist: (LibraryItem) -> Unit = {},
     onAddAllToPlaylist: (List<LibraryItem>) -> Unit = {},
+    onExportItem: (LibraryItem) -> Unit = {},
     onOpenFile: () -> Unit,
     onAddFolder: () -> Unit,
 ) {
@@ -397,6 +399,7 @@ fun LibraryScreen(
                         },
                         onToggleFavorite = { onToggleFavorite(item.id) },
                         onAddToPlaylist = { onAddToPlaylist(item) },
+                        onExport = if (!isContainer) { { onExportItem(item) } } else null,
                     )
                 }
             }
@@ -494,6 +497,7 @@ private fun TrackRowCard(
     onClick: () -> Unit,
     onToggleFavorite: () -> Unit,
     onAddToPlaylist: () -> Unit,
+    onExport: (() -> Unit)? = null,
 ) {
     ElevatedCard(
         shape = RoundedCornerShape(16.dp),
@@ -599,6 +603,24 @@ private fun TrackRowCard(
                     },
                     modifier = Modifier.size(18.dp),
                 )
+            }
+
+            if (onExport != null) {
+                IconButton(
+                    onClick = onExport,
+                    modifier = Modifier.size(34.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.FileDownload,
+                        contentDescription = stringResource(R.string.cd_export_track),
+                        tint = if (isActive) {
+                            MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f)
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
             }
 
             Icon(

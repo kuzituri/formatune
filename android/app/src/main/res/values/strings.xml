@@ -209,4 +209,30 @@
     <string name="notification_action_play">Play</string>
     <string name="notification_action_pause">Pause</string>
     <string name="notification_action_next">Next</string>
+
+    <!-- Track Export / Conversion -->
+    <string name="cd_export_track">Convert / Export Track</string>
+    <string name="export_sheet_title">Convert Track</string>
+    <string name="export_format_label">Output Format</string>
+    <string name="export_format_mp3_desc">192 kbps • Default</string>
+    <string name="export_format_wav_desc">Uncompressed PCM</string>
+    <string name="export_format_ogg_desc">Vorbis VBR</string>
+    <string name="export_format_flac_desc">Lossless</string>
+    <string name="export_loop_count_label">Loop Count</string>
+    <string name="export_loop_count_desc">Number of loops for looping tracks (1–10)</string>
+    <string name="export_loop_count_value">%1$d×</string>
+    <string name="export_fade_out_label">Fade Out</string>
+    <string name="export_fade_out_on_desc">Smoothly fade out at the end of the track</string>
+    <string name="export_fade_out_off_desc">End immediately without fading out</string>
+    <string name="export_fade_secs_label">Fade-out Duration</string>
+    <string name="export_fade_secs_value">%1$d s</string>
+    <string name="export_destination_hint">Saves to Music/Formatune (*.%1$s)</string>
+    <string name="export_in_progress">Converting to %1$s…</string>
+    <string name="export_btn_convert">Convert &amp; Save</string>
+    <string name="export_btn_close">Close</string>
+    <string name="export_btn_cancel">Cancel</string>
+    <string name="export_saved_to">Saved to %1$s</string>
+    <string name="export_cancelled">Conversion cancelled</string>
+    <string name="export_failed_generic">Conversion failed</string>
+    <string name="export_failed_with_reason">Conversion failed: %1$s</string>
 </resources>

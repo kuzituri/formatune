@@ -57,6 +57,7 @@ import com.formatune.app.audio.AudioPlayerController
 import com.formatune.app.audio.EngineSnapshot
 import com.formatune.app.data.LibraryItem
 import com.formatune.app.ui.controls.ControlsScreen
+import com.formatune.app.ui.export.ExportTrackSheet
 import com.formatune.app.ui.library.LibraryScreen
 import com.formatune.app.ui.player.FullscreenChannelScopeOverlay
 import com.formatune.app.ui.player.PlayerScreen
@@ -82,6 +83,7 @@ fun FormatuneApp() {
     var inlineChannelsVisible by remember { mutableStateOf(false) }
     var pendingPlaylistItems by remember { mutableStateOf<List<LibraryItem>?>(null) }
     var pendingAddCurrentTrack by remember { mutableStateOf(false) }
+    var pendingExportItem by remember { mutableStateOf<LibraryItem?>(null) }
     val selectedPlaylistId by AudioPlayerController.selectedPlaylistId.collectAsStateWithLifecycle()
     val snapshot by AudioPlayerController.snapshot.collectAsStateWithLifecycle()
     val browserStack by AudioPlayerController.browserStack.collectAsStateWithLifecycle()
@@ -96,6 +98,7 @@ fun FormatuneApp() {
     val shuffleEnabled by AudioPlayerController.shuffleEnabled.collectAsStateWithLifecycle()
     val themeMode by AudioPlayerController.themeMode.collectAsStateWithLifecycle()
     val controlsVisibility by AudioPlayerController.controlsVisibility.collectAsStateWithLifecycle()
+    val exportState by AudioPlayerController.exportState.collectAsStateWithLifecycle()
     val statusMessage by AudioPlayerController.statusMessage.collectAsStateWithLifecycle()
 
     val activePlaylist = remember(playlists, activePlaylistId) {
@@ -296,6 +299,10 @@ fun FormatuneApp() {
                         pendingAddCurrentTrack = true
                         pendingPlaylistItems = null
                     },
+                    onExportTrack = {
+                        AudioPlayerController.clearExportStatus()
+                        pendingExportItem = AudioPlayerController.getCurrentExportItem()
+                    },
                     activePlaylistName = activePlaylist?.name,
                     activePlaylistPositionText = activePlaylistPosText,
                     shuffleEnabled = shuffleEnabled,
@@ -384,6 +391,10 @@ fun FormatuneApp() {
                         pendingAddCurrentTrack = false
                         pendingPlaylistItems = items
                     },
+                    onExportItem = { item ->
+                        AudioPlayerController.clearExportStatus()
+                        pendingExportItem = item
+                    },
                     onOpenFile = { openFileLauncher.launch(arrayOf("*/*")) },
                     onAddFolder = { openFolderLauncher.launch(null) },
                 )
@@ -448,6 +459,28 @@ fun FormatuneApp() {
                 pendingAddCurrentTrack = false
                 pendingPlaylistItems = null
             },
+        )
+    }
+
+    val exportTarget = pendingExportItem
+    if (exportTarget != null) {
+        ExportTrackSheet(
+            item = exportTarget,
+            exportState = exportState,
+            onDismiss = {
+                pendingExportItem = null
+                AudioPlayerController.clearExportStatus()
+            },
+            onStartExport = { format, loops, fadeOut, fadeSecs ->
+                AudioPlayerController.startExport(
+                    item = exportTarget,
+                    format = format,
+                    loopCount = loops,
+                    fadeOut = fadeOut,
+                    fadeSecs = fadeSecs,
+                )
+            },
+            onCancelExport = { AudioPlayerController.cancelExport() },
         )
     }
 
