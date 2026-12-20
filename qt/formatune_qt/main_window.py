@@ -1,0 +1,1474 @@
+"""Main QMainWindow and dockable desktop workspace for Formatune Qt."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from PySide6.QtCore import QByteArray, QSettings, Qt, QTimer, Signal
+from PySide6.QtGui import QAction, QActionGroup, QDragEnterEvent, QDropEvent, QKeySequence, QShortcut
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QCheckBox,
+    QComboBox,
+    QDockWidget,
+    QDoubleSpinBox,
+    QFileDialog,
+    QFormLayout,
+    QFrame,
+    QGridLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QMainWindow,
+    QMenu,
+    QMessageBox,
+    QPushButton,
+    QScrollArea,
+    QSlider,
+    QSpinBox,
+    QStyle,
+    QTableWidget,
+    QTableWidgetItem,
+    QToolBar,
+    QTreeWidget,
+    QTreeWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from .export_dialog import ExportDialog
+from .ffi import (
+    EQ_BAND_COUNT,
+    EQ_FREQUENCIES_HZ,
+    FormatuneEngineFFI,
+    format_badge,
+    is_supported_audio,
+)
+from .themes import THEMES, ThemePalette, build_stylesheet
+from .visualizers import (
+    ChannelScopesWidget,
+    MasterScopeWidget,
+    PianoRollWidget,
+    SpectrumWidget,
+)
+
+EQ_PRESETS: dict[str, list[float]] = {
+    "Flat": [0.0] * 10,
+    "Bass Boost": [5.5, 4.5, 3.0, 1.5, 0.0, 0.0, 0.0, 0.5, 1.0, 1.0],
+    "Treble": [0.0, 0.0, 0.0, 0.5, 1.0, 2.0, 3.5, 4.5, 5.0, 5.5],
+    "V-Shape": [4.5, 3.5, 1.5, -1.0, -2.0, -1.5, 1.0, 2.5, 4.0, 4.5],
+    "Chiptune Warm": [3.0, 2.5, 1.5, 1.0, 0.5, -0.5, -1.5, -2.5, -3.5, -4.0],
+}
+
+
+def _fmt_ms(ms: int) -> str:
+    total_sec = max(0, int(ms) // 1000)
+    m, s = divmod(total_sec, 60)
+    h, m = divmod(m, 60)
+    if h > 0:
+        return f"{h}:{m:02d}:{s:02d}"
+    return f"{m:02d}:{s:02d}"
+
+
+def _config_path() -> Path:
+    base = Path(os.environ.get("APPDATA") or Path.home()) / "Formatune"
+    base.mkdir(parents=True, exist_ok=True)
+    return base / "qt_config.json"
+
+
+class SeekSlider(QSlider):
+    """QSlider that jumps directly to the clicked position."""
+
+    seek_committed = Signal(int)
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(Qt.Orientation.Horizontal, parent)
+        self._dragging = False
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._dragging = True
+            val = QStyle.sliderValueFromPosition(
+                self.minimum(), self.maximum(), int(event.position().x()), self.width()
+            )
+            self.setValue(val)
+            self.seek_committed.emit(val)
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802
+        if self._dragging:
+            val = QStyle.sliderValueFromPosition(
+                self.minimum(), self.maximum(), int(event.position().x()), self.width()
+            )
+            self.setValue(val)
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        if self._dragging and event.button() == Qt.MouseButton.LeftButton:
+            self._dragging = False
+            self.seek_committed.emit(self.value())
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+
+@dataclass
+class LibraryEntry:
+    path: Path
+    name: str
+    ext: str
+    rel_folder: str
+
+
+class FormatuneMainWindow(QMainWindow):
+    """Native Qt 6 dockable desktop player backed by formatune-core via FFI."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setWindowTitle("Formatune")
+        self.resize(1360, 860)
+        self.setAcceptDrops(True)
+        self.setDockNestingEnabled(True)
+        from PySide6.QtWidgets import QTabWidget
+        self.setTabPosition(Qt.DockWidgetArea.AllDockWidgetAreas, QTabWidget.TabPosition.North)
+
+        self.engine = FormatuneEngineFFI()
+        self._config: dict[str, Any] = self._load_config()
+        self._ja: bool = self._config.get("lang", "ja") == "ja"
+        self._theme_key: str = self._config.get("theme", "formatune_dark")
+        if self._theme_key not in THEMES:
+            self._theme_key = "formatune_dark"
+
+        self._snapshot: dict[str, Any] = {}
+        self._library_root: Path | None = None
+        self._library_entries: list[LibraryEntry] = []
+        self._visible_indices: list[int] = []
+        self._selected_folder_filter: str = ""
+        self._current_entry_idx: int = -1
+        self._duration_ms: int = 0
+        self._eq_enabled: bool = bool(self._config.get("eqEnabled", False))
+        self._eq_gains: list[float] = list(self._config.get("eqGains", [0.0] * EQ_BAND_COUNT))
+        if len(self._eq_gains) != EQ_BAND_COUNT:
+            self._eq_gains = [0.0] * EQ_BAND_COUNT
+        self._decoder_settings: dict[str, Any] = dict(self._config.get("decoderSettings", {}))
+
+        # Apply saved volume / SoundFont / BIOS / EQ
+        vol = float(self._config.get("volume", 0.85))
+        self.engine.set_master_volume(vol)
+        if sf := self._config.get("soundfontPath"):
+            if Path(sf).is_file():
+                self.engine.set_soundfont_file(sf)
+        if bios := self._config.get("psfBiosPath"):
+            if Path(bios).is_file():
+                self.engine.set_psf_bios_file(bios)
+        self.engine.set_eq(self._eq_enabled, self._eq_gains)
+        if self._decoder_settings:
+            self.engine.set_decoder_settings(self._decoder_settings)
+
+        self._build_central_tracks()
+        self._build_docks()
+        self._build_transport_bar()
+        self._build_menus_and_toolbar()
+        self._build_shortcuts()
+
+        # Restore saved layout or apply Standard preset
+        self._apply_theme(self._theme_key)
+        self._apply_language()
+        if not self._restore_window_state():
+            self.apply_layout_preset("standard")
+
+        # Restore previous folder if available
+        if last_folder := self._config.get("lastFolder"):
+            p = Path(last_folder)
+            if p.is_dir():
+                self.load_folder(p, auto_play=False)
+
+        self._sync_snapshot(self.engine.snapshot())
+
+        # 60fps visualization + playback timer
+        self._viz_timer = QTimer(self)
+        self._viz_timer.setInterval(16)
+        self._viz_timer.timeout.connect(self._on_viz_tick)
+        self._viz_timer.start()
+
+    # ------------------------------------------------------------------ UI setup
+
+    def _build_central_tracks(self) -> None:
+        container = QWidget(self)
+        layout = QVBoxLayout(container)
+        layout.setContentsMargins(6, 6, 6, 4)
+        layout.setSpacing(6)
+
+        filter_row = QHBoxLayout()
+        filter_row.setSpacing(6)
+        self.search_edit = QLineEdit()
+        self.search_edit.setClearButtonEnabled(True)
+        self.search_edit.textChanged.connect(self._refresh_track_table)
+        filter_row.addWidget(self.search_edit, 1)
+
+        self.track_count_lbl = QLabel("0 tracks")
+        self.track_count_lbl.setObjectName("MutedLabel")
+        filter_row.addWidget(self.track_count_lbl)
+        layout.addLayout(filter_row)
+
+        self.tracks_table = QTableWidget(0, 4)
+        self.tracks_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.tracks_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.tracks_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.tracks_table.setAlternatingRowColors(True)
+        self.tracks_table.setSortingEnabled(True)
+        self.tracks_table.verticalHeader().setVisible(False)
+        self.tracks_table.verticalHeader().setDefaultSectionSize(25)
+        self.tracks_table.horizontalHeader().setStretchLastSection(True)
+        self.tracks_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        self.tracks_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        self.tracks_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        self.tracks_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Interactive)
+        self.tracks_table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.tracks_table.customContextMenuRequested.connect(self._on_track_context_menu)
+        self.tracks_table.cellDoubleClicked.connect(self._on_track_activated)
+        layout.addWidget(self.tracks_table, 1)
+
+        # Put transport bar inside a wrapper below the central tracks? No, use a status-level bottom bar
+        # so it spans full width across all docks! We add it via a QToolBar at BottomToolBarArea.
+        self.setCentralWidget(container)
+
+    def _build_docks(self) -> None:
+        # 1. Folders dock
+        self.folders_dock = QDockWidget(self)
+        self.folders_dock.setObjectName("DockFolders")
+        self.folder_tree = QTreeWidget()
+        self.folder_tree.setHeaderHidden(True)
+        self.folder_tree.itemClicked.connect(self._on_folder_selected)
+        self.folders_dock.setWidget(self.folder_tree)
+        self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.folders_dock)
+
+        # 2. Subtracks dock
+        self.subtracks_dock = QDockWidget(self)
+        self.subtracks_dock.setObjectName("DockSubtracks")
+        self.subtracks_list = QListWidget()
+        self.subtracks_list.itemClicked.connect(self._on_subtrack_clicked)
+        self.subtracks_dock.setWidget(self.subtracks_list)
+        self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.subtracks_dock)
+
+        # 3. Now Playing dock (Metadata + Master Scope + Spectrum)
+        self.now_playing_dock = QDockWidget(self)
+        self.now_playing_dock.setObjectName("DockNowPlaying")
+        np_w = QWidget()
+        np_lay = QVBoxLayout(np_w)
+        np_lay.setContentsMargins(8, 8, 8, 8)
+        np_lay.setSpacing(8)
+
+        card = QFrame()
+        card.setObjectName("NowPlayingCard")
+        card_lay = QVBoxLayout(card)
+        card_lay.setContentsMargins(12, 10, 12, 10)
+        card_lay.setSpacing(4)
+
+        title_row = QHBoxLayout()
+        self.np_title = QLabel("Formatune")
+        self.np_title.setStyleSheet("font-size: 14pt; font-weight: 700;")
+        self.np_title.setWordWrap(True)
+        title_row.addWidget(self.np_title, 1)
+        self.np_badge = QLabel("READY")
+        self.np_badge.setObjectName("BadgeLabel")
+        title_row.addWidget(self.np_badge, 0, Qt.AlignmentFlag.AlignTop)
+        card_lay.addLayout(title_row)
+
+        self.np_game = QLabel("")
+        self.np_game.setStyleSheet("font-size: 10.5pt; font-weight: 600;")
+        card_lay.addWidget(self.np_game)
+
+        self.np_meta = QLabel("")
+        self.np_meta.setObjectName("MutedLabel")
+        self.np_meta.setWordWrap(True)
+        card_lay.addWidget(self.np_meta)
+
+        self.np_comment = QLabel("")
+        self.np_comment.setObjectName("MutedLabel")
+        self.np_comment.setWordWrap(True)
+        card_lay.addWidget(self.np_comment)
+        np_lay.addWidget(card)
+
+        self.lbl_master_scope = QLabel()
+        self.lbl_master_scope.setObjectName("MutedLabel")
+        np_lay.addWidget(self.lbl_master_scope)
+        self.master_scope = MasterScopeWidget()
+        np_lay.addWidget(self.master_scope, 1)
+
+        self.lbl_spectrum = QLabel()
+        self.lbl_spectrum.setObjectName("MutedLabel")
+        np_lay.addWidget(self.lbl_spectrum)
+        self.spectrum = SpectrumWidget()
+        np_lay.addWidget(self.spectrum, 1)
+
+        self.now_playing_dock.setWidget(np_w)
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.now_playing_dock)
+
+        # 4. Per-Channel Oscilloscope dock
+        self.scopes_dock = QDockWidget(self)
+        self.scopes_dock.setObjectName("DockScopes")
+        self.channel_scopes = ChannelScopesWidget()
+        self.channel_scopes.mute_requested.connect(self._on_voice_mute)
+        self.channel_scopes.solo_requested.connect(self._on_voice_solo)
+        self.scopes_dock.setWidget(self.channel_scopes)
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.scopes_dock)
+
+        # 5. Piano Roll dock
+        self.piano_dock = QDockWidget(self)
+        self.piano_dock.setObjectName("DockPianoRoll")
+        self.piano_roll = PianoRollWidget()
+        self.piano_dock.setWidget(self.piano_roll)
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.piano_dock)
+
+        # 6. Channel Mixer dock
+        self.mixer_dock = QDockWidget(self)
+        self.mixer_dock.setObjectName("DockMixer")
+        mixer_root = QWidget()
+        mixer_lay = QVBoxLayout(mixer_root)
+        mixer_lay.setContentsMargins(8, 8, 8, 8)
+        mixer_lay.setSpacing(6)
+        self.mixer_reset_btn = QPushButton()
+        self.mixer_reset_btn.clicked.connect(self._on_reset_mixer)
+        mixer_lay.addWidget(self.mixer_reset_btn)
+        self.mixer_scroll = QScrollArea()
+        self.mixer_scroll.setWidgetResizable(True)
+        self.mixer_inner = QWidget()
+        self.mixer_list_lay = QVBoxLayout(self.mixer_inner)
+        self.mixer_list_lay.setContentsMargins(0, 0, 0, 0)
+        self.mixer_list_lay.setSpacing(4)
+        self.mixer_list_lay.addStretch(1)
+        self.mixer_scroll.setWidget(self.mixer_inner)
+        mixer_lay.addWidget(self.mixer_scroll, 1)
+        self.mixer_dock.setWidget(mixer_root)
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.mixer_dock)
+
+        # 7. DSP & 10-Band EQ dock
+        self.dsp_dock = QDockWidget(self)
+        self.dsp_dock.setObjectName("DockDspEq")
+        self.dsp_dock.setWidget(self._build_dsp_eq_widget())
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.dsp_dock)
+
+        # 8. Settings dock
+        self.settings_dock = QDockWidget(self)
+        self.settings_dock.setObjectName("DockSettings")
+        self.settings_dock.setWidget(self._build_settings_widget())
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.settings_dock)
+
+    def _build_dsp_eq_widget(self) -> QWidget:
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        root = QWidget()
+        lay = QVBoxLayout(root)
+        lay.setContentsMargins(8, 8, 8, 8)
+        lay.setSpacing(10)
+
+        # Tempo & Pitch
+        self.grp_tp = QGroupBox()
+        tp_form = QFormLayout(self.grp_tp)
+        self.tempo_slider = QSlider(Qt.Orientation.Horizontal)
+        self.tempo_slider.setRange(50, 200)
+        self.tempo_slider.setValue(100)
+        self.tempo_val_lbl = QLabel("1.00x")
+        self.tempo_slider.valueChanged.connect(self._on_tempo_changed)
+        t_row = QHBoxLayout()
+        t_row.addWidget(self.tempo_slider, 1)
+        t_row.addWidget(self.tempo_val_lbl)
+        self.lbl_tempo = QLabel()
+        tp_form.addRow(self.lbl_tempo, t_row)
+
+        self.pitch_slider = QSlider(Qt.Orientation.Horizontal)
+        self.pitch_slider.setRange(-120, 120)
+        self.pitch_slider.setValue(0)
+        self.pitch_val_lbl = QLabel("0.0 st")
+        self.pitch_slider.valueChanged.connect(self._on_pitch_changed)
+        p_row = QHBoxLayout()
+        p_row.addWidget(self.pitch_slider, 1)
+        p_row.addWidget(self.pitch_val_lbl)
+        self.lbl_pitch = QLabel()
+        tp_form.addRow(self.lbl_pitch, p_row)
+
+        opt_row = QHBoxLayout()
+        self.link_tp_chk = QCheckBox()
+        self.link_tp_chk.toggled.connect(lambda c: self.engine.set_link_tempo_pitch(c))
+        opt_row.addWidget(self.link_tp_chk)
+        self.reset_tp_btn = QPushButton()
+        self.reset_tp_btn.clicked.connect(self._on_reset_tp)
+        opt_row.addWidget(self.reset_tp_btn)
+        tp_form.addRow("", opt_row)
+        lay.addWidget(self.grp_tp)
+
+        # Loop / Stereo / Echo
+        self.grp_dsp = QGroupBox()
+        dsp_form = QFormLayout(self.grp_dsp)
+        self.loop_count_spin = QSpinBox()
+        self.loop_count_spin.setRange(1, 10)
+        self.loop_count_spin.setValue(2)
+        self.loop_count_spin.valueChanged.connect(lambda v: self.engine.set_loop_count(v))
+        self.lbl_loop_count = QLabel()
+        dsp_form.addRow(self.lbl_loop_count, self.loop_count_spin)
+
+        self.fade_secs_spin = QSpinBox()
+        self.fade_secs_spin.setRange(1, 30)
+        self.fade_secs_spin.setValue(5)
+        self.fade_secs_spin.setSuffix(" s")
+        self.fade_secs_spin.valueChanged.connect(lambda v: self.engine.set_fade_secs(v))
+        self.lbl_fade_secs = QLabel()
+        dsp_form.addRow(self.lbl_fade_secs, self.fade_secs_spin)
+
+        self.stereo_slider = QSlider(Qt.Orientation.Horizontal)
+        self.stereo_slider.setRange(0, 100)
+        self.stereo_slider.setValue(20)
+        self.stereo_slider.valueChanged.connect(lambda v: self.engine.set_stereo_depth(v / 100.0))
+        self.lbl_stereo = QLabel()
+        dsp_form.addRow(self.lbl_stereo, self.stereo_slider)
+
+        self.echo_chk = QCheckBox()
+        self.echo_chk.setChecked(True)
+        self.echo_chk.toggled.connect(lambda c: self.engine.set_echo_enabled(c))
+        dsp_form.addRow("", self.echo_chk)
+        lay.addWidget(self.grp_dsp)
+
+        # 10-Band Graphic EQ
+        self.grp_eq = QGroupBox()
+        eq_lay = QVBoxLayout(self.grp_eq)
+        eq_top = QHBoxLayout()
+        self.eq_enable_chk = QCheckBox()
+        self.eq_enable_chk.setChecked(self._eq_enabled)
+        self.eq_enable_chk.toggled.connect(self._on_eq_changed)
+        eq_top.addWidget(self.eq_enable_chk)
+        eq_top.addStretch(1)
+        self.eq_preset_combo = QComboBox()
+        self.eq_preset_combo.addItems(list(EQ_PRESETS.keys()))
+        self.eq_preset_combo.currentTextChanged.connect(self._on_eq_preset)
+        eq_top.addWidget(self.eq_preset_combo)
+        eq_lay.addLayout(eq_top)
+
+        bands_grid = QGridLayout()
+        bands_grid.setSpacing(4)
+        self.eq_sliders: list[QSlider] = []
+        self.eq_val_labels: list[QLabel] = []
+        for i, hz in enumerate(EQ_FREQUENCIES_HZ):
+            val_lbl = QLabel(f"{self._eq_gains[i]:+.0f}")
+            val_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            val_lbl.setObjectName("MutedLabel")
+            bands_grid.addWidget(val_lbl, 0, i)
+            self.eq_val_labels.append(val_lbl)
+
+            sl = QSlider(Qt.Orientation.Vertical)
+            sl.setRange(-120, 120)
+            sl.setValue(int(round(self._eq_gains[i] * 10)))
+            sl.setMinimumHeight(120)
+            sl.valueChanged.connect(self._on_eq_changed)
+            bands_grid.addWidget(sl, 1, i, Qt.AlignmentFlag.AlignHCenter)
+            self.eq_sliders.append(sl)
+
+            hz_text = f"{hz // 1000}k" if hz >= 1000 else str(hz)
+            hz_lbl = QLabel(hz_text)
+            hz_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            hz_lbl.setObjectName("MutedLabel")
+            bands_grid.addWidget(hz_lbl, 2, i)
+
+        eq_lay.addLayout(bands_grid)
+        lay.addWidget(self.grp_eq)
+        lay.addStretch(1)
+
+        scroll.setWidget(root)
+        return scroll
+
+    def _build_settings_widget(self) -> QWidget:
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        root = QWidget()
+        lay = QVBoxLayout(root)
+        lay.setContentsMargins(8, 8, 8, 8)
+        lay.setSpacing(10)
+
+        # SoundFont & PSF BIOS
+        self.grp_assets = QGroupBox()
+        a_form = QFormLayout(self.grp_assets)
+
+        sf_row = QHBoxLayout()
+        self.sf_lbl = QLabel(self._config.get("soundfontPath") or "-")
+        self.sf_lbl.setObjectName("MutedLabel")
+        self.sf_lbl.setWordWrap(True)
+        self.sf_btn = QPushButton()
+        self.sf_btn.clicked.connect(self._pick_soundfont)
+        sf_row.addWidget(self.sf_lbl, 1)
+        sf_row.addWidget(self.sf_btn)
+        a_form.addRow("SoundFont (.sf2)", sf_row)
+
+        bios_row = QHBoxLayout()
+        self.bios_lbl = QLabel(self._config.get("psfBiosPath") or "-")
+        self.bios_lbl.setObjectName("MutedLabel")
+        self.bios_lbl.setWordWrap(True)
+        self.bios_btn = QPushButton()
+        self.bios_btn.clicked.connect(self._pick_psf_bios)
+        bios_row.addWidget(self.bios_lbl, 1)
+        bios_row.addWidget(self.bios_btn)
+        a_form.addRow("PSF BIOS (hebios.bin)", bios_row)
+        lay.addWidget(self.grp_assets)
+
+        # Decoder options
+        self.grp_dec = QGroupBox()
+        d_form = QFormLayout(self.grp_dec)
+
+        self.spc_gauss_chk = QCheckBox()
+        self.spc_gauss_chk.setChecked(bool(self._decoder_settings.get("spcGaussianInterpolation", True)))
+        self.spc_gauss_chk.toggled.connect(self._push_decoder_settings)
+        d_form.addRow("SPC", self.spc_gauss_chk)
+
+        self.gme_fx_chk = QCheckBox()
+        self.gme_fx_chk.setChecked(bool(self._decoder_settings.get("gmeEffectsEnabled", True)))
+        self.gme_fx_chk.toggled.connect(self._push_decoder_settings)
+        d_form.addRow("GME", self.gme_fx_chk)
+
+        self.mpt_interp_combo = QComboBox()
+        self.mpt_interp_combo.addItems(["0 (None)", "1 (Linear)", "2 (Cubic)", "4 (Sinc 8-tap)"])
+        cur_interp = int(self._decoder_settings.get("openmptInterpolationFilter", 4))
+        idx_map = {0: 0, 1: 1, 2: 2, 4: 3}
+        self.mpt_interp_combo.setCurrentIndex(idx_map.get(cur_interp, 3))
+        self.mpt_interp_combo.currentIndexChanged.connect(self._push_decoder_settings)
+        d_form.addRow("OpenMPT Filter", self.mpt_interp_combo)
+
+        self.midi_reverb_chk = QCheckBox()
+        self.midi_reverb_chk.setChecked(bool(self._decoder_settings.get("midiReverb", True)))
+        self.midi_reverb_chk.toggled.connect(self._push_decoder_settings)
+        d_form.addRow("MIDI", self.midi_reverb_chk)
+
+        self.default_len_spin = QSpinBox()
+        self.default_len_spin.setRange(30, 600)
+        self.default_len_spin.setValue(int(self._decoder_settings.get("defaultLengthSecs", 150)))
+        self.default_len_spin.setSuffix(" s")
+        self.default_len_spin.valueChanged.connect(self._push_decoder_settings)
+        self.lbl_default_len = QLabel()
+        d_form.addRow(self.lbl_default_len, self.default_len_spin)
+
+        lay.addWidget(self.grp_dec)
+        lay.addStretch(1)
+
+        scroll.setWidget(root)
+        return scroll
+
+    def _build_transport_bar(self) -> None:
+        tb = QToolBar("Transport", self)
+        tb.setObjectName("TransportToolBar")
+        tb.setMovable(False)
+        tb.setFloatable(False)
+        tb.setContextMenuPolicy(Qt.ContextMenuPolicy.PreventContextMenu)
+
+        bar = QFrame()
+        bar.setObjectName("TransportBar")
+        lay = QVBoxLayout(bar)
+        lay.setContentsMargins(10, 6, 10, 8)
+        lay.setSpacing(6)
+
+        # Seek row
+        seek_row = QHBoxLayout()
+        seek_row.setSpacing(8)
+        self.pos_lbl = QLabel("00:00")
+        self.pos_lbl.setMinimumWidth(46)
+        self.pos_lbl.setStyleSheet("font-family: Consolas, monospace;")
+        seek_row.addWidget(self.pos_lbl)
+
+        self.seek_slider = SeekSlider()
+        self.seek_slider.setRange(0, 1000)
+        self.seek_slider.seek_committed.connect(self._on_seek_committed)
+        seek_row.addWidget(self.seek_slider, 1)
+
+        self.dur_lbl = QLabel("00:00")
+        self.dur_lbl.setMinimumWidth(46)
+        self.dur_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.dur_lbl.setStyleSheet("font-family: Consolas, monospace;")
+        seek_row.addWidget(self.dur_lbl)
+        lay.addLayout(seek_row)
+
+        # Controls row
+        ctrl_row = QHBoxLayout()
+        ctrl_row.setSpacing(8)
+
+        self.prev_btn = QPushButton("⏮")
+        self.prev_btn.setFixedWidth(38)
+        self.prev_btn.clicked.connect(self.play_prev_track)
+        ctrl_row.addWidget(self.prev_btn)
+
+        self.play_btn = QPushButton("▶")
+        self.play_btn.setProperty("primary", True)
+        self.play_btn.setFixedWidth(48)
+        self.play_btn.clicked.connect(self.toggle_play)
+        ctrl_row.addWidget(self.play_btn)
+
+        self.next_btn = QPushButton("⏭")
+        self.next_btn.setFixedWidth(38)
+        self.next_btn.clicked.connect(self.play_next_track)
+        ctrl_row.addWidget(self.next_btn)
+
+        self.loop_btn = QPushButton()
+        self.loop_btn.setCheckable(True)
+        self.loop_btn.toggled.connect(self._on_loop_toggled)
+        ctrl_row.addWidget(self.loop_btn)
+
+        self.transport_title = QLabel("")
+        self.transport_title.setObjectName("MutedLabel")
+        ctrl_row.addWidget(self.transport_title, 1)
+
+        vol_lbl = QLabel("🔊")
+        ctrl_row.addWidget(vol_lbl)
+
+        self.vol_slider = QSlider(Qt.Orientation.Horizontal)
+        self.vol_slider.setRange(0, 150)
+        self.vol_slider.setFixedWidth(120)
+        self.vol_slider.setValue(int(round(float(self._config.get("volume", 0.85)) * 100)))
+        self.vol_slider.valueChanged.connect(self._on_volume_changed)
+        ctrl_row.addWidget(self.vol_slider)
+
+        self.vol_val_lbl = QLabel(f"{self.vol_slider.value()}%")
+        self.vol_val_lbl.setMinimumWidth(40)
+        self.vol_val_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        ctrl_row.addWidget(self.vol_val_lbl)
+
+        lay.addLayout(ctrl_row)
+        tb.addWidget(bar)
+        self.addToolBar(Qt.ToolBarArea.BottomToolBarArea, tb)
+
+    def _build_menus_and_toolbar(self) -> None:
+        mb = self.menuBar()
+
+        # File menu
+        self.menu_file = mb.addMenu("")
+        self.act_open_file = QAction(self)
+        self.act_open_file.setShortcut(QKeySequence.StandardKey.Open)
+        self.act_open_file.triggered.connect(self.open_file_dialog)
+        self.menu_file.addAction(self.act_open_file)
+
+        self.act_open_folder = QAction(self)
+        self.act_open_folder.setShortcut(QKeySequence("Ctrl+Shift+O"))
+        self.act_open_folder.triggered.connect(self.open_folder_dialog)
+        self.menu_file.addAction(self.act_open_folder)
+
+        self.act_demo = QAction(self)
+        self.act_demo.triggered.connect(self.load_demo)
+        self.menu_file.addAction(self.act_demo)
+
+        self.menu_file.addSeparator()
+        self.act_export = QAction(self)
+        self.act_export.setShortcut(QKeySequence("Ctrl+E"))
+        self.act_export.triggered.connect(self.open_export_dialog)
+        self.menu_file.addAction(self.act_export)
+
+        self.menu_file.addSeparator()
+        self.act_quit = QAction(self)
+        self.act_quit.setShortcut(QKeySequence.StandardKey.Quit)
+        self.act_quit.triggered.connect(self.close)
+        self.menu_file.addAction(self.act_quit)
+
+        # View menu
+        self.menu_view = mb.addMenu("")
+        self.act_preset_std = QAction(self)
+        self.act_preset_std.triggered.connect(lambda: self.apply_layout_preset("standard"))
+        self.act_preset_viz = QAction(self)
+        self.act_preset_viz.triggered.connect(lambda: self.apply_layout_preset("visualizer"))
+        self.act_preset_cmp = QAction(self)
+        self.act_preset_cmp.triggered.connect(lambda: self.apply_layout_preset("compact"))
+        self.menu_view.addAction(self.act_preset_std)
+        self.menu_view.addAction(self.act_preset_viz)
+        self.menu_view.addAction(self.act_preset_cmp)
+        self.menu_view.addSeparator()
+        for dock in (
+            self.folders_dock,
+            self.subtracks_dock,
+            self.now_playing_dock,
+            self.scopes_dock,
+            self.piano_dock,
+            self.mixer_dock,
+            self.dsp_dock,
+            self.settings_dock,
+        ):
+            self.menu_view.addAction(dock.toggleViewAction())
+
+        # Theme menu
+        self.menu_theme = mb.addMenu("")
+        theme_grp = QActionGroup(self)
+        theme_grp.setExclusive(True)
+        self._theme_actions: dict[str, QAction] = {}
+        for key, pal in THEMES.items():
+            act = QAction(pal.label, self, checkable=True)
+            act.setChecked(key == self._theme_key)
+            act.triggered.connect(lambda checked, k=key: self._apply_theme(k))
+            theme_grp.addAction(act)
+            self.menu_theme.addAction(act)
+            self._theme_actions[key] = act
+
+        # Language menu
+        self.menu_lang = mb.addMenu("")
+        self.act_lang_ja = QAction("日本語", self, checkable=True)
+        self.act_lang_en = QAction("English", self, checkable=True)
+        lang_grp = QActionGroup(self)
+        lang_grp.addAction(self.act_lang_ja)
+        lang_grp.addAction(self.act_lang_en)
+        self.act_lang_ja.setChecked(self._ja)
+        self.act_lang_en.setChecked(not self._ja)
+        self.act_lang_ja.triggered.connect(lambda: self._set_lang(True))
+        self.act_lang_en.triggered.connect(lambda: self._set_lang(False))
+        self.menu_lang.addAction(self.act_lang_ja)
+        self.menu_lang.addAction(self.act_lang_en)
+
+        # Top Toolbar
+        top_tb = QToolBar("Main", self)
+        top_tb.setObjectName("MainToolBar")
+        top_tb.setMovable(False)
+
+        self.tb_open_file = QPushButton()
+        self.tb_open_file.clicked.connect(self.open_file_dialog)
+        top_tb.addWidget(self.tb_open_file)
+
+        self.tb_open_folder = QPushButton()
+        self.tb_open_folder.clicked.connect(self.open_folder_dialog)
+        top_tb.addWidget(self.tb_open_folder)
+
+        self.tb_demo = QPushButton()
+        self.tb_demo.clicked.connect(self.load_demo)
+        top_tb.addWidget(self.tb_demo)
+
+        self.tb_export = QPushButton()
+        self.tb_export.clicked.connect(self.open_export_dialog)
+        top_tb.addWidget(self.tb_export)
+
+        top_tb.addSeparator()
+
+        self.layout_combo = QComboBox()
+        self.layout_combo.addItems(["Standard", "Visualizer", "Compact"])
+        self.layout_combo.activated.connect(self._on_layout_combo)
+        top_tb.addWidget(self.layout_combo)
+
+        self.theme_combo = QComboBox()
+        for key, pal in THEMES.items():
+            self.theme_combo.addItem(pal.label, key)
+        self.theme_combo.setCurrentIndex(list(THEMES.keys()).index(self._theme_key))
+        self.theme_combo.currentIndexChanged.connect(self._on_theme_combo)
+        top_tb.addWidget(self.theme_combo)
+
+        spacer = QWidget()
+        from PySide6.QtWidgets import QSizePolicy
+        spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        top_tb.addWidget(spacer)
+
+        self.sr_lbl = QLabel(f"{self.engine.sample_rate} Hz")
+        self.sr_lbl.setObjectName("MutedLabel")
+        top_tb.addWidget(self.sr_lbl)
+
+        self.lang_btn = QPushButton("JP / EN")
+        self.lang_btn.clicked.connect(lambda: self._set_lang(not self._ja))
+        top_tb.addWidget(self.lang_btn)
+
+        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, top_tb)
+
+    def _build_shortcuts(self) -> None:
+        QShortcut(QKeySequence(Qt.Key.Key_Space), self, activated=self._shortcut_space)
+        QShortcut(QKeySequence("Ctrl+F"), self, activated=self._focus_search)
+        QShortcut(QKeySequence(Qt.Key.Key_Left), self, activated=lambda: self._seek_relative(-5000))
+        QShortcut(QKeySequence(Qt.Key.Key_Right), self, activated=lambda: self._seek_relative(5000))
+        QShortcut(QKeySequence(Qt.Key.Key_Return), self.tracks_table, activated=self._play_selected_row)
+        QShortcut(QKeySequence(Qt.Key.Key_Enter), self.tracks_table, activated=self._play_selected_row)
+
+    def _shortcut_space(self) -> None:
+        if self.search_edit.hasFocus():
+            return
+        self.toggle_play()
+
+    def _focus_search(self) -> None:
+        self.search_edit.setFocus()
+        self.search_edit.selectAll()
+
+    # ------------------------------------------------------------------ Presets & Theme
+
+    def apply_layout_preset(self, preset: str) -> None:
+        all_docks = (
+            self.folders_dock,
+            self.subtracks_dock,
+            self.now_playing_dock,
+            self.scopes_dock,
+            self.piano_dock,
+            self.mixer_dock,
+            self.dsp_dock,
+            self.settings_dock,
+        )
+        for d in all_docks:
+            d.setFloating(False)
+
+        if preset == "standard":
+            self.layout_combo.setCurrentIndex(0)
+            self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.folders_dock)
+            self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.subtracks_dock)
+            self.splitDockWidget(self.folders_dock, self.subtracks_dock, Qt.Orientation.Vertical)
+
+            self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.now_playing_dock)
+            for d in (self.scopes_dock, self.piano_dock, self.mixer_dock, self.dsp_dock, self.settings_dock):
+                self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, d)
+                self.tabifyDockWidget(self.now_playing_dock, d)
+            for d in all_docks:
+                d.show()
+            self.now_playing_dock.raise_()
+            self.resizeDocks([self.folders_dock, self.now_playing_dock], [220, 520], Qt.Orientation.Horizontal)
+
+        elif preset == "visualizer":
+            self.layout_combo.setCurrentIndex(1)
+            self.folders_dock.hide()
+            self.subtracks_dock.hide()
+            self.mixer_dock.hide()
+            self.dsp_dock.hide()
+            self.settings_dock.hide()
+
+            self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.now_playing_dock)
+            self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.scopes_dock)
+            self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, self.piano_dock)
+            self.splitDockWidget(self.now_playing_dock, self.scopes_dock, Qt.Orientation.Vertical)
+            self.now_playing_dock.show()
+            self.scopes_dock.show()
+            self.piano_dock.show()
+            self.resizeDocks([self.now_playing_dock], [740], Qt.Orientation.Horizontal)
+
+        elif preset == "compact":
+            self.layout_combo.setCurrentIndex(2)
+            for d in all_docks:
+                d.hide()
+            self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.now_playing_dock)
+            self.now_playing_dock.show()
+            self.resizeDocks([self.now_playing_dock], [420], Qt.Orientation.Horizontal)
+
+    def _on_layout_combo(self, idx: int) -> None:
+        self.apply_layout_preset(["standard", "visualizer", "compact"][idx])
+
+    def _on_theme_combo(self, idx: int) -> None:
+        key = self.theme_combo.itemData(idx)
+        if key:
+            self._apply_theme(key)
+
+    def _apply_theme(self, key: str) -> None:
+        if key not in THEMES:
+            return
+        self._theme_key = key
+        pal: ThemePalette = THEMES[key]
+        self.setStyleSheet(build_stylesheet(pal))
+        self.master_scope.set_theme(pal)
+        self.spectrum.set_theme(pal)
+        self.channel_scopes.set_theme(pal)
+        self.piano_roll.set_theme(pal)
+        if key in self._theme_actions:
+            self._theme_actions[key].setChecked(True)
+        idx = self.theme_combo.findData(key)
+        if idx >= 0 and self.theme_combo.currentIndex() != idx:
+            self.theme_combo.blockSignals(True)
+            self.theme_combo.setCurrentIndex(idx)
+            self.theme_combo.blockSignals(False)
+
+    def _set_lang(self, ja: bool) -> None:
+        self._ja = ja
+        self.act_lang_ja.setChecked(ja)
+        self.act_lang_en.setChecked(not ja)
+        self._apply_language()
+
+    def _apply_language(self) -> None:
+        ja = self._ja
+        self.menu_file.setTitle("ファイル" if ja else "File")
+        self.act_open_file.setText("ファイルを開く..." if ja else "Open File...")
+        self.act_open_folder.setText("フォルダを開く..." if ja else "Open Folder...")
+        self.act_demo.setText("デモ曲を再生" if ja else "Play Built-in Demo")
+        self.act_export.setText("書き出し / 変換..." if ja else "Export / Convert...")
+        self.act_quit.setText("終了" if ja else "Quit")
+
+        self.menu_view.setTitle("表示" if ja else "View")
+        self.act_preset_std.setText("レイアウト: Standard" if ja else "Layout: Standard")
+        self.act_preset_viz.setText("レイアウト: Visualizer" if ja else "Layout: Visualizer")
+        self.act_preset_cmp.setText("レイアウト: Compact" if ja else "Layout: Compact")
+
+        self.menu_theme.setTitle("テーマ" if ja else "Theme")
+        self.menu_lang.setTitle("言語" if ja else "Language")
+
+        self.tb_open_file.setText("ファイルを開く" if ja else "Open File")
+        self.tb_open_folder.setText("フォルダを開く" if ja else "Open Folder")
+        self.tb_demo.setText("デモ曲" if ja else "Demo")
+        self.tb_export.setText("書き出し" if ja else "Export")
+
+        self.folders_dock.setWindowTitle("フォルダ" if ja else "Folders")
+        self.subtracks_dock.setWindowTitle("サブトラック" if ja else "Subtracks")
+        self.now_playing_dock.setWindowTitle("再生中" if ja else "Now Playing")
+        self.scopes_dock.setWindowTitle("チャンネル波形" if ja else "Channel Oscilloscope")
+        self.piano_dock.setWindowTitle("ピアノロール" if ja else "Piano Roll")
+        self.mixer_dock.setWindowTitle("ミキサー" if ja else "Channel Mixer")
+        self.dsp_dock.setWindowTitle("DSP & 10バンドEQ" if ja else "DSP & 10-Band EQ")
+        self.settings_dock.setWindowTitle("設定" if ja else "Settings")
+
+        self.search_edit.setPlaceholderText("曲を検索 (Ctrl+F)..." if ja else "Filter tracks (Ctrl+F)...")
+        self.tracks_table.setHorizontalHeaderLabels(
+            ["#", "形式", "ファイル名", "フォルダ"] if ja else ["#", "Fmt", "File", "Folder"]
+        )
+        self.lbl_master_scope.setText("マスター波形オシロスコープ" if ja else "Master Waveform Oscilloscope")
+        self.lbl_spectrum.setText("24バンド・スペクトラムアナライザー" if ja else "24-Band Spectrum Analyzer")
+        self.channel_scopes.set_empty_text(
+            "チャンネル波形対応フォーマットを再生すると表示されます"
+            if ja
+            else "Play a multi-channel format (SPC/NSF/VGM/MIDI/Tracker) to view scopes"
+        )
+        self.mixer_reset_btn.setText("ミュート / ソロをすべて解除" if ja else "Reset All Mute / Solo")
+
+        self.grp_tp.setTitle("テンポ & ピッチ" if ja else "Tempo & Pitch")
+        self.lbl_tempo.setText("テンポ" if ja else "Tempo")
+        self.lbl_pitch.setText("ピッチ" if ja else "Pitch")
+        self.link_tp_chk.setText("テンポとピッチを連動" if ja else "Link Tempo & Pitch")
+        self.reset_tp_btn.setText("リセット" if ja else "Reset")
+
+        self.grp_dsp.setTitle("ループ & エフェクト" if ja else "Loop & Effects")
+        self.lbl_loop_count.setText("ループ回数" if ja else "Loop Count")
+        self.lbl_fade_secs.setText("フェード秒数" if ja else "Fade Secs")
+        self.lbl_stereo.setText("ステレオ広がり" if ja else "Stereo Depth")
+        self.echo_chk.setText("エコーを有効にする" if ja else "Enable Echo")
+
+        self.grp_eq.setTitle("10バンド・グラフィックEQ" if ja else "10-Band Graphic EQ")
+        self.eq_enable_chk.setText("EQ 有効" if ja else "Enable EQ")
+
+        self.grp_assets.setTitle("外部音源 / BIOS" if ja else "External Assets / BIOS")
+        self.sf_btn.setText("選択..." if ja else "Browse...")
+        self.bios_btn.setText("選択..." if ja else "Browse...")
+
+        self.grp_dec.setTitle("デコーダー詳細設定" if ja else "Decoder Options")
+        self.spc_gauss_chk.setText("ガウシアン補間を有効にする" if ja else "Gaussian Interpolation")
+        self.gme_fx_chk.setText("ステレオ/エコーエフェクトを有効にする" if ja else "Stereo / Echo Effects")
+        self.midi_reverb_chk.setText("MIDI リバーブを有効にする" if ja else "Enable MIDI Reverb")
+        self.lbl_default_len.setText("既定の再生時間" if ja else "Default Length")
+
+        self._update_loop_btn_text()
+
+    # ------------------------------------------------------------------ Library & Playback
+
+    def open_file_dialog(self) -> None:
+        paths, _ = QFileDialog.getOpenFileNames(
+            self,
+            "音楽ファイルを開く" if self._ja else "Open Music Files",
+            str(self._library_root or Path.home()),
+            "Audio / Retro Music (*.*)",
+        )
+        if not paths:
+            return
+        files = [Path(p) for p in paths if is_supported_audio(Path(p))]
+        if not files:
+            files = [Path(paths[0])]
+        self._library_root = files[0].parent
+        self._library_entries = [
+            LibraryEntry(path=f, name=f.name, ext=format_badge(f.name), rel_folder=f.parent.name)
+            for f in files
+        ]
+        self._rebuild_folder_tree()
+        self._refresh_track_table()
+        self.play_entry(0)
+
+    def open_folder_dialog(self) -> None:
+        folder = QFileDialog.getExistingDirectory(
+            self,
+            "音楽フォルダを開く" if self._ja else "Open Music Folder",
+            str(self._library_root or Path.home()),
+        )
+        if folder:
+            self.load_folder(Path(folder), auto_play=False)
+
+    def load_folder(self, root: Path, auto_play: bool = False) -> None:
+        entries: list[LibraryEntry] = []
+        for dirpath, _, filenames in os.walk(root):
+            dp = Path(dirpath)
+            rel = dp.relative_to(root).as_posix()
+            rel_label = "." if rel == "." else rel
+            for fn in sorted(filenames):
+                p = dp / fn
+                if is_supported_audio(p):
+                    entries.append(
+                        LibraryEntry(path=p, name=fn, ext=format_badge(fn), rel_folder=rel_label)
+                    )
+        self._library_root = root
+        self._library_entries = entries
+        self._selected_folder_filter = ""
+        self._current_entry_idx = -1
+        self._config["lastFolder"] = str(root)
+        self._rebuild_folder_tree()
+        self._refresh_track_table()
+        if auto_play and entries:
+            self.play_entry(0)
+
+    def _rebuild_folder_tree(self) -> None:
+        self.folder_tree.clear()
+        if not self._library_entries:
+            return
+        root_name = self._library_root.name if self._library_root else "Library"
+        all_item = QTreeWidgetItem([f"{root_name} ({len(self._library_entries)})"])
+        all_item.setData(0, Qt.ItemDataRole.UserRole, "")
+        self.folder_tree.addTopLevelItem(all_item)
+
+        counts: dict[str, int] = {}
+        for e in self._library_entries:
+            counts[e.rel_folder] = counts.get(e.rel_folder, 0) + 1
+
+        for folder_key in sorted(k for k in counts if k != "."):
+            item = QTreeWidgetItem([f"{folder_key} ({counts[folder_key]})"])
+            item.setData(0, Qt.ItemDataRole.UserRole, folder_key)
+            all_item.addChild(item)
+        all_item.setExpanded(True)
+        self.folder_tree.setCurrentItem(all_item)
+
+    def _on_folder_selected(self, item: QTreeWidgetItem) -> None:
+        self._selected_folder_filter = item.data(0, Qt.ItemDataRole.UserRole) or ""
+        self._refresh_track_table()
+
+    def _refresh_track_table(self) -> None:
+        query = self.search_edit.text().strip().lower()
+        folder_filter = self._selected_folder_filter
+
+        self._visible_indices.clear()
+        for idx, e in enumerate(self._library_entries):
+            if folder_filter and e.rel_folder != folder_filter:
+                continue
+            if query and query not in e.name.lower() and query not in e.ext.lower() and query not in e.rel_folder.lower():
+                continue
+            self._visible_indices.append(idx)
+
+        self.tracks_table.setSortingEnabled(False)
+        self.tracks_table.setRowCount(len(self._visible_indices))
+        for row, entry_idx in enumerate(self._visible_indices):
+            e = self._library_entries[entry_idx]
+            num_item = QTableWidgetItem()
+            num_item.setData(Qt.ItemDataRole.DisplayRole, row + 1)
+            num_item.setData(Qt.ItemDataRole.UserRole, entry_idx)
+            num_item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+
+            ext_item = QTableWidgetItem(e.ext)
+            ext_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+
+            name_item = QTableWidgetItem(e.name)
+            folder_item = QTableWidgetItem(e.rel_folder)
+
+            self.tracks_table.setItem(row, 0, num_item)
+            self.tracks_table.setItem(row, 1, ext_item)
+            self.tracks_table.setItem(row, 2, name_item)
+            self.tracks_table.setItem(row, 3, folder_item)
+
+        self.tracks_table.setSortingEnabled(True)
+        self.track_count_lbl.setText(f"{len(self._visible_indices)} / {len(self._library_entries)}")
+
+    def _entry_index_for_row(self, row: int) -> int:
+        item = self.tracks_table.item(row, 0)
+        if item is None:
+            return -1
+        val = item.data(Qt.ItemDataRole.UserRole)
+        return int(val) if val is not None else -1
+
+    def _on_track_activated(self, row: int, _col: int) -> None:
+        idx = self._entry_index_for_row(row)
+        if idx >= 0:
+            self.play_entry(idx)
+
+    def _play_selected_row(self) -> None:
+        row = self.tracks_table.currentRow()
+        if row >= 0:
+            self._on_track_activated(row, 0)
+
+    def _on_track_context_menu(self, pos) -> None:
+        row = self.tracks_table.rowAt(pos.y())
+        if row < 0:
+            return
+        idx = self._entry_index_for_row(row)
+        if idx < 0:
+            return
+        entry = self._library_entries[idx]
+        menu = QMenu(self)
+        act_play = menu.addAction("再生" if self._ja else "Play")
+        act_export = menu.addAction("書き出し..." if self._ja else "Export...")
+        act_reveal = menu.addAction("エクスプローラーで表示" if self._ja else "Reveal in Explorer")
+        chosen = menu.exec(self.tracks_table.viewport().mapToGlobal(pos))
+        if chosen == act_play:
+            self.play_entry(idx)
+        elif chosen == act_export:
+            self.play_entry(idx)
+            self.open_export_dialog()
+        elif chosen == act_reveal:
+            subprocess.Popen(["explorer", "/select,", str(entry.path)])
+
+    def play_entry(self, entry_idx: int) -> None:
+        if not (0 <= entry_idx < len(self._library_entries)):
+            return
+        entry = self._library_entries[entry_idx]
+        snap = self.engine.load_file(entry.path)
+        if "error" in snap:
+            QMessageBox.warning(self, "Load Error", str(snap["error"]))
+            return
+        self._current_entry_idx = entry_idx
+        self.piano_roll.clear_history()
+        self._sync_snapshot(snap)
+
+    def play_next_track(self) -> None:
+        if not self._visible_indices:
+            return
+        if self._current_entry_idx in self._visible_indices:
+            pos = self._visible_indices.index(self._current_entry_idx)
+            next_idx = self._visible_indices[(pos + 1) % len(self._visible_indices)]
+        else:
+            next_idx = self._visible_indices[0]
+        self.play_entry(next_idx)
+
+    def play_prev_track(self) -> None:
+        if not self._visible_indices:
+            return
+        if self._current_entry_idx in self._visible_indices:
+            pos = self._visible_indices.index(self._current_entry_idx)
+            prev_idx = self._visible_indices[(pos - 1) % len(self._visible_indices)]
+        else:
+            prev_idx = self._visible_indices[0]
+        self.play_entry(prev_idx)
+
+    def load_demo(self) -> None:
+        snap = self.engine.load_demo()
+        if "error" in snap:
+            QMessageBox.warning(self, "Demo Error", str(snap["error"]))
+            return
+        self._current_entry_idx = -1
+        self.piano_roll.clear_history()
+        self._sync_snapshot(snap)
+
+    def toggle_play(self) -> None:
+        playing = self.engine.toggle_play()
+        self.play_btn.setText("⏸" if playing else "▶")
+
+    def _seek_relative(self, delta_ms: int) -> None:
+        if self._duration_ms <= 0:
+            return
+        cur = int(self.seek_slider.value() / 1000.0 * self._duration_ms)
+        target = max(0, min(self._duration_ms, cur + delta_ms))
+        self.engine.seek_ms(target)
+
+    def _on_seek_committed(self, slider_val: int) -> None:
+        if self._duration_ms <= 0:
+            return
+        target_ms = int(slider_val / 1000.0 * self._duration_ms)
+        self.engine.seek_ms(target_ms)
+        self.pos_lbl.setText(_fmt_ms(target_ms))
+
+    def _on_volume_changed(self, val: int) -> None:
+        self.engine.set_master_volume(val / 100.0)
+        self.vol_val_lbl.setText(f"{val}%")
+        self._config["volume"] = val / 100.0
+
+    def _on_loop_toggled(self, infinite: bool) -> None:
+        self.engine.set_loop_mode(infinite)
+        self._update_loop_btn_text()
+
+    def _update_loop_btn_text(self) -> None:
+        inf = self.loop_btn.isChecked()
+        if self._ja:
+            self.loop_btn.setText("∞ 無限ループ" if inf else "↻ 有限ループ")
+        else:
+            self.loop_btn.setText("∞ Infinite" if inf else "↻ Finite")
+
+    def _on_subtrack_clicked(self, item: QListWidgetItem) -> None:
+        idx = item.data(Qt.ItemDataRole.UserRole)
+        if idx is not None:
+            snap = self.engine.select_track(int(idx))
+            if "error" not in snap:
+                self.piano_roll.clear_history()
+                self._sync_snapshot(snap)
+
+    # ------------------------------------------------------------------ Mixer / DSP / EQ / Settings
+
+    def _rebuild_mixer_rows(self, voices: list[dict[str, Any]]) -> None:
+        while self.mixer_list_lay.count() > 1:
+            item = self.mixer_list_lay.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+
+        for i, v in enumerate(voices):
+            row_w = QFrame()
+            row_w.setObjectName("NowPlayingCard")
+            hl = QHBoxLayout(row_w)
+            hl.setContentsMargins(8, 4, 8, 4)
+            hl.setSpacing(6)
+
+            lbl = QLabel(v.get("name") or f"Ch {i + 1}")
+            hl.addWidget(lbl, 1)
+
+            m_btn = QPushButton("M")
+            m_btn.setCheckable(True)
+            m_btn.setChecked(bool(v.get("muted", False)))
+            m_btn.setProperty("danger", True)
+            m_btn.setFixedSize(28, 22)
+            m_btn.clicked.connect(lambda _c, idx=i: self._on_voice_mute(idx))
+            hl.addWidget(m_btn)
+
+            s_btn = QPushButton("S")
+            s_btn.setCheckable(True)
+            s_btn.setChecked(bool(v.get("solo", False)))
+            s_btn.setFixedSize(28, 22)
+            s_btn.clicked.connect(lambda _c, idx=i: self._on_voice_solo(idx))
+            hl.addWidget(s_btn)
+
+            self.mixer_list_lay.insertWidget(i, row_w)
+
+    def _on_voice_mute(self, idx: int) -> None:
+        self.engine.toggle_voice_mute(idx)
+        self._sync_snapshot(self.engine.snapshot())
+
+    def _on_voice_solo(self, idx: int) -> None:
+        self.engine.toggle_voice_solo(idx)
+        self._sync_snapshot(self.engine.snapshot())
+
+    def _on_reset_mixer(self) -> None:
+        self.engine.reset_mixer()
+        self._sync_snapshot(self.engine.snapshot())
+
+    def _on_tempo_changed(self, v: int) -> None:
+        tempo = v / 100.0
+        self.tempo_val_lbl.setText(f"{tempo:.2f}x")
+        self.engine.set_tempo(tempo)
+
+    def _on_pitch_changed(self, v: int) -> None:
+        st = v / 10.0
+        self.pitch_val_lbl.setText(f"{st:+.1f} st")
+        self.engine.set_pitch(st)
+
+    def _on_reset_tp(self) -> None:
+        self.engine.reset_tempo_pitch()
+        self.tempo_slider.setValue(100)
+        self.pitch_slider.setValue(0)
+
+    def _on_eq_preset(self, name: str) -> None:
+        gains = EQ_PRESETS.get(name)
+        if not gains:
+            return
+        for sl, g in zip(self.eq_sliders, gains):
+            sl.blockSignals(True)
+            sl.setValue(int(round(g * 10)))
+            sl.blockSignals(False)
+        self._on_eq_changed()
+
+    def _on_eq_changed(self) -> None:
+        self._eq_enabled = self.eq_enable_chk.isChecked()
+        self._eq_gains = [sl.value() / 10.0 for sl in self.eq_sliders]
+        for lbl, g in zip(self.eq_val_labels, self._eq_gains):
+            lbl.setText(f"{g:+.0f}")
+        self.engine.set_eq(self._eq_enabled, self._eq_gains)
+        self._config["eqEnabled"] = self._eq_enabled
+        self._config["eqGains"] = self._eq_gains
+
+    def _pick_soundfont(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "SoundFont (.sf2)", str(Path.home()), "SoundFont (*.sf2 *.sf3);;All (*.*)"
+        )
+        if not path:
+            return
+        res = self.engine.set_soundfont_file(path)
+        if "error" in res:
+            QMessageBox.warning(self, "SoundFont Error", str(res["error"]))
+        else:
+            self.sf_lbl.setText(Path(path).name)
+            self._config["soundfontPath"] = path
+
+    def _pick_psf_bios(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "PSF BIOS (hebios.bin)", str(Path.home()), "BIOS (*.bin);;All (*.*)"
+        )
+        if not path:
+            return
+        res = self.engine.set_psf_bios_file(path)
+        if "error" in res:
+            QMessageBox.warning(self, "BIOS Error", str(res["error"]))
+        else:
+            self.bios_lbl.setText(Path(path).name)
+            self._config["psfBiosPath"] = path
+
+    def _push_decoder_settings(self) -> None:
+        interp_vals = [0, 1, 2, 4]
+        self._decoder_settings["spcGaussianInterpolation"] = self.spc_gauss_chk.isChecked()
+        self._decoder_settings["gmeEffectsEnabled"] = self.gme_fx_chk.isChecked()
+        self._decoder_settings["openmptInterpolationFilter"] = interp_vals[
+            max(0, min(3, self.mpt_interp_combo.currentIndex()))
+        ]
+        self._decoder_settings["midiReverb"] = self.midi_reverb_chk.isChecked()
+        self._decoder_settings["defaultLengthSecs"] = self.default_len_spin.value()
+        self.engine.set_decoder_settings(self._decoder_settings)
+        self._config["decoderSettings"] = self._decoder_settings
+
+    def open_export_dialog(self) -> None:
+        if not self._snapshot.get("loaded"):
+            QMessageBox.information(
+                self,
+                "Formatune",
+                "先に書き出したい曲を読み込んでください。" if self._ja else "Load a track before exporting.",
+            )
+            return
+        dlg = ExportDialog(self.engine, self._snapshot, self._decoder_settings, ja=self._ja, parent=self)
+        dlg.exec()
+
+    # ------------------------------------------------------------------ Snapshot & 60fps Tick
+
+    def _sync_snapshot(self, snap: dict[str, Any]) -> None:
+        if not snap:
+            return
+        self._snapshot = snap
+        meta = snap.get("metadata") or {}
+        file_name = snap.get("fileName") or ""
+        title = meta.get("title") or (Path(file_name).stem if file_name else "Formatune")
+        game = meta.get("game") or ""
+        artist = meta.get("artist") or ""
+        system = meta.get("system") or ""
+        comment = meta.get("comment") or ""
+
+        self.np_title.setText(title)
+        self.np_badge.setText(format_badge(file_name) if file_name else "READY")
+        self.np_game.setText(game)
+        self.np_game.setVisible(bool(game))
+
+        parts = []
+        if artist:
+            parts.append(f"{'作曲' if self._ja else 'Artist'}: {artist}")
+        if system:
+            parts.append(f"{'システム' if self._ja else 'System'}: {system}")
+        if file_name:
+            parts.append(f"{'ファイル' if self._ja else 'File'}: {file_name}")
+        self.np_meta.setText("  |  ".join(parts))
+        self.np_comment.setText(comment)
+        self.np_comment.setVisible(bool(comment))
+
+        self.transport_title.setText(f"{title} — {game}" if game else title)
+        self.play_btn.setText("⏸" if snap.get("isPlaying") else "▶")
+
+        self._duration_ms = int(snap.get("effectiveDurationMs") or 0)
+        self.dur_lbl.setText(_fmt_ms(self._duration_ms))
+
+        # Subtracks list
+        subtracks = snap.get("subtracks") or []
+        self.subtracks_list.clear()
+        cur_track = int(meta.get("currentTrack") or 0)
+        for st in subtracks:
+            idx = int(st.get("index", 0))
+            st_title = st.get("title") or f"Track {idx + 1}"
+            item = QListWidgetItem(f"{idx + 1:02d}. {st_title}")
+            item.setData(Qt.ItemDataRole.UserRole, idx)
+            self.subtracks_list.addItem(item)
+            if idx == cur_track:
+                self.subtracks_list.setCurrentItem(item)
+
+        # Mixer rows
+        voices = snap.get("voices") or []
+        self._rebuild_mixer_rows(voices)
+
+        # Loop state
+        cfg = snap.get("config") or {}
+        is_inf = str(cfg.get("loopMode", "")).lower() == "infinite"
+        if self.loop_btn.isChecked() != is_inf:
+            self.loop_btn.blockSignals(True)
+            self.loop_btn.setChecked(is_inf)
+            self.loop_btn.blockSignals(False)
+            self._update_loop_btn_text()
+
+    def _on_viz_tick(self) -> None:
+        if self.engine.take_track_ended():
+            self.play_next_track()
+            return
+
+        viz = self.engine.poll_viz()
+        self.pos_lbl.setText(_fmt_ms(viz.position_ms))
+        if self._duration_ms > 0 and not self.seek_slider._dragging:
+            ratio = max(0.0, min(1.0, viz.position_ms / self._duration_ms))
+            self.seek_slider.blockSignals(True)
+            self.seek_slider.setValue(int(ratio * 1000))
+            self.seek_slider.blockSignals(False)
+
+        if self.now_playing_dock.isVisible():
+            self.master_scope.set_samples(viz.waveform)
+            self.spectrum.set_bands(viz.spectrum)
+
+        voices = self._snapshot.get("voices") or []
+        if self.scopes_dock.isVisible():
+            self.channel_scopes.update_scopes(viz, voices)
+        if self.piano_dock.isVisible():
+            self.piano_roll.update_notes(viz, voices)
+
+    # ------------------------------------------------------------------ Drag & Drop
+
+    def dragEnterEvent(self, event: QDragEnterEvent) -> None:  # noqa: N802
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+
+    def dropEvent(self, event: QDropEvent) -> None:  # noqa: N802
+        urls = event.mimeData().urls()
+        if not urls:
+            return
+        paths = [Path(u.toLocalFile()) for u in urls if u.isLocalFile()]
+        if not paths:
+            return
+        if len(paths) == 1 and paths[0].is_dir():
+            self.load_folder(paths[0], auto_play=True)
+            return
+        files = [p for p in paths if p.is_file() and is_supported_audio(p)]
+        if not files:
+            files = [p for p in paths if p.is_file()]
+        if files:
+            self._library_root = files[0].parent
+            self._library_entries = [
+                LibraryEntry(path=f, name=f.name, ext=format_badge(f.name), rel_folder=f.parent.name)
+                for f in files
+            ]
+            self._rebuild_folder_tree()
+            self._refresh_track_table()
+            self.play_entry(0)
+
+    # ------------------------------------------------------------------ Persistence
+
+    def _load_config(self) -> dict[str, Any]:
+        p = _config_path()
+        if p.is_file():
+            try:
+                return json.loads(p.read_text(encoding="utf-8"))
+            except Exception:
+                return {}
+        return {}
+
+    def _save_config(self) -> None:
+        self._config["lang"] = "ja" if self._ja else "en"
+        self._config["theme"] = self._theme_key
+        try:
+            _config_path().write_text(
+                json.dumps(self._config, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+        except Exception:
+            pass
+        settings = QSettings("Formatune", "FormatuneQt")
+        settings.setValue("geometry", self.saveGeometry())
+        settings.setValue("windowState", self.saveState())
+
+    def _restore_window_state(self) -> bool:
+        settings = QSettings("Formatune", "FormatuneQt")
+        geom = settings.value("geometry")
+        state = settings.value("windowState")
+        ok = False
+        if isinstance(geom, QByteArray) and not geom.isEmpty():
+            self.restoreGeometry(geom)
+            ok = True
+        if isinstance(state, QByteArray) and not state.isEmpty():
+            self.restoreState(state)
+            ok = True
+        return ok
+
+    def closeEvent(self, event) -> None:  # noqa: N802
+        self._viz_timer.stop()
+        self._save_config()
+        self.engine.close()
+        super().closeEvent(event)
