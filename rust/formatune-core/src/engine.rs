@@ -250,7 +250,8 @@ impl FormatuneEngine {
         }
 
         // 4. GME chiptunes & SNES SPC
-        let m3u_data = find_m3u_for_file(file_name, libs);
+        let m3u_buf = find_m3u_for_file(file_name, libs);
+        let m3u_data = m3u_buf.as_deref();
         let prefer_gme = matches!(
             ext.as_str(),
             "nsf" | "nsfe" | "spc" | "gbs" | "vgm" | "vgz" | "hes" | "ay" | "gym" | "kss" | "sap"
@@ -450,7 +451,8 @@ impl FormatuneEngine {
             ext.as_str(),
             "nsf" | "nsfe" | "spc" | "gbs" | "vgm" | "vgz" | "hes" | "ay" | "gym" | "kss" | "sap"
         );
-        let m3u_data = find_m3u_for_file(file_name, libs);
+        let m3u_buf = find_m3u_for_file(file_name, libs);
+        let m3u_data = m3u_buf.as_deref();
 
         let dec: Box<dyn AudioDecoder> = if matches!(ext.as_str(), "ftm" | "0cc" | "dnm")
             || crate::decoder::ftm::looks_like_ftm(data)
@@ -1074,31 +1076,102 @@ impl FormatuneEngine {
     }
 }
 
-fn find_m3u_for_file<'a>(
+fn count_m3u_lines(bytes: &[u8], target_base_lower: &str) -> (usize, usize) {
+    let text = String::from_utf8_lossy(bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes));
+    let mut matching = 0usize;
+    let mut total = 0usize;
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        total += 1;
+        let head = line.split("::").next().unwrap_or(line);
+        let head = head.split(',').next().unwrap_or(head).trim();
+        let entry_base = head.rsplit(['/', '\\']).next().unwrap_or(head).to_ascii_lowercase();
+        if entry_base == target_base_lower {
+            matching += 1;
+        }
+    }
+    (matching, total)
+}
+
+fn find_m3u_for_file(
     file_name: &str,
-    libs: &'a HashMap<String, Vec<u8>>,
-) -> Option<&'a [u8]> {
+    libs: &HashMap<String, Vec<u8>>,
+) -> Option<Vec<u8>> {
     if libs.is_empty() {
         return None;
     }
     let base = file_name.rsplit(['/', '\\']).next().unwrap_or(file_name);
+    let base_lower = base.to_ascii_lowercase();
     let stem = base.rsplit_once('.').map(|(s, _)| s).unwrap_or(base);
     let target_m3u = format!("{stem}.m3u").to_ascii_lowercase();
     let target_m3u8 = format!("{stem}.m3u8").to_ascii_lowercase();
 
-    for (key, bytes) in libs {
-        let lower = key.to_ascii_lowercase();
-        if lower == target_m3u || lower == target_m3u8 {
-            return Some(bytes.as_slice());
-        }
+    let mut m3us: Vec<(&str, &[u8], usize, usize)> = libs
+        .iter()
+        .filter_map(|(k, v)| {
+            let lower = k.to_ascii_lowercase();
+            if lower.ends_with(".m3u") || lower.ends_with(".m3u8") {
+                let (matching, total) = count_m3u_lines(v, &base_lower);
+                Some((k.as_str(), v.as_slice(), matching, total))
+            } else {
+                None
+            }
+        })
+        .collect();
+    if m3us.is_empty() {
+        return None;
     }
-    for (key, bytes) in libs {
-        let lower = key.to_ascii_lowercase();
-        if lower.ends_with(".m3u") || lower.ends_with(".m3u8") {
-            return Some(bytes.as_slice());
-        }
+    m3us.sort_by(|a, b| a.0.to_ascii_lowercase().cmp(&b.0.to_ascii_lowercase()));
+
+    // 1. Exact stem match (<game>.m3u) with multiple entries
+    if let Some((_, bytes, _, _)) = m3us.iter().find(|(k, _, _, total)| {
+        let lower = k.to_ascii_lowercase();
+        (lower == target_m3u || lower == target_m3u8) && *total >= 2
+    }) {
+        return Some(bytes.to_vec());
     }
-    None
+
+    // 2. Any multi-entry playlist referencing this file (pick the most complete one)
+    if let Some((_, bytes, _, _)) = m3us
+        .iter()
+        .filter(|(_, _, matching, _)| *matching >= 2)
+        .max_by_key(|(_, _, matching, _)| *matching)
+    {
+        return Some(bytes.to_vec());
+    }
+
+    // 3. Multiple per-track .m3u files (e.g. "01 Title.m3u", "02 Stage.m3u" for GBS/NSF rips)
+    let per_track: Vec<&[u8]> = m3us
+        .iter()
+        .filter(|(_, _, matching, _)| *matching >= 1)
+        .map(|(_, bytes, _, _)| *bytes)
+        .collect();
+    if per_track.len() >= 2 {
+        let mut merged = Vec::new();
+        for bytes in per_track {
+            let clean = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+            merged.extend_from_slice(clean);
+            if !merged.ends_with(b"\n") {
+                merged.push(b'\n');
+            }
+        }
+        return Some(merged);
+    }
+
+    // 4. Fallback: exact stem match or single multi-entry M3U
+    if let Some((_, bytes, _, _)) = m3us.iter().find(|(k, _, _, _)| {
+        let lower = k.to_ascii_lowercase();
+        lower == target_m3u || lower == target_m3u8
+    }) {
+        return Some(bytes.to_vec());
+    }
+    m3us.iter()
+        .filter(|(_, _, _, total)| *total >= 2)
+        .max_by_key(|(_, _, _, total)| *total)
+        .map(|(_, bytes, _, _)| bytes.to_vec())
 }
 
 #[cfg(test)]

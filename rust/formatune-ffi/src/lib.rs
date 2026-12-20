@@ -104,7 +104,7 @@ fn collect_companion_libs(path: &Path) -> HashMap<String, Vec<u8>> {
         return libs;
     };
     const LIB_EXTS: &[&str] = &[
-        "psflib", "psf2lib", "usflib", "2sflib", "gsflib", "m3u", "txt",
+        "psflib", "psf2lib", "usflib", "2sflib", "gsflib", "m3u", "m3u8", "txt",
     ];
     for entry in entries.flatten() {
         let p = entry.path();
