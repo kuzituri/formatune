@@ -242,4 +242,10 @@
     <string name="export_cancelled">変換をキャンセルしました</string>
     <string name="export_failed_generic">変換に失敗しました</string>
     <string name="export_failed_with_reason">変換に失敗しました: %1$s</string>
+
+    <!-- ライブラリ曲長押しメニュー -->
+    <string name="track_menu_convert">変換</string>
+    <string name="track_menu_add_to_playlist">プレイリストに追加</string>
+    <string name="track_menu_favorite_add">お気に入りに追加</string>
+    <string name="track_menu_favorite_remove">お気に入りから削除</string>
 </resources>

@@ -242,4 +242,10 @@
     <string name="export_cancelled">Conversion cancelled</string>
     <string name="export_failed_generic">Conversion failed</string>
     <string name="export_failed_with_reason">Conversion failed: %1$s</string>
+
+    <!-- Library Track Context Menu -->
+    <string name="track_menu_convert">Convert</string>
+    <string name="track_menu_add_to_playlist">Add to playlist</string>
+    <string name="track_menu_favorite_add">Add to favorites</string>
+    <string name="track_menu_favorite_remove">Remove from favorites</string>
 </resources>
