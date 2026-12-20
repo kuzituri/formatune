@@ -1,4 +1,4 @@
-﻿use std::collections::VecDeque;
+use std::collections::VecDeque;
 
 use eframe::egui::{self, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, Vec2};
 use formatune_core::decoder::CHANNEL_WAVE_SAMPLES;
@@ -69,27 +69,37 @@ impl VisualizerState {
     }
 
     pub fn draw_master_scope(&self, ui: &mut egui::Ui, viz: &VizState, height: f32) {
-        let desired = Vec2::new(ui.available_width(), height);
+        let desired = Vec2::new(ui.available_width().max(120.0), height.max(90.0));
         let (rect, _) = ui.allocate_exact_size(desired, Sense::hover());
         let painter = ui.painter_at(rect);
 
         painter.rect(
             rect,
             CornerRadius::same(10),
-            BG_DEEP,
+            Color32::from_rgb(0x0B, 0x0E, 0x17),
             Stroke::new(1.0_f32, BORDER_SUBTLE),
             egui::StrokeKind::Inside,
         );
 
+        // Subtle oscilloscope reticle lines
         let mid_y = rect.center().y;
+        let q1_y = rect.top() + rect.height() * 0.25;
+        let q3_y = rect.top() + rect.height() * 0.75;
+        let grid_col = Color32::from_rgba_unmultiplied(0x52, 0x7A, 0xFF, 22);
+        for y in [q1_y, q3_y] {
+            painter.line_segment(
+                [Pos2::new(rect.left() + 8.0, y), Pos2::new(rect.right() - 8.0, y)],
+                Stroke::new(1.0_f32, grid_col),
+            );
+        }
         painter.line_segment(
             [Pos2::new(rect.left() + 8.0, mid_y), Pos2::new(rect.right() - 8.0, mid_y)],
-            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(0x52, 0x7A, 0xFF, 45)),
+            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(0x52, 0x7A, 0xFF, 52)),
         );
 
         let samples = &viz.waveform;
         if samples.len() >= 2 {
-            let pad_x = 10.0;
+            let pad_x = 12.0;
             let w = (rect.width() - pad_x * 2.0).max(1.0);
             let amp = (rect.height() * 0.42).max(4.0);
             let n = samples.len();
@@ -99,30 +109,44 @@ impl VisualizerState {
                 let y = mid_y - s.clamp(-1.0, 1.0) * amp;
                 pts.push(Pos2::new(x, y));
             }
-            // Subtle glow stroke
             painter.add(egui::Shape::line(
                 pts.clone(),
-                Stroke::new(4.0_f32, Color32::from_rgba_unmultiplied(0x26, 0x56, 0xFF, 55)),
+                Stroke::new(4.5_f32, Color32::from_rgba_unmultiplied(0x26, 0x56, 0xFF, 50)),
             ));
             painter.add(egui::Shape::line(
                 pts,
-                Stroke::new(1.8_f32, ACCENT_COBALT_LIGHT),
+                Stroke::new(2.0_f32, ACCENT_COBALT_LIGHT),
             ));
         }
     }
 
     pub fn draw_spectrum(&mut self, ui: &mut egui::Ui, viz: &VizState, height: f32) {
-        let desired = Vec2::new(ui.available_width(), height);
+        let desired = Vec2::new(ui.available_width().max(120.0), height.max(100.0));
         let (rect, _) = ui.allocate_exact_size(desired, Sense::hover());
         let painter = ui.painter_at(rect);
 
         painter.rect(
             rect,
             CornerRadius::same(10),
-            BG_DEEP,
+            Color32::from_rgb(0x0B, 0x0E, 0x17),
             Stroke::new(1.0_f32, BORDER_SUBTLE),
             egui::StrokeKind::Inside,
         );
+
+        let pad_x = 12.0;
+        let pad_y = 12.0;
+        let usable_w = (rect.width() - pad_x * 2.0).max(1.0);
+        let usable_h = (rect.height() - pad_y * 2.0).max(1.0);
+
+        // Subtle horizontal dB guide lines
+        let grid_col = Color32::from_rgba_unmultiplied(0x52, 0x7A, 0xFF, 20);
+        for frac in [0.25_f32, 0.5, 0.75] {
+            let y = rect.bottom() - pad_y - usable_h * frac;
+            painter.line_segment(
+                [Pos2::new(rect.left() + pad_x, y), Pos2::new(rect.right() - pad_x, y)],
+                Stroke::new(1.0_f32, grid_col),
+            );
+        }
 
         let bands = &viz.spectrum;
         let count = bands.len().max(24);
@@ -130,11 +154,7 @@ impl VisualizerState {
             self.spectrum_peaks.resize(count, 0.0);
         }
 
-        let pad_x = 12.0;
-        let pad_y = 10.0;
-        let usable_w = (rect.width() - pad_x * 2.0).max(1.0);
-        let usable_h = (rect.height() - pad_y * 2.0).max(1.0);
-        let gap = 4.0;
+        let gap = 5.0;
         let bar_w = ((usable_w - gap * (count as f32 - 1.0)) / count as f32).max(2.0);
 
         for i in 0..count {
@@ -143,7 +163,7 @@ impl VisualizerState {
             if raw >= *peak {
                 *peak = raw;
             } else {
-                *peak = (*peak - 0.015).max(0.0);
+                *peak = (*peak - 0.014).max(0.0);
             }
 
             let t = i as f32 / (count.saturating_sub(1).max(1)) as f32;
@@ -196,27 +216,29 @@ impl VisualizerState {
         }
 
         let cols = columns.clamp(1, 4);
-        let spacing = 8.0;
-        let total_w = ui.available_width();
+        let spacing = 10.0;
+        let total_w = (ui.available_width() - 4.0).max(240.0);
         let card_w = ((total_w - spacing * (cols as f32 - 1.0)) / cols as f32).max(160.0);
+        let inner_w = (card_w - 20.0).max(120.0);
         let scope_h = match cols {
-            1 => 96.0,
-            2 => 78.0,
-            3 => 66.0,
-            _ => 56.0,
+            1 => 104.0,
+            2 => 84.0,
+            3 => 72.0,
+            _ => 62.0,
         };
 
-        egui::Grid::new("channel_scopes_grid")
-            .num_columns(cols)
-            .spacing([spacing, spacing])
-            .show(ui, |ui| {
-                for ch in 0..ch_count {
+        for row_start in (0..ch_count).step_by(cols) {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = spacing;
+                for col_offset in 0..cols {
+                    let ch = row_start + col_offset;
+                    if ch >= ch_count {
+                        break;
+                    }
                     let voice = voices.get(ch);
                     let muted = voice.map(|v| v.muted).unwrap_or(false);
                     let solo = voice.map(|v| v.solo).unwrap_or(false);
-                    let name = voice
-                        .map(|v| v.name.as_str())
-                        .unwrap_or("Channel");
+                    let name = voice.map(|v| v.name.as_str()).unwrap_or("Channel");
                     let color = channel_color(ch);
 
                     egui::Frame::new()
@@ -225,106 +247,153 @@ impl VisualizerState {
                             1.0_f32,
                             if solo { ACCENT_CORAL } else { BORDER_SUBTLE },
                         ))
-                        .corner_radius(CornerRadius::same(8))
-                        .inner_margin(egui::Margin::same(8))
+                        .corner_radius(CornerRadius::same(10))
+                        .inner_margin(egui::Margin::same(10))
                         .show(ui, |ui| {
-                            ui.set_width(card_w - 18.0);
-                            ui.horizontal(|ui| {
-                                let label_color = if muted { TEXT_MUTED } else { color };
-                                ui.label(
-                                    egui::RichText::new(format!("{:02} {}", ch + 1, name))
-                                        .strong()
-                                        .size(12.0)
-                                        .color(label_color),
-                                );
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
+                            ui.set_width(inner_w);
+                            ui.vertical(|ui| {
+                                ui.set_width(inner_w);
+
+                                // Header row with fixed width so it never collapses the scope below
+                                ui.allocate_ui_with_layout(
+                                    Vec2::new(inner_w, 22.0),
+                                    egui::Layout::left_to_right(egui::Align::Center),
                                     |ui| {
-                                        if voice.is_some() {
-                                            let s_btn = egui::Button::new(
-                                                egui::RichText::new("S").size(10.5).strong(),
+                                        let label_color = if muted { TEXT_MUTED } else { color };
+                                        ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(format!(
+                                                    "{:02}  {}",
+                                                    ch + 1,
+                                                    name
+                                                ))
+                                                .strong()
+                                                .size(12.0)
+                                                .color(label_color),
                                             )
-                                            .fill(if solo {
-                                                ACCENT_CORAL
-                                            } else {
-                                                BG_DEEP
-                                            })
-                                            .min_size(Vec2::new(22.0, 18.0));
-                                            if ui.add(s_btn).clicked() {
-                                                solo_clicked = Some(ch);
-                                            }
-                                            let m_btn = egui::Button::new(
-                                                egui::RichText::new("M").size(10.5).strong(),
-                                            )
-                                            .fill(if muted {
-                                                ACCENT_COBALT
-                                            } else {
-                                                BG_DEEP
-                                            })
-                                            .min_size(Vec2::new(22.0, 18.0));
-                                            if ui.add(m_btn).clicked() {
-                                                mute_clicked = Some(ch);
-                                            }
-                                        }
+                                            .truncate(),
+                                        );
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                if voice.is_some() {
+                                                    let s_btn = egui::Button::new(
+                                                        egui::RichText::new("S")
+                                                            .size(10.5)
+                                                            .strong()
+                                                            .color(TEXT_PRIMARY),
+                                                    )
+                                                    .fill(if solo {
+                                                        ACCENT_CORAL
+                                                    } else {
+                                                        BG_DEEP
+                                                    })
+                                                    .min_size(Vec2::new(22.0, 20.0));
+                                                    if ui.add(s_btn).clicked() {
+                                                        solo_clicked = Some(ch);
+                                                    }
+                                                    let m_btn = egui::Button::new(
+                                                        egui::RichText::new("M")
+                                                            .size(10.5)
+                                                            .strong()
+                                                            .color(TEXT_PRIMARY),
+                                                    )
+                                                    .fill(if muted {
+                                                        ACCENT_COBALT
+                                                    } else {
+                                                        BG_DEEP
+                                                    })
+                                                    .min_size(Vec2::new(22.0, 20.0));
+                                                    if ui.add(m_btn).clicked() {
+                                                        mute_clicked = Some(ch);
+                                                    }
+                                                }
+                                            },
+                                        );
                                     },
                                 );
+
+                                ui.add_space(4.0);
+
+                                // Waveform viewport with explicit guaranteed width & height
+                                let (rect, resp) = ui.allocate_exact_size(
+                                    Vec2::new(inner_w, scope_h),
+                                    Sense::click(),
+                                );
+                                if resp.clicked() && voice.is_some() {
+                                    mute_clicked = Some(ch);
+                                }
+
+                                let painter = ui.painter_at(rect);
+                                painter.rect_filled(
+                                    rect,
+                                    CornerRadius::same(6),
+                                    Color32::from_rgb(0x0B, 0x0E, 0x17),
+                                );
+                                let mid_y = rect.center().y;
+                                painter.line_segment(
+                                    [Pos2::new(rect.left() + 4.0, mid_y), Pos2::new(rect.right() - 4.0, mid_y)],
+                                    Stroke::new(
+                                        1.0_f32,
+                                        Color32::from_rgba_unmultiplied(255, 255, 255, 20),
+                                    ),
+                                );
+
+                                let start = ch * CHANNEL_WAVE_SAMPLES;
+                                let end = start + CHANNEL_WAVE_SAMPLES;
+                                if ch < viz.channel_count && end <= viz.channel_waveforms.len() {
+                                    let slice = &viz.channel_waveforms[start..end];
+                                    let mut frame_peak = 0.0f32;
+                                    for &s in slice {
+                                        frame_peak = frame_peak.max(s.abs());
+                                    }
+                                    let smoothed = &mut self.scope_peaks[ch];
+                                    if frame_peak > *smoothed {
+                                        *smoothed = *smoothed * 0.45 + frame_peak * 0.55;
+                                    } else {
+                                        *smoothed = (*smoothed * 0.96).max(0.12);
+                                    }
+                                    let gain = (0.85 / smoothed.max(0.12)).min(4.5);
+
+                                    let pad_x = 4.0;
+                                    let w = (rect.width() - pad_x * 2.0).max(1.0);
+                                    let amp = (rect.height() * 0.44).max(2.0);
+                                    let mut pts = Vec::with_capacity(CHANNEL_WAVE_SAMPLES);
+                                    for (i, &s) in slice.iter().enumerate() {
+                                        let x = rect.left()
+                                            + pad_x
+                                            + (i as f32 / (CHANNEL_WAVE_SAMPLES - 1) as f32) * w;
+                                        let y = mid_y - (s * gain).clamp(-1.0, 1.0) * amp;
+                                        pts.push(Pos2::new(x, y));
+                                    }
+                                    let stroke_col = if muted {
+                                        Color32::from_rgba_unmultiplied(150, 160, 180, 55)
+                                    } else {
+                                        color
+                                    };
+                                    if !muted {
+                                        let glow_col = Color32::from_rgba_unmultiplied(
+                                            color.r(),
+                                            color.g(),
+                                            color.b(),
+                                            55,
+                                        );
+                                        painter.add(egui::Shape::line(
+                                            pts.clone(),
+                                            Stroke::new(3.5_f32, glow_col),
+                                        ));
+                                    }
+                                    painter.add(egui::Shape::line(
+                                        pts,
+                                        Stroke::new(1.8_f32, stroke_col),
+                                    ));
+                                }
                             });
-
-                            let (rect, resp) = ui.allocate_exact_size(
-                                Vec2::new(ui.available_width(), scope_h),
-                                Sense::click(),
-                            );
-                            if resp.clicked() && voice.is_some() {
-                                mute_clicked = Some(ch);
-                            }
-
-                            let painter = ui.painter_at(rect);
-                            painter.rect_filled(rect, CornerRadius::same(6), BG_DEEP);
-                            let mid_y = rect.center().y;
-                            painter.line_segment(
-                                [Pos2::new(rect.left(), mid_y), Pos2::new(rect.right(), mid_y)],
-                                Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 18)),
-                            );
-
-                            let start = ch * CHANNEL_WAVE_SAMPLES;
-                            let end = start + CHANNEL_WAVE_SAMPLES;
-                            if ch < viz.channel_count && end <= viz.channel_waveforms.len() {
-                                let slice = &viz.channel_waveforms[start..end];
-                                let mut frame_peak = 0.0f32;
-                                for &s in slice {
-                                    frame_peak = frame_peak.max(s.abs());
-                                }
-                                let smoothed = &mut self.scope_peaks[ch];
-                                if frame_peak > *smoothed {
-                                    *smoothed = *smoothed * 0.45 + frame_peak * 0.55;
-                                } else {
-                                    *smoothed = (*smoothed * 0.96).max(0.12);
-                                }
-                                let gain = (0.85 / smoothed.max(0.12)).min(4.5);
-
-                                let w = rect.width().max(1.0);
-                                let amp = (rect.height() * 0.44).max(2.0);
-                                let mut pts = Vec::with_capacity(CHANNEL_WAVE_SAMPLES);
-                                for (i, &s) in slice.iter().enumerate() {
-                                    let x = rect.left()
-                                        + (i as f32 / (CHANNEL_WAVE_SAMPLES - 1) as f32) * w;
-                                    let y = mid_y - (s * gain).clamp(-1.0, 1.0) * amp;
-                                    pts.push(Pos2::new(x, y));
-                                }
-                                let stroke_col = if muted {
-                                    Color32::from_rgba_unmultiplied(150, 160, 180, 60)
-                                } else {
-                                    color
-                                };
-                                painter.add(egui::Shape::line(pts, Stroke::new(1.6_f32, stroke_col)));
-                            }
                         });
-
-                    if (ch + 1) % cols == 0 {
-                        ui.end_row();
-                    }
                 }
             });
+            ui.add_space(spacing);
+        }
 
         (mute_clicked, solo_clicked)
     }
@@ -342,18 +411,18 @@ impl VisualizerState {
 
         let avail = ui.available_size();
         let total_h = avail.y.max(260.0);
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(avail.x, total_h), Sense::hover());
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(avail.x.max(200.0), total_h), Sense::hover());
         let painter = ui.painter_at(rect);
 
         painter.rect(
             rect,
             CornerRadius::same(10),
-            BG_DEEP,
+            Color32::from_rgb(0x0B, 0x0E, 0x17),
             Stroke::new(1.0_f32, BORDER_SUBTLE),
             egui::StrokeKind::Inside,
         );
 
-        let keyboard_h = 56.0;
+        let keyboard_h = 58.0;
         let roll_rect = Rect::from_min_max(
             Pos2::new(rect.left() + 2.0, rect.top() + 2.0),
             Pos2::new(rect.right() - 2.0, rect.bottom() - keyboard_h),
@@ -387,11 +456,9 @@ impl VisualizerState {
             }
         }
 
-        // Active keys map for keyboard highlight: midi -> Color32
         let mut active_keys: Vec<(i32, Color32)> = Vec::new();
 
         if viz.falling_supported {
-            // Falling Lookahead Piano Roll (MIDI / 2SF / FTM)
             let lookahead_ms = 2400.0f32;
             let roll_h = roll_rect.height().max(1.0);
             let px_per_ms = roll_h / lookahead_ms;
@@ -439,17 +506,12 @@ impl VisualizerState {
                 painter.rect(
                     note_rect,
                     CornerRadius::same(3),
-                    if is_hitting {
-                        brighten(col, 40)
-                    } else {
-                        col
-                    },
+                    if is_hitting { brighten(col, 40) } else { col },
                     Stroke::new(0.8_f32, Color32::from_rgba_unmultiplied(16, 19, 30, 180)),
                     egui::StrokeKind::Inside,
                 );
             }
         } else {
-            // Realtime Pitch History Piano Roll (SPC / PSF / GSF / VGM / NSF / GBS / Tracker)
             let history_len = self.realtime_history.len();
             let row_h = (roll_rect.height() / 180.0).max(1.8);
             for (age_idx, slice) in self.realtime_history.iter().rev().enumerate() {
@@ -525,7 +587,11 @@ impl VisualizerState {
                     egui::Align2::CENTER_CENTER,
                     format!("C{octave}"),
                     FontId::proportional(9.5),
-                    if hit.is_some() { BG_DEEP } else { Color32::from_rgb(0x45, 0x4E, 0x66) },
+                    if hit.is_some() {
+                        BG_DEEP
+                    } else {
+                        Color32::from_rgb(0x45, 0x4E, 0x66)
+                    },
                 );
             }
         }
@@ -550,7 +616,6 @@ impl VisualizerState {
             );
         }
 
-        // Mode badge top-right
         let mode_label = if viz.falling_supported {
             "FALLING LOOKAHEAD"
         } else {

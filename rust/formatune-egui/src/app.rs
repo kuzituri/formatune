@@ -520,11 +520,21 @@ impl FormatuneApp {
 
                 ui.add_space(4.0);
                 let filter_hint = self.t("曲名・拡張子で検索...", "Filter tracks...");
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.library_filter)
-                        .hint_text(filter_hint)
-                        .desired_width(f32::INFINITY),
-                );
+                ui.horizontal(|ui| {
+                    let w = if self.library_filter.is_empty() {
+                        ui.available_width()
+                    } else {
+                        (ui.available_width() - 28.0).max(80.0)
+                    };
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.library_filter)
+                            .hint_text(filter_hint)
+                            .desired_width(w),
+                    );
+                    if !self.library_filter.is_empty() && ui.small_button("×").clicked() {
+                        self.library_filter.clear();
+                    }
+                });
                 ui.add_space(6.0);
 
                 let has_subtracks = self.snapshot.loaded && self.snapshot.subtracks.len() > 1;
@@ -581,16 +591,28 @@ impl FormatuneApp {
                                     .show(ui, |ui| {
                                         ui.set_width(ui.available_width());
                                         ui.horizontal(|ui| {
-                                            ui.label(
-                                                RichText::new(&entry.ext_upper)
-                                                    .monospace()
-                                                    .size(10.0)
-                                                    .color(if selected {
-                                                        ACCENT_CORAL
-                                                    } else {
-                                                        ACCENT_COBALT_LIGHT
-                                                    }),
-                                            );
+                                            let badge_bg = if selected {
+                                                Color32::from_rgba_unmultiplied(0xFF, 0x57, 0x38, 40)
+                                            } else {
+                                                Color32::from_rgba_unmultiplied(0x26, 0x56, 0xFF, 32)
+                                            };
+                                            egui::Frame::new()
+                                                .fill(badge_bg)
+                                                .corner_radius(CornerRadius::same(4))
+                                                .inner_margin(egui::Margin::symmetric(5, 1))
+                                                .show(ui, |ui| {
+                                                    ui.label(
+                                                        RichText::new(&entry.ext_upper)
+                                                            .monospace()
+                                                            .size(9.5)
+                                                            .strong()
+                                                            .color(if selected {
+                                                                ACCENT_CORAL
+                                                            } else {
+                                                                ACCENT_COBALT_LIGHT
+                                                            }),
+                                                    );
+                                                });
                                             ui.add(
                                                 egui::Label::new(
                                                     RichText::new(&entry.display_name)
@@ -598,7 +620,7 @@ impl FormatuneApp {
                                                         .color(if selected {
                                                             TEXT_PRIMARY
                                                         } else {
-                                                            Color32::from_rgb(0xD8, 0xDF, 0xEC)
+                                                            Color32::from_rgb(0xD4, 0xDC, 0xEC)
                                                         }),
                                                 )
                                                 .truncate(),
@@ -720,27 +742,42 @@ impl FormatuneApp {
                     }
 
                     let play_label = if viz.is_playing { "⏸" } else { "▶" };
-                    let play_btn = egui::Button::new(RichText::new(play_label).size(15.0).strong())
-                        .fill(ACCENT_COBALT)
-                        .min_size(Vec2::new(48.0, 30.0));
+                    let play_btn = egui::Button::new(
+                        RichText::new(play_label)
+                            .size(15.0)
+                            .strong()
+                            .color(TEXT_PRIMARY),
+                    )
+                    .fill(ACCENT_COBALT)
+                    .corner_radius(CornerRadius::same(8))
+                    .min_size(Vec2::new(48.0, 30.0));
                     if ui.add_enabled(self.snapshot.loaded, play_btn).clicked() {
                         self.snapshot.is_playing = self.audio.toggle_play_pause();
                     }
 
                     if ui
-                        .add(egui::Button::new("⏭").min_size(Vec2::new(36.0, 30.0)))
+                        .add(
+                            egui::Button::new(RichText::new("⏭").color(TEXT_PRIMARY))
+                                .min_size(Vec2::new(36.0, 30.0)),
+                        )
                         .clicked()
                     {
                         self.play_next();
                     }
 
                     ui.add_space(8.0);
-                    let loop_btn = egui::Button::new(if is_infinite {
+                    let loop_text = if is_infinite {
                         self.t("∞ 無限ループ", "∞ Infinite")
                     } else {
                         self.t("🔁 有限ループ", "🔁 Finite")
-                    })
-                    .fill(if is_infinite { ACCENT_CORAL } else { BG_CARD });
+                    };
+                    let loop_btn = egui::Button::new(
+                        RichText::new(loop_text)
+                            .size(12.0)
+                            .color(if is_infinite { TEXT_PRIMARY } else { TEXT_MUTED }),
+                    )
+                    .fill(if is_infinite { ACCENT_CORAL } else { BG_CARD })
+                    .min_size(Vec2::new(0.0, 30.0));
                     if ui.add(loop_btn).clicked() {
                         self.config.playback.loop_mode = if is_infinite {
                             LoopMode::Finite
@@ -768,13 +805,19 @@ impl FormatuneApp {
                     }
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.style_mut().spacing.slider_width = 110.0;
                         let mut vol_pct = (self.config.master_volume * 100.0).round();
+                        ui.label(
+                            RichText::new(format!("{:3.0}%", vol_pct))
+                                .monospace()
+                                .size(11.5)
+                                .color(TEXT_MUTED),
+                        );
+                        ui.style_mut().spacing.slider_width = 110.0;
                         if ui
                             .add(
                                 egui::Slider::new(&mut vol_pct, 0.0..=150.0)
-                                    .suffix("%")
-                                    .fixed_decimals(0),
+                                    .show_value(false)
+                                    .trailing_fill(true),
                             )
                             .changed()
                         {
@@ -796,28 +839,40 @@ impl FormatuneApp {
                     .inner_margin(egui::Margin::same(14)),
             )
             .show(ctx, |ui| {
-                // Navigation tabs
-                ui.horizontal(|ui| {
-                    let tabs = [
-                        (MainTab::NowPlaying, self.t("プレーヤー", "Now Playing")),
-                        (MainTab::Oscilloscope, self.t("オシロスコープ", "Oscilloscope")),
-                        (MainTab::PianoRoll, self.t("ピアノロール", "Piano Roll")),
-                        (MainTab::MixerDsp, self.t("ミキサー & DSP/EQ", "Mixer & DSP/EQ")),
-                        (MainTab::Settings, self.t("設定", "Settings")),
-                    ];
-                    for (tab, label) in tabs {
-                        let selected = self.active_tab == tab;
-                        let btn = egui::Button::new(
-                            RichText::new(label)
-                                .strong()
-                                .color(if selected { TEXT_PRIMARY } else { TEXT_MUTED }),
-                        )
-                        .fill(if selected { ACCENT_COBALT } else { BG_CARD });
-                        if ui.add(btn).clicked() {
-                            self.active_tab = tab;
-                        }
-                    }
-                });
+                // Navigation tabs in a sleek pill bar
+                egui::Frame::new()
+                    .fill(BG_SURFACE)
+                    .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(egui::Margin::same(4))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            let tabs = [
+                                (MainTab::NowPlaying, self.t("プレーヤー", "Now Playing")),
+                                (MainTab::Oscilloscope, self.t("オシロスコープ", "Oscilloscope")),
+                                (MainTab::PianoRoll, self.t("ピアノロール", "Piano Roll")),
+                                (MainTab::MixerDsp, self.t("ミキサー & DSP/EQ", "Mixer & DSP/EQ")),
+                                (MainTab::Settings, self.t("設定", "Settings")),
+                            ];
+                            for (tab, label) in tabs {
+                                let selected = self.active_tab == tab;
+                                let btn = egui::Button::new(
+                                    RichText::new(label)
+                                        .size(12.5)
+                                        .strong()
+                                        .color(if selected { TEXT_PRIMARY } else { TEXT_MUTED }),
+                                )
+                                .fill(if selected { ACCENT_COBALT } else { Color32::TRANSPARENT })
+                                .stroke(Stroke::NONE)
+                                .corner_radius(CornerRadius::same(7))
+                                .min_size(Vec2::new(0.0, 28.0));
+                                if ui.add(btn).clicked() {
+                                    self.active_tab = tab;
+                                }
+                            }
+                        });
+                    });
 
                 ui.add_space(10.0);
 
@@ -931,23 +986,27 @@ impl FormatuneApp {
                     }
                 });
 
+            let remaining_h = (ui.available_height() - 68.0).max(240.0);
+            let scope_h = (remaining_h * 0.46).clamp(120.0, 240.0);
+            let spec_h = (remaining_h * 0.54).clamp(140.0, 280.0);
+
             ui.add_space(12.0);
             ui.label(
                 RichText::new(self.t("マスター波形オシロスコープ", "Master Waveform Oscilloscope"))
                     .strong()
-                    .size(13.0)
+                    .size(12.5)
                     .color(TEXT_MUTED),
             );
-            self.viz_state.draw_master_scope(ui, viz, 145.0);
+            self.viz_state.draw_master_scope(ui, viz, scope_h);
 
             ui.add_space(12.0);
             ui.label(
                 RichText::new(self.t("24バンド・スペクトラムアナライザー", "24-Band Spectrum Analyzer"))
                     .strong()
-                    .size(13.0)
+                    .size(12.5)
                     .color(TEXT_MUTED),
             );
-            self.viz_state.draw_spectrum(ui, viz, 165.0);
+            self.viz_state.draw_spectrum(ui, viz, spec_h);
         });
     }
 
