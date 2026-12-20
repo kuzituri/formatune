@@ -17,6 +17,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Memory
@@ -63,61 +65,73 @@ private enum class DecoderPluginId(
     val titleRes: Int,
     val formatsSubtitle: String,
     val searchKeywords: String,
+    val formats: List<String>,
 ) {
     GME(
         titleRes = R.string.settings_gme_header,
         formatsSubtitle = "SPC / NSF / NSFE / GBS / VGM / VGZ / HES / AY / GYM / KSS / SAP",
         searchKeywords = "gme libgme spc nsf nsfe gbs vgm vgz hes ay gym kss sap snes nes famicom gameboy",
+        formats = listOf("SPC", "NSF", "NSFE", "GBS", "VGM", "VGZ", "HES", "AY", "GYM", "KSS", "SAP"),
     ),
     VGMSTREAM(
         titleRes = R.string.settings_vgmstream_header,
         formatsSubtitle = "FSB / SVS / PSH / BRSTM / BCSTM / BFSTM / ADX / HCA / DSP / VAG / XA / WAV / OGG / WEM / SCD",
         searchKeywords = "vgmstream fsb fsb4 fsb5 svs psh brstm bcstm bfstm adx hca dsp idsp vag xa wav ogg vorbis wem scd awb msf str aix genh hps ast rsd rwsd atrac at3 xma",
+        formats = listOf("FSB", "SVS", "PSH", "BRSTM", "BCSTM", "BFSTM", "ADX", "HCA", "DSP", "IDSP", "VAG", "XA", "WAV", "OGG", "WEM", "SCD", "AWB", "MSF", "STR", "AIX", "HPS", "AST", "RSD"),
     ),
     FFMPEG(
         titleRes = R.string.settings_ffmpeg_header,
         formatsSubtitle = "FLAC / MP3 / M4A / AAC / ALAC / Opus / WMA / AIFF / CAF / APE / WV / TTA / TAK",
         searchKeywords = "ffmpeg flac fla mp3 mp2 mp1 m4a m4b mp4 aac alac opus oga spx wma aiff aif aifc caf ape wv wavpack tta tak mpc mka webm ac3 eac3 dts",
+        formats = listOf("FLAC", "MP3", "M4A", "AAC", "ALAC", "OPUS", "WMA", "AIFF", "CAF", "APE", "WV", "TTA", "TAK", "MPC", "MKA", "AC3", "DTS"),
     ),
     XMP(
         titleRes = R.string.settings_xmp_header,
         formatsSubtitle = "MOD / XM / S3M / IT / STM / MTM / UMX / 669 / FAR / OKT / MED",
         searchKeywords = "xmp libxmp tracker mod xm s3m it stm mtm umx 669 far okt med amiga",
+        formats = listOf("MOD", "XM", "S3M", "IT", "STM", "MTM", "UMX", "669", "FAR", "OKT", "MED"),
     ),
     OPENMPT(
         titleRes = R.string.settings_openmpt_header,
         formatsSubtitle = "MPTM / MOD / XM / S3M / IT / MO3 / J2B / PTM / PSM / DBM",
         searchKeywords = "openmpt libopenmpt mptm mod xm s3m it mo3 j2b ptm psm dbm tracker module",
+        formats = listOf("MPTM", "MOD", "XM", "S3M", "IT", "MO3", "J2B", "PTM", "PSM", "DBM"),
     ),
     FTM(
         titleRes = R.string.settings_ftm_header,
         formatsSubtitle = "FTM / 0CC / DNM (2A03 + VRC6 / VRC7 / FDS / MMC5 / N163 / S5B)",
         searchKeywords = "famitracker ftm 0cc dnm 2a03 vrc6 vrc7 fds mmc5 n163 s5b nes",
+        formats = listOf("FTM", "0CC", "DNM"),
     ),
     GSF(
         titleRes = R.string.settings_gsf_header,
         formatsSubtitle = "GSF / MINIGSF (Game Boy Advance)",
         searchKeywords = "viogsf gsf minigsf gsflib gba gameboy advance",
+        formats = listOf("GSF", "MINIGSF"),
     ),
     TWOSF(
         titleRes = R.string.settings_twosf_header,
         formatsSubtitle = "2SF / MINI2SF (Nintendo DS)",
         searchKeywords = "vio2sf 2sf mini2sf 2sflib nds ds nintendo",
+        formats = listOf("2SF", "MINI2SF"),
     ),
     USF(
         titleRes = R.string.settings_usf_header,
         formatsSubtitle = "USF / MINIUSF (Nintendo 64)",
         searchKeywords = "lazyusf2 usf miniusf usflib n64 nintendo64",
+        formats = listOf("USF", "MINIUSF"),
     ),
     PSF(
         titleRes = R.string.settings_psf_header,
         formatsSubtitle = "PSF / MINIPSF / PSF2 / MINIPSF2 (PlayStation 1 & 2)",
         searchKeywords = "psf minipsf psflib psf2 minipsf2 psf2lib ps1 ps2 playstation sexypsf aopsf highly experimental bios hebios",
+        formats = listOf("PSF", "PSF2", "MINIPSF", "MINIPSF2"),
     ),
     MIDI(
         titleRes = R.string.settings_midi_header,
         formatsSubtitle = "MID / MIDI / RMI / SF2 SoundFont",
         searchKeywords = "midi mid rmi sf2 soundfont rustysynth",
+        formats = listOf("MIDI", "MID", "RMI"),
     ),
     ;
 
@@ -151,6 +165,7 @@ fun SettingsScreen(
 ) {
     var selectedPluginName by rememberSaveable { mutableStateOf<String?>(null) }
     var showDspDisplayPage by rememberSaveable { mutableStateOf(false) }
+    var showFormatVolumePage by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     val selectedPlugin = selectedPluginName?.let { name ->
         DecoderPluginId.entries.firstOrNull { it.name == name }
@@ -159,6 +174,7 @@ fun SettingsScreen(
     fun navigateBack() {
         when {
             selectedPlugin != null -> selectedPluginName = null
+            showFormatVolumePage -> showFormatVolumePage = false
             showDspDisplayPage -> showDspDisplayPage = false
             else -> onClose()
         }
@@ -181,6 +197,7 @@ fun SettingsScreen(
                     Text(
                         text = when {
                             selectedPlugin != null -> stringResource(selectedPlugin.titleRes)
+                            showFormatVolumePage -> stringResource(R.string.settings_format_volume_header)
                             showDspDisplayPage -> stringResource(R.string.settings_controls_visibility_header)
                             else -> stringResource(R.string.settings_title)
                         },
@@ -209,6 +226,15 @@ fun SettingsScreen(
                         .padding(innerPadding),
                 )
             }
+            showFormatVolumePage -> {
+                FormatVolumeSettingsContent(
+                    snapshot = snapshot,
+                    onUpdateDecoderSettings = onUpdateDecoderSettings,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding),
+                )
+            }
             showDspDisplayPage -> {
                 DspDisplaySettingsContent(
                     controlsVisibility = controlsVisibility,
@@ -227,6 +253,7 @@ fun SettingsScreen(
                     onSearchQueryChange = { searchQuery = it },
                     onThemeModeChange = onThemeModeChange,
                     onOpenDspDisplaySettings = { showDspDisplayPage = true },
+                    onOpenFormatVolumeSettings = { showFormatVolumePage = true },
                     onSelectPlugin = { selectedPluginName = it.name },
                     modifier = Modifier
                         .fillMaxSize()
@@ -246,6 +273,7 @@ private fun SettingsOverviewContent(
     onSearchQueryChange: (String) -> Unit,
     onThemeModeChange: (AppThemeMode) -> Unit,
     onOpenDspDisplaySettings: () -> Unit,
+    onOpenFormatVolumeSettings: () -> Unit,
     onSelectPlugin: (DecoderPluginId) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -354,6 +382,66 @@ private fun SettingsOverviewContent(
                     text = "$enabledDspPanels/3",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        }
+
+        // Per-Format Volume menu item (opens dedicated page)
+        val customizedFormatCount = ds.formatVolumes.size
+        ElevatedCard(
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.elevatedCardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            ),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onOpenFormatVolumeSettings)
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(22.dp),
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.settings_format_volume_header),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = stringResource(R.string.settings_format_volume_desc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Text(
+                    text = if (customizedFormatCount > 0) {
+                        stringResource(R.string.settings_format_volume_customized_count, customizedFormatCount)
+                    } else {
+                        stringResource(R.string.settings_format_volume_default_badge)
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (customizedFormatCount > 0) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
                     fontWeight = FontWeight.SemiBold,
                 )
                 Icon(
@@ -874,6 +962,289 @@ private fun PluginDetailContent(
                             volume = ds.midiVolume,
                             onVolumeChange = { onUpdateDecoderSettings(ds.copy(midiVolume = it)) },
                         )
+                    }
+                }
+            }
+        }
+
+        // Per-format volume overrides for this plugin's formats
+        ElevatedCard(
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.elevatedCardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            ),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.settings_format_volume_header),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = stringResource(R.string.settings_format_volume_note),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                plugin.formats.forEachIndexed { idx, fmt ->
+                    FormatVolumeRow(
+                        formatKey = fmt,
+                        volume = ds.volumeForFormat(fmt),
+                        onVolumeChange = { newVol ->
+                            onUpdateDecoderSettings(ds.withFormatVolume(fmt, newVol))
+                        },
+                    )
+                    if (idx < plugin.formats.lastIndex) {
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FormatVolumeRow(
+    formatKey: String,
+    volume: Float,
+    onVolumeChange: (Float) -> Unit,
+    labelOverride: String? = null,
+) {
+    val clamped = volume.coerceIn(0f, 2f)
+    val percent = (clamped * 100f).roundToInt()
+    val isCustomized = percent != 100
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = labelOverride ?: formatKey,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = if (isCustomized) FontWeight.SemiBold else FontWeight.Medium,
+                color = if (isCustomized) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                },
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                if (isCustomized) {
+                    TextButton(
+                        onClick = { onVolumeChange(1.0f) },
+                        modifier = Modifier.padding(0.dp),
+                    ) {
+                        Text("100%", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+                Text(
+                    text = "$percent%",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (isCustomized) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+        Slider(
+            value = clamped,
+            onValueChange = { raw ->
+                val snapped = (raw * 20f).roundToInt() / 20f
+                onVolumeChange(snapped.coerceIn(0f, 2f))
+            },
+            valueRange = 0f..2f,
+        )
+    }
+}
+
+@Composable
+private fun FormatVolumeSettingsContent(
+    snapshot: EngineSnapshot,
+    onUpdateDecoderSettings: (DecoderSettings) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val ds = snapshot.config.decoderSettings
+    var formatSearch by rememberSaveable { mutableStateOf("") }
+    var addedCustomFormats by rememberSaveable { mutableStateOf(listOf<String>()) }
+
+    val presetFormats = linkedSetOf<String>().apply {
+        DecoderPluginId.entries.forEach { plugin -> addAll(plugin.formats) }
+    }
+    val allFormats = linkedSetOf<String>().apply {
+        addAll(ds.formatVolumes.keys.map { it.uppercase() }.sorted())
+        addAll(addedCustomFormats)
+        addAll(presetFormats)
+    }.toList()
+
+    val trimmedQuery = formatSearch.trim().trimStart('.').uppercase()
+    val filteredFormats = if (trimmedQuery.isEmpty()) {
+        allFormats
+    } else {
+        allFormats.filter { it.contains(trimmedQuery) }
+    }
+    val canAddCustom = trimmedQuery.length in 1..12 &&
+        trimmedQuery.all { it.isLetterOrDigit() || it == '_' || it == '-' } &&
+        !allFormats.contains(trimmedQuery)
+
+    val currentFormat = snapshot.metadata.format.trim().uppercase()
+        .takeIf { it.isNotEmpty() && it != "DEMO" }
+
+    Column(
+        modifier = modifier
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(
+            text = stringResource(R.string.settings_format_volume_note),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 4.dp),
+        )
+
+        if (currentFormat != null) {
+            ElevatedCard(
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.elevatedCardColors(
+                    containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+                ),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    FormatVolumeRow(
+                        formatKey = currentFormat,
+                        labelOverride = stringResource(R.string.settings_format_volume_now_playing, currentFormat),
+                        volume = ds.volumeForFormat(currentFormat),
+                        onVolumeChange = { newVol ->
+                            onUpdateDecoderSettings(ds.withFormatVolume(currentFormat, newVol))
+                        },
+                    )
+                }
+            }
+        }
+
+        OutlinedTextField(
+            value = formatSearch,
+            onValueChange = { formatSearch = it },
+            singleLine = true,
+            shape = RoundedCornerShape(16.dp),
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Rounded.Search,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            },
+            trailingIcon = {
+                if (formatSearch.isNotEmpty()) {
+                    IconButton(onClick = { formatSearch = "" }) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = stringResource(R.string.cd_clear_search),
+                        )
+                    }
+                }
+            },
+            placeholder = {
+                Text(
+                    text = stringResource(R.string.settings_format_volume_search_placeholder),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            },
+            modifier = Modifier.fillMaxWidth(),
+        )
+
+        if (ds.formatVolumes.isNotEmpty()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                TextButton(
+                    onClick = {
+                        onUpdateDecoderSettings(ds.copy(formatVolumes = emptyMap()))
+                    },
+                ) {
+                    Text(stringResource(R.string.settings_format_volume_reset_all))
+                }
+            }
+        }
+
+        if (canAddCustom) {
+            FilledTonalButton(
+                onClick = {
+                    addedCustomFormats = listOf(trimmedQuery) + addedCustomFormats
+                    onUpdateDecoderSettings(ds.withFormatVolume(trimmedQuery, 1.0f))
+                    formatSearch = trimmedQuery
+                },
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Add,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = stringResource(R.string.settings_format_volume_add_custom, trimmedQuery),
+                    modifier = Modifier.padding(start = 6.dp),
+                )
+            }
+        }
+
+        if (filteredFormats.isEmpty()) {
+            Text(
+                text = stringResource(R.string.settings_format_volume_no_results),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(vertical = 12.dp, horizontal = 4.dp),
+            )
+        } else {
+            ElevatedCard(
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.elevatedCardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                ),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    filteredFormats.forEachIndexed { idx, fmt ->
+                        FormatVolumeRow(
+                            formatKey = fmt,
+                            volume = ds.volumeForFormat(fmt),
+                            onVolumeChange = { newVol ->
+                                onUpdateDecoderSettings(ds.withFormatVolume(fmt, newVol))
+                            },
+                        )
+                        if (idx < filteredFormats.lastIndex) {
+                            HorizontalDivider(
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                            )
+                        }
                     }
                 }
             }

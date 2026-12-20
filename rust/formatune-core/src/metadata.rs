@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::dsp::eq::EqConfig;
@@ -132,6 +134,9 @@ pub struct DecoderSettings {
     pub midi_volume: f32,
     #[serde(default = "default_volume")]
     pub ffmpeg_volume: f32,
+    /// Per-format output gain multipliers (0.0..=2.0, default 1.0), keyed by uppercase format/extension (e.g. "SPC", "NSF", "MP3").
+    #[serde(default)]
+    pub format_volumes: BTreeMap<String, f32>,
 }
 
 fn default_true() -> bool {
@@ -181,6 +186,7 @@ impl Default for DecoderSettings {
             psf_volume: 1.0,
             midi_volume: 1.0,
             ffmpeg_volume: 1.0,
+            format_volumes: BTreeMap::new(),
         }
     }
 }

@@ -629,7 +629,19 @@ impl FormatuneEngine {
         self.reconfigure_loop_fade();
     }
 
-    pub fn set_decoder_settings(&mut self, settings: DecoderSettings) {
+    pub fn set_decoder_settings(&mut self, mut settings: DecoderSettings) {
+        settings.format_volumes = settings
+            .format_volumes
+            .into_iter()
+            .filter_map(|(k, v)| {
+                let key = k.trim().trim_start_matches('.').to_ascii_uppercase();
+                if key.is_empty() || !v.is_finite() {
+                    None
+                } else {
+                    Some((key, v.clamp(0.0, 2.0)))
+                }
+            })
+            .collect();
         self.config.decoder_settings = settings;
         if let Some(dec) = self.decoder.as_mut() {
             dec.apply_decoder_settings(&self.config.decoder_settings);
@@ -698,6 +710,60 @@ impl FormatuneEngine {
         }
     }
 
+    fn active_format_volume(&self) -> f32 {
+        let map = &self.config.decoder_settings.format_volumes;
+        if map.is_empty() {
+            return 1.0;
+        }
+        let lookup = |key: &str| -> Option<f32> {
+            if key.is_empty() {
+                return None;
+            }
+            map.get(key)
+                .copied()
+                .filter(|v| v.is_finite())
+                .map(|v| v.clamp(0.0, 2.0))
+        };
+
+        let ext_key = self
+            .file_name
+            .rsplit_once('.')
+            .map(|(_, ext)| ext.trim().to_ascii_uppercase())
+            .unwrap_or_default();
+        if let Some(v) = lookup(&ext_key) {
+            return v;
+        }
+
+        let meta_key = self.current_metadata.format.trim().to_ascii_uppercase();
+        if let Some(v) = lookup(&meta_key) {
+            return v;
+        }
+
+        let alias = match ext_key.as_str() {
+            "MINIPSF" => "PSF",
+            "MINIPSF2" => "PSF2",
+            "MINIGSF" => "GSF",
+            "MINI2SF" => "2SF",
+            "MINIUSF" => "USF",
+            "MID" | "RMI" | "SMF" => "MIDI",
+            "FLA" => "FLAC",
+            "M4B" => "M4A",
+            "AIF" | "AIFC" => "AIFF",
+            "OGA" => "OGG",
+            "MP2" | "MP1" => "MP3",
+            "0CC" | "DNM" => "FTM",
+            _ => "",
+        };
+        if let Some(v) = lookup(alias) {
+            return v;
+        }
+        1.0
+    }
+
+    fn active_output_gain(&self) -> f32 {
+        self.active_decoder_volume() * self.active_format_volume()
+    }
+
     // --- Audio Render ---
 
     /// Renders stereo interleaved 16-bit PCM into `out` and updates visualization buffers.
@@ -714,7 +780,7 @@ impl FormatuneEngine {
             return RenderStatus::Paused;
         }
         let semitones = self.effective_semitones();
-        let decoder_gain = self.active_decoder_volume();
+        let decoder_gain = self.active_output_gain();
         let supports_indep = self
             .decoder
             .as_ref()
@@ -1126,6 +1192,46 @@ mod tests {
         let mut pcm_zero = vec![0i16; 1024];
         engine.render_pcm(&mut pcm_zero);
         assert!(pcm_zero.iter().all(|&s| s == 0), "0.0 volume should produce silence");
+    }
+
+    #[test]
+    fn format_volume_scales_and_combines_with_decoder_volume() {
+        let mut engine = FormatuneEngine::new(44_100);
+        engine.load_demo().unwrap();
+        engine.decoder_kind = DecoderKind::Gme;
+        engine.file_name = "boss_theme.spc".to_string();
+        engine.current_metadata.format = "SPC".to_string();
+
+        // Normalize lowercase key and verify multiplicative gain (plugin 0.5 * format 2.0 = 1.0)
+        let mut settings = DecoderSettings::default();
+        settings.gme_volume = 0.5;
+        settings.format_volumes.insert("spc".to_string(), 2.0);
+        engine.set_decoder_settings(settings);
+        assert!((engine.active_format_volume() - 2.0).abs() < 1e-5);
+        assert!((engine.active_output_gain() - 1.0).abs() < 1e-5);
+
+        // Format-only mute produces silence even when plugin volume is 1.0
+        let mut mute_fmt = DecoderSettings::default();
+        mute_fmt.format_volumes.insert("SPC".to_string(), 0.0);
+        engine.set_decoder_settings(mute_fmt);
+        let mut pcm_zero = vec![0i16; 1024];
+        engine.render_pcm(&mut pcm_zero);
+        assert!(pcm_zero.iter().all(|&s| s == 0), "0.0 format volume should produce silence");
+
+        // Alias resolution (MINIPSF -> PSF)
+        engine.file_name = "track.minipsf".to_string();
+        engine.current_metadata.format = "PSF".to_string();
+        let mut psf_settings = DecoderSettings::default();
+        psf_settings.format_volumes.insert("PSF".to_string(), 1.5);
+        engine.set_decoder_settings(psf_settings);
+        assert!((engine.active_format_volume() - 1.5).abs() < 1e-5);
+
+        // Exact extension takes precedence over canonical metadata format
+        let mut exact_settings = DecoderSettings::default();
+        exact_settings.format_volumes.insert("PSF".to_string(), 1.5);
+        exact_settings.format_volumes.insert("MINIPSF".to_string(), 0.75);
+        engine.set_decoder_settings(exact_settings);
+        assert!((engine.active_format_volume() - 0.75).abs() < 1e-5);
     }
 
     #[test]

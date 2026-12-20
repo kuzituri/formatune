@@ -147,6 +147,16 @@
     <string name="settings_search_no_results">一致するプラグインが見つかりません</string>
     <string name="cd_back">戻る</string>
     <string name="settings_decoder_volume">デコーダー出力音量</string>
+    <string name="settings_format_volume_header">フォーマット別音量</string>
+    <string name="settings_format_volume_desc">SPC・NSF・MP3 などフォーマットごとに再生音量を個別に調整します</string>
+    <string name="settings_format_volume_note" formatted="false">プラグイン別音量と乗算されます（例: プラグイン 80% × フォーマット 125% = 100%）。100% にするとプラグイン別音量のみが適用されます。</string>
+    <string name="settings_format_volume_customized_count">%1$d件設定中</string>
+    <string name="settings_format_volume_default_badge">標準</string>
+    <string name="settings_format_volume_now_playing">再生中のフォーマット (%1$s)</string>
+    <string name="settings_format_volume_search_placeholder">フォーマット名で検索 (例: SPC, NSF, MP3, BRSTM)</string>
+    <string name="settings_format_volume_reset_all">すべて 100% にリセット</string>
+    <string name="settings_format_volume_add_custom">カスタム拡張子「%1$s」を追加して調整</string>
+    <string name="settings_format_volume_no_results">一致するフォーマットが見つかりません</string>
     <string name="settings_openmpt_header">OpenMPT (MPTM / モジュール)</string>
     <string name="settings_ftm_header">FamiTracker (FTM / 0CC)</string>
     <string name="settings_ffmpeg_header">FFmpeg オーディオ (FLAC / MP3 / M4A / Opus)</string>

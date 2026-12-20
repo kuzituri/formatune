@@ -66,7 +66,27 @@ data class DecoderSettings(
     val psfVolume: Float = 1.0f,
     val midiVolume: Float = 1.0f,
     val ffmpegVolume: Float = 1.0f,
-)
+    val formatVolumes: Map<String, Float> = emptyMap(),
+) {
+    fun volumeForFormat(formatKey: String): Float {
+        val key = formatKey.trim().trimStart('.').uppercase()
+        if (key.isEmpty()) return 1.0f
+        return formatVolumes[key]?.takeIf { it.isFinite() }?.coerceIn(0f, 2f) ?: 1.0f
+    }
+
+    fun withFormatVolume(formatKey: String, volume: Float): DecoderSettings {
+        val key = formatKey.trim().trimStart('.').uppercase()
+        if (key.isEmpty()) return this
+        val clamped = if (volume.isFinite()) volume.coerceIn(0f, 2f) else 1.0f
+        val next = formatVolumes.toMutableMap()
+        if (kotlin.math.abs(clamped - 1.0f) < 0.005f) {
+            next.remove(key)
+        } else {
+            next[key] = clamped
+        }
+        return copy(formatVolumes = next)
+    }
+}
 
 @Serializable
 data class EqConfig(

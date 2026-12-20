@@ -147,6 +147,16 @@
     <string name="settings_search_no_results">No matching plugins found</string>
     <string name="cd_back">Back</string>
     <string name="settings_decoder_volume">Decoder Output Volume</string>
+    <string name="settings_format_volume_header">Per-Format Volume</string>
+    <string name="settings_format_volume_desc">Adjust playback volume individually per audio format</string>
+    <string name="settings_format_volume_note" formatted="false">Multiplies with the plugin volume (e.g. Plugin 80% × Format 125% = 100%). Reset to 100% to follow the plugin volume only.</string>
+    <string name="settings_format_volume_customized_count">%1$d custom</string>
+    <string name="settings_format_volume_default_badge">Default</string>
+    <string name="settings_format_volume_now_playing">Now Playing Format (%1$s)</string>
+    <string name="settings_format_volume_search_placeholder">Search format (e.g. SPC, NSF, MP3, BRSTM)</string>
+    <string name="settings_format_volume_reset_all">Reset All to 100%</string>
+    <string name="settings_format_volume_add_custom">Add custom format \"%1$s\"</string>
+    <string name="settings_format_volume_no_results">No matching formats found</string>
     <string name="settings_openmpt_header">OpenMPT (MPTM / Modules)</string>
     <string name="settings_ftm_header">FamiTracker (FTM / 0CC)</string>
     <string name="settings_ffmpeg_header">FFmpeg Audio (FLAC / MP3 / M4A / Opus)</string>
