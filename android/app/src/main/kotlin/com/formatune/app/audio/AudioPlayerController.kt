@@ -1783,7 +1783,7 @@ object AudioPlayerController {
                         Triple(b, emptyMap(), false)
                     }
                     is LibraryItem.Source.ContentUri -> {
-                        val b = appContext.contentResolver.openInputStream(Uri.parse(src.uri))
+                        val b = appContext.contentResolver.openInputStream(src.uri)
                             ?.use { it.readBytes() }
                             ?: throw IllegalStateException("Cannot read source audio file")
                         val ext = item.fileName.substringAfterLast('.', "").lowercase()

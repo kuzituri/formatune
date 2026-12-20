@@ -380,6 +380,7 @@ fn encode_mp3<F: FnMut(f32) -> bool>(
         title,
         artist,
         album,
+        album_art: &[],
         year: &[],
         comment: b"Exported by Formatune",
     });

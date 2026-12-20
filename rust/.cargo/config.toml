@@ -1,0 +1,4 @@
+[env]
+# Work around Clang 21 + ld.lld R_X86_64_PC32 relocation error against __cpu_model
+# in mp3lame-sys util.c (has_AVX2 -> __builtin_cpu_supports) on x86_64-linux-android.
+CFLAGS_x86_64_linux_android = "-fPIC -D__builtin_cpu_supports(x)=0"

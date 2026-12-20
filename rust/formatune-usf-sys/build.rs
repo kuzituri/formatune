@@ -83,6 +83,9 @@ fn main() {
         build
             .define("WIN32", None)
             .define("_CRT_SECURE_NO_WARNINGS", None);
+        if target_arch == "x86_64" {
+            build.file(manifest_dir.join("msvc_x64_shim.c"));
+        }
     } else {
         build.flag("-Wno-implicit-function-declaration");
         build.flag("-Wno-incompatible-pointer-types");
