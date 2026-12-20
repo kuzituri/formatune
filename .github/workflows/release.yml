@@ -130,6 +130,7 @@ jobs:
           chmod +x ./gradlew
           ./gradlew assembleRelease \
             -PenableAbiSplits=true \
+            -PisBeta="${{ contains(steps.meta.outputs.tag, '-') }}" \
             -PversionName="${{ steps.meta.outputs.version_name }}" \
             -PversionCode="${{ steps.meta.outputs.version_code }}" \
             --no-daemon

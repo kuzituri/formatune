@@ -12,9 +12,13 @@ android {
 
   val overrideVersionCode = (findProperty("versionCode") as? String)?.toIntOrNull()
   val overrideVersionName = (findProperty("versionName") as? String)?.takeIf { it.isNotBlank() }
+  val isBetaRelease =
+    (findProperty("isBeta") as? String)?.toBoolean() == true ||
+      (overrideVersionName?.contains('-') == true)
 
   defaultConfig {
-    applicationId = "com.formatune.app"
+    applicationId = if (isBetaRelease) "com.formatune.app.beta" else "com.formatune.app"
+    manifestPlaceholders["appLabel"] = if (isBetaRelease) "Formatune Beta" else "Formatune"
     minSdk = 26
     targetSdk = 36
     versionCode = overrideVersionCode ?: 2
@@ -62,6 +66,10 @@ android {
   }
 
   buildTypes {
+    debug {
+      applicationIdSuffix = ".debug"
+      manifestPlaceholders["appLabel"] = "Formatune Debug"
+    }
     release {
       isMinifyEnabled = false
       signingConfig =
