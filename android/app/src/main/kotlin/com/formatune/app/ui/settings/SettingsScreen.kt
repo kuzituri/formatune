@@ -155,9 +155,11 @@ private enum class DecoderPluginId(
 fun SettingsScreen(
     snapshot: EngineSnapshot,
     themeMode: AppThemeMode,
+    languageMode: AppLanguageMode,
     controlsVisibility: ControlsVisibility,
     onClose: () -> Unit,
     onThemeModeChange: (AppThemeMode) -> Unit,
+    onLanguageModeChange: (AppLanguageMode) -> Unit,
     onUpdateControlsVisibility: (ControlsVisibility) -> Unit,
     onUpdateDecoderSettings: (DecoderSettings) -> Unit,
     onOpenBiosPicker: () -> Unit,
@@ -248,10 +250,12 @@ fun SettingsScreen(
                 SettingsOverviewContent(
                     snapshot = snapshot,
                     themeMode = themeMode,
+                    languageMode = languageMode,
                     controlsVisibility = controlsVisibility,
                     searchQuery = searchQuery,
                     onSearchQueryChange = { searchQuery = it },
                     onThemeModeChange = onThemeModeChange,
+                    onLanguageModeChange = onLanguageModeChange,
                     onOpenDspDisplaySettings = { showDspDisplayPage = true },
                     onOpenFormatVolumeSettings = { showFormatVolumePage = true },
                     onSelectPlugin = { selectedPluginName = it.name },
@@ -268,10 +272,12 @@ fun SettingsScreen(
 private fun SettingsOverviewContent(
     snapshot: EngineSnapshot,
     themeMode: AppThemeMode,
+    languageMode: AppLanguageMode,
     controlsVisibility: ControlsVisibility,
     searchQuery: String,
     onSearchQueryChange: (String) -> Unit,
     onThemeModeChange: (AppThemeMode) -> Unit,
+    onLanguageModeChange: (AppLanguageMode) -> Unit,
     onOpenDspDisplaySettings: () -> Unit,
     onOpenFormatVolumeSettings: () -> Unit,
     onSelectPlugin: (DecoderPluginId) -> Unit,
@@ -330,6 +336,46 @@ private fun SettingsOverviewContent(
                         FilterChip(
                             selected = themeMode == mode,
                             onClick = { onThemeModeChange(mode) },
+                            label = { Text(stringResource(labelRes), maxLines = 1, softWrap = false) },
+                        )
+                    }
+                }
+            }
+        }
+
+        // Language
+        ElevatedCard(
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.elevatedCardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            ),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.settings_language_header),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = stringResource(R.string.settings_language_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    listOf(
+                        AppLanguageMode.SYSTEM to R.string.settings_language_system,
+                        AppLanguageMode.JAPANESE to R.string.settings_language_japanese,
+                        AppLanguageMode.ENGLISH to R.string.settings_language_english,
+                    ).forEach { (mode, labelRes) ->
+                        FilterChip(
+                            selected = languageMode == mode,
+                            onClick = { onLanguageModeChange(mode) },
                             label = { Text(stringResource(labelRes), maxLines = 1, softWrap = false) },
                         )
                     }

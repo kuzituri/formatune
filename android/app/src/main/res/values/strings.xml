@@ -165,6 +165,11 @@
     <string name="settings_theme_system">System</string>
     <string name="settings_theme_light">Light</string>
     <string name="settings_theme_dark">Dark</string>
+    <string name="settings_language_header">Language</string>
+    <string name="settings_language_desc">Choose the display language for Formatune</string>
+    <string name="settings_language_system">System</string>
+    <string name="settings_language_japanese">日本語</string>
+    <string name="settings_language_english">English</string>
     <string name="settings_gme_header">GME (SPC / NSF / GBS / VGM)</string>
     <string name="settings_gme_accuracy">High-Accuracy Synthesis</string>
     <string name="settings_gme_accuracy_desc">Higher precision SPC700 / NES chip emulation</string>

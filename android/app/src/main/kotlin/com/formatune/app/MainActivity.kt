@@ -1,6 +1,7 @@
 package com.formatune.app
 
 import android.Manifest
+import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Color as AndroidColor
 import android.os.Build
@@ -23,12 +24,17 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.formatune.app.audio.AudioPlayerController
 import com.formatune.app.ui.FormatuneApp
+import com.formatune.app.ui.settings.AppLanguageManager
 import com.formatune.app.ui.theme.AppThemeMode
 import com.formatune.app.ui.theme.FormatuneTheme
 
 class MainActivity : ComponentActivity() {
     private val notificationPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { _ -> }
+
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(AppLanguageManager.wrapContext(newBase))
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)

@@ -165,6 +165,11 @@
     <string name="settings_theme_system">システム設定</string>
     <string name="settings_theme_light">ライト</string>
     <string name="settings_theme_dark">ダーク</string>
+    <string name="settings_language_header">言語 / Language</string>
+    <string name="settings_language_desc">アプリの表示言語を切り替えます</string>
+    <string name="settings_language_system">システム設定</string>
+    <string name="settings_language_japanese">日本語</string>
+    <string name="settings_language_english">English</string>
     <string name="settings_gme_header">GME (SPC / NSF / GBS / VGM)</string>
     <string name="settings_gme_accuracy">高精度エミュレーション</string>
     <string name="settings_gme_accuracy_desc">SPC700 / NES 音源をより高精度に合成します</string>

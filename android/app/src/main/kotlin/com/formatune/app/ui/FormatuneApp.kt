@@ -46,6 +46,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -64,6 +65,7 @@ import com.formatune.app.ui.player.PlayerScreen
 import com.formatune.app.ui.player.computeSeekTimeline
 import com.formatune.app.ui.playlists.AddToPlaylistSheet
 import com.formatune.app.ui.playlists.PlaylistsScreen
+import com.formatune.app.ui.settings.AppLanguageManager
 import com.formatune.app.ui.settings.SettingsScreen
 import com.formatune.app.ui.theme.AppThemeMode
 
@@ -486,12 +488,19 @@ fun FormatuneApp() {
     }
 
     if (showEngineSettings) {
+        val localContext = LocalContext.current
+        var languageMode by remember { mutableStateOf(AppLanguageManager.getCurrentMode(localContext)) }
         SettingsScreen(
             snapshot = snapshot,
             themeMode = themeMode,
+            languageMode = languageMode,
             controlsVisibility = controlsVisibility,
             onClose = { showEngineSettings = false },
             onThemeModeChange = { AudioPlayerController.setThemeMode(it) },
+            onLanguageModeChange = { mode ->
+                languageMode = mode
+                AppLanguageManager.setLanguageMode(localContext, mode)
+            },
             onUpdateControlsVisibility = { AudioPlayerController.updateControlsVisibility(it) },
             onUpdateDecoderSettings = { AudioPlayerController.updateDecoderSettings(it) },
             onOpenBiosPicker = { openBiosLauncher.launch(arrayOf("*/*")) },
