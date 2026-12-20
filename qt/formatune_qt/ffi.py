@@ -28,6 +28,13 @@ SUPPORTED_EXTENSIONS: frozenset[str] = frozenset({
     "mo3", "mt2", "okt", "plm", "psm", "ptm", "stm", "ult", "umx",
     # Standard audio (FFmpeg)
     "mp3", "wav", "flac", "ogg", "opus", "m4a", "aac", "wma", "aiff", "aif", "wv", "ape",
+    # Multi-track game containers
+    "fsb",
+})
+
+MULTITRACK_EXTENSIONS: frozenset[str] = frozenset({
+    "gbs", "nsf", "nsfe", "hes", "ay", "kss", "sap", "fsb",
+    "ftm", "0cc", "dnm", "sid", "psid", "rsid",
 })
 
 
@@ -127,6 +134,12 @@ class FormatuneEngineFFI:
 
         lib.formatune_load_file.argtypes = [c_void_p, c_char_p]
         lib.formatune_load_file.restype = c_void_p
+
+        lib.formatune_load_file_track.argtypes = [c_void_p, c_char_p, c_uint32]
+        lib.formatune_load_file_track.restype = c_void_p
+
+        lib.formatune_inspect_subtracks.argtypes = [c_char_p]
+        lib.formatune_inspect_subtracks.restype = c_void_p
 
         lib.formatune_load_demo.argtypes = [c_void_p]
         lib.formatune_load_demo.restype = c_void_p
@@ -254,9 +267,22 @@ class FormatuneEngineFFI:
     def sample_rate(self) -> int:
         return int(self._lib.formatune_sample_rate(self._handle))
 
-    def load_file(self, path: str | Path) -> dict[str, Any]:
-        ptr = self._lib.formatune_load_file(self._handle, str(path).encode("utf-8"))
+    def load_file(self, path: str | Path, track_index: int = 0) -> dict[str, Any]:
+        ptr = self._lib.formatune_load_file_track(
+            self._handle, str(path).encode("utf-8"), max(0, int(track_index))
+        )
         return self._consume_json_ptr(ptr)
+
+    def inspect_subtracks(self, path: str | Path) -> list[dict[str, Any]]:
+        ptr = self._lib.formatune_inspect_subtracks(str(path).encode("utf-8"))
+        if not ptr:
+            return []
+        try:
+            raw = ctypes.string_at(ptr).decode("utf-8", errors="replace")
+            parsed = json.loads(raw) if raw else []
+            return parsed if isinstance(parsed, list) else []
+        finally:
+            self._lib.formatune_free_string(ptr)
 
     def load_demo(self) -> dict[str, Any]:
         ptr = self._lib.formatune_load_demo(self._handle)

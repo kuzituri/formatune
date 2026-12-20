@@ -343,6 +343,15 @@ pub extern "C" fn formatune_sample_rate(h: *mut DesktopHandle) -> u32 {
 
 #[no_mangle]
 pub extern "C" fn formatune_load_file(h: *mut DesktopHandle, path_utf8: *const c_char) -> *mut c_char {
+    formatune_load_file_track(h, path_utf8, 0)
+}
+
+#[no_mangle]
+pub extern "C" fn formatune_load_file_track(
+    h: *mut DesktopHandle,
+    path_utf8: *const c_char,
+    track_index: u32,
+) -> *mut c_char {
     if h.is_null() {
         return err_json("Invalid handle");
     }
@@ -366,7 +375,10 @@ pub extern "C" fn formatune_load_file(h: *mut DesktopHandle, path_utf8: *const c
         return err_json("Engine lock poisoned");
     };
     match eng.load_bytes_with_libs(&data, &file_name, &libs) {
-        Ok(snap) => {
+        Ok(_) => {
+            if track_index > 0 {
+                let _ = eng.select_track(track_index as usize);
+            }
             eng.set_playing(true);
             handle.track_ended.store(false, Ordering::Release);
             if let Ok(mut v) = handle.viz.lock() {
@@ -380,9 +392,29 @@ pub extern "C" fn formatune_load_file(h: *mut DesktopHandle, path_utf8: *const c
                 });
             }
             let out = eng.snapshot();
-            let _ = snap;
             to_c_string(&serde_json::to_string(&out).unwrap_or_default())
         }
+        Err(e) => err_json(&e),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn formatune_inspect_subtracks(path_utf8: *const c_char) -> *mut c_char {
+    let Some(path_str) = from_c_str(path_utf8) else {
+        return err_json("Invalid UTF-8 path");
+    };
+    let path = PathBuf::from(&path_str);
+    let data = match fs::read(&path) {
+        Ok(b) => b,
+        Err(e) => return err_json(&format!("Failed to read file: {e}")),
+    };
+    let file_name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("unknown");
+    let libs = collect_companion_libs(&path);
+    match FormatuneEngine::inspect_subtracks_with_libs(&data, file_name, &libs) {
+        Ok(list) => to_c_string(&serde_json::to_string(&list).unwrap_or_else(|_| "[]".to_string())),
         Err(e) => err_json(&e),
     }
 }

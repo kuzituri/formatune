@@ -157,7 +157,7 @@ class ExportDialog(QDialog):
             "fadeSecs": self.fade_spin.value(),
             "defaultLengthSecs": 150,
             "sampleRate": int(self.sr_combo.currentText()),
-            "trackIndex": int(self._snapshot.get("metadata", {}).get("currentTrack", 0)),
+            "trackIndex": int(self._snapshot.get("metadata", {}).get("trackIndex", 0)),
             "mp3BitrateKbps": int(self.bitrate_combo.currentText()),
             "oggQuality": 0.5,
             "echoEnabled": bool(cfg.get("echoEnabled", True)),

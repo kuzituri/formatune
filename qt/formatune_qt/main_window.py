@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -16,7 +16,6 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDockWidget,
-    QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
     QFrame,
@@ -26,18 +25,16 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
-    QListWidget,
-    QListWidgetItem,
     QMainWindow,
     QMenu,
     QMessageBox,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSlider,
     QSpinBox,
     QStyle,
-    QTableWidget,
-    QTableWidgetItem,
+    QTabWidget,
     QToolBar,
     QTreeWidget,
     QTreeWidgetItem,
@@ -49,6 +46,7 @@ from .export_dialog import ExportDialog
 from .ffi import (
     EQ_BAND_COUNT,
     EQ_FREQUENCIES_HZ,
+    MULTITRACK_EXTENSIONS,
     FormatuneEngineFFI,
     format_badge,
     is_supported_audio,
@@ -71,6 +69,17 @@ EQ_PRESETS: dict[str, list[float]] = {
 
 
 def _fmt_ms(ms: int) -> str:
+    if ms <= 0:
+        return ""
+    total_sec = max(0, int(ms) // 1000)
+    m, s = divmod(total_sec, 60)
+    h, m = divmod(m, 60)
+    if h > 0:
+        return f"{h}:{m:02d}:{s:02d}"
+    return f"{m:02d}:{s:02d}"
+
+
+def _fmt_ms_zero(ms: int) -> str:
     total_sec = max(0, int(ms) // 1000)
     m, s = divmod(total_sec, 60)
     h, m = divmod(m, 60)
@@ -126,11 +135,19 @@ class SeekSlider(QSlider):
 
 
 @dataclass
+class SubtrackEntry:
+    index: int
+    title: str
+    duration_ms: int
+
+
+@dataclass
 class LibraryEntry:
     path: Path
     name: str
     ext: str
     rel_folder: str
+    subtracks: list[SubtrackEntry] = field(default_factory=list)
 
 
 class FormatuneMainWindow(QMainWindow):
@@ -142,7 +159,6 @@ class FormatuneMainWindow(QMainWindow):
         self.resize(1360, 860)
         self.setAcceptDrops(True)
         self.setDockNestingEnabled(True)
-        from PySide6.QtWidgets import QTabWidget
         self.setTabPosition(Qt.DockWidgetArea.AllDockWidgetAreas, QTabWidget.TabPosition.North)
 
         self.engine = FormatuneEngineFFI()
@@ -155,9 +171,13 @@ class FormatuneMainWindow(QMainWindow):
         self._snapshot: dict[str, Any] = {}
         self._library_root: Path | None = None
         self._library_entries: list[LibraryEntry] = []
-        self._visible_indices: list[int] = []
+        # Flattened visible playback queue of (entry_idx, track_index)
+        self._play_queue: list[tuple[int, int]] = []
+        # Map (entry_idx, track_index) -> QTreeWidgetItem for active selection sync
+        self._item_by_key: dict[tuple[int, int], QTreeWidgetItem] = {}
         self._selected_folder_filter: str = ""
         self._current_entry_idx: int = -1
+        self._current_track_index: int = 0
         self._duration_ms: int = 0
         self._eq_enabled: bool = bool(self._config.get("eqEnabled", False))
         self._eq_gains: list[float] = list(self._config.get("eqGains", [0.0] * EQ_BAND_COUNT))
@@ -184,7 +204,6 @@ class FormatuneMainWindow(QMainWindow):
         self._build_menus_and_toolbar()
         self._build_shortcuts()
 
-        # Restore saved layout or apply Standard preset
         self._apply_theme(self._theme_key)
         self._apply_language()
         if not self._restore_window_state():
@@ -216,34 +235,38 @@ class FormatuneMainWindow(QMainWindow):
         filter_row.setSpacing(6)
         self.search_edit = QLineEdit()
         self.search_edit.setClearButtonEnabled(True)
-        self.search_edit.textChanged.connect(self._refresh_track_table)
+        self.search_edit.textChanged.connect(self._refresh_track_list)
         filter_row.addWidget(self.search_edit, 1)
 
-        self.track_count_lbl = QLabel("0 tracks")
+        self.track_count_lbl = QLabel("0")
         self.track_count_lbl.setObjectName("MutedLabel")
         filter_row.addWidget(self.track_count_lbl)
         layout.addLayout(filter_row)
 
-        self.tracks_table = QTableWidget(0, 4)
-        self.tracks_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.tracks_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        self.tracks_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.tracks_table.setAlternatingRowColors(True)
-        self.tracks_table.setSortingEnabled(True)
-        self.tracks_table.verticalHeader().setVisible(False)
-        self.tracks_table.verticalHeader().setDefaultSectionSize(25)
-        self.tracks_table.horizontalHeader().setStretchLastSection(True)
-        self.tracks_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
-        self.tracks_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
-        self.tracks_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
-        self.tracks_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Interactive)
-        self.tracks_table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-        self.tracks_table.customContextMenuRequested.connect(self._on_track_context_menu)
-        self.tracks_table.cellDoubleClicked.connect(self._on_track_activated)
-        layout.addWidget(self.tracks_table, 1)
+        # Multi-column QTreeWidget: single-track files are flat rows,
+        # multi-track files (GBS, NSF, NSFE, HES, etc.) expand subtracks inline!
+        self.tracks_tree = QTreeWidget()
+        self.tracks_tree.setColumnCount(5)
+        self.tracks_tree.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.tracks_tree.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.tracks_tree.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.tracks_tree.setAlternatingRowColors(True)
+        self.tracks_tree.setRootIsDecorated(True)
+        self.tracks_tree.setUniformRowHeights(True)
+        self.tracks_tree.setAllColumnsShowFocus(True)
+        self.tracks_tree.setSortingEnabled(False)
+        hdr = self.tracks_tree.header()
+        hdr.setStretchLastSection(False)
+        hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        hdr.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        hdr.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+        hdr.setSectionResizeMode(4, QHeaderView.ResizeMode.Interactive)
+        self.tracks_tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.tracks_tree.customContextMenuRequested.connect(self._on_track_context_menu)
+        self.tracks_tree.itemDoubleClicked.connect(self._on_track_item_activated)
+        layout.addWidget(self.tracks_tree, 1)
 
-        # Put transport bar inside a wrapper below the central tracks? No, use a status-level bottom bar
-        # so it spans full width across all docks! We add it via a QToolBar at BottomToolBarArea.
         self.setCentralWidget(container)
 
     def _build_docks(self) -> None:
@@ -256,15 +279,7 @@ class FormatuneMainWindow(QMainWindow):
         self.folders_dock.setWidget(self.folder_tree)
         self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.folders_dock)
 
-        # 2. Subtracks dock
-        self.subtracks_dock = QDockWidget(self)
-        self.subtracks_dock.setObjectName("DockSubtracks")
-        self.subtracks_list = QListWidget()
-        self.subtracks_list.itemClicked.connect(self._on_subtrack_clicked)
-        self.subtracks_dock.setWidget(self.subtracks_list)
-        self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.subtracks_dock)
-
-        # 3. Now Playing dock (Metadata + Master Scope + Spectrum)
+        # 2. Now Playing dock (Metadata + Master Scope + Spectrum)
         self.now_playing_dock = QDockWidget(self)
         self.now_playing_dock.setObjectName("DockNowPlaying")
         np_w = QWidget()
@@ -318,7 +333,7 @@ class FormatuneMainWindow(QMainWindow):
         self.now_playing_dock.setWidget(np_w)
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.now_playing_dock)
 
-        # 4. Per-Channel Oscilloscope dock
+        # 3. Per-Channel Oscilloscope dock
         self.scopes_dock = QDockWidget(self)
         self.scopes_dock.setObjectName("DockScopes")
         self.channel_scopes = ChannelScopesWidget()
@@ -327,14 +342,14 @@ class FormatuneMainWindow(QMainWindow):
         self.scopes_dock.setWidget(self.channel_scopes)
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.scopes_dock)
 
-        # 5. Piano Roll dock
+        # 4. Piano Roll dock
         self.piano_dock = QDockWidget(self)
         self.piano_dock.setObjectName("DockPianoRoll")
         self.piano_roll = PianoRollWidget()
         self.piano_dock.setWidget(self.piano_roll)
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.piano_dock)
 
-        # 6. Channel Mixer dock
+        # 5. Channel Mixer dock
         self.mixer_dock = QDockWidget(self)
         self.mixer_dock.setObjectName("DockMixer")
         mixer_root = QWidget()
@@ -356,13 +371,13 @@ class FormatuneMainWindow(QMainWindow):
         self.mixer_dock.setWidget(mixer_root)
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.mixer_dock)
 
-        # 7. DSP & 10-Band EQ dock
+        # 6. DSP & 10-Band EQ dock
         self.dsp_dock = QDockWidget(self)
         self.dsp_dock.setObjectName("DockDspEq")
         self.dsp_dock.setWidget(self._build_dsp_eq_widget())
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.dsp_dock)
 
-        # 8. Settings dock
+        # 7. Settings dock
         self.settings_dock = QDockWidget(self)
         self.settings_dock.setObjectName("DockSettings")
         self.settings_dock.setWidget(self._build_settings_widget())
@@ -376,7 +391,6 @@ class FormatuneMainWindow(QMainWindow):
         lay.setContentsMargins(8, 8, 8, 8)
         lay.setSpacing(10)
 
-        # Tempo & Pitch
         self.grp_tp = QGroupBox()
         tp_form = QFormLayout(self.grp_tp)
         self.tempo_slider = QSlider(Qt.Orientation.Horizontal)
@@ -411,7 +425,6 @@ class FormatuneMainWindow(QMainWindow):
         tp_form.addRow("", opt_row)
         lay.addWidget(self.grp_tp)
 
-        # Loop / Stereo / Echo
         self.grp_dsp = QGroupBox()
         dsp_form = QFormLayout(self.grp_dsp)
         self.loop_count_spin = QSpinBox()
@@ -442,7 +455,6 @@ class FormatuneMainWindow(QMainWindow):
         dsp_form.addRow("", self.echo_chk)
         lay.addWidget(self.grp_dsp)
 
-        # 10-Band Graphic EQ
         self.grp_eq = QGroupBox()
         eq_lay = QVBoxLayout(self.grp_eq)
         eq_top = QHBoxLayout()
@@ -497,7 +509,6 @@ class FormatuneMainWindow(QMainWindow):
         lay.setContentsMargins(8, 8, 8, 8)
         lay.setSpacing(10)
 
-        # SoundFont & PSF BIOS
         self.grp_assets = QGroupBox()
         a_form = QFormLayout(self.grp_assets)
 
@@ -522,7 +533,6 @@ class FormatuneMainWindow(QMainWindow):
         a_form.addRow("PSF BIOS (hebios.bin)", bios_row)
         lay.addWidget(self.grp_assets)
 
-        # Decoder options
         self.grp_dec = QGroupBox()
         d_form = QFormLayout(self.grp_dec)
 
@@ -576,7 +586,6 @@ class FormatuneMainWindow(QMainWindow):
         lay.setContentsMargins(10, 6, 10, 8)
         lay.setSpacing(6)
 
-        # Seek row
         seek_row = QHBoxLayout()
         seek_row.setSpacing(8)
         self.pos_lbl = QLabel("00:00")
@@ -596,7 +605,6 @@ class FormatuneMainWindow(QMainWindow):
         seek_row.addWidget(self.dur_lbl)
         lay.addLayout(seek_row)
 
-        # Controls row
         ctrl_row = QHBoxLayout()
         ctrl_row.setSpacing(8)
 
@@ -647,7 +655,6 @@ class FormatuneMainWindow(QMainWindow):
     def _build_menus_and_toolbar(self) -> None:
         mb = self.menuBar()
 
-        # File menu
         self.menu_file = mb.addMenu("")
         self.act_open_file = QAction(self)
         self.act_open_file.setShortcut(QKeySequence.StandardKey.Open)
@@ -675,7 +682,6 @@ class FormatuneMainWindow(QMainWindow):
         self.act_quit.triggered.connect(self.close)
         self.menu_file.addAction(self.act_quit)
 
-        # View menu
         self.menu_view = mb.addMenu("")
         self.act_preset_std = QAction(self)
         self.act_preset_std.triggered.connect(lambda: self.apply_layout_preset("standard"))
@@ -689,7 +695,6 @@ class FormatuneMainWindow(QMainWindow):
         self.menu_view.addSeparator()
         for dock in (
             self.folders_dock,
-            self.subtracks_dock,
             self.now_playing_dock,
             self.scopes_dock,
             self.piano_dock,
@@ -699,7 +704,6 @@ class FormatuneMainWindow(QMainWindow):
         ):
             self.menu_view.addAction(dock.toggleViewAction())
 
-        # Theme menu
         self.menu_theme = mb.addMenu("")
         theme_grp = QActionGroup(self)
         theme_grp.setExclusive(True)
@@ -712,7 +716,6 @@ class FormatuneMainWindow(QMainWindow):
             self.menu_theme.addAction(act)
             self._theme_actions[key] = act
 
-        # Language menu
         self.menu_lang = mb.addMenu("")
         self.act_lang_ja = QAction("日本語", self, checkable=True)
         self.act_lang_en = QAction("English", self, checkable=True)
@@ -726,7 +729,6 @@ class FormatuneMainWindow(QMainWindow):
         self.menu_lang.addAction(self.act_lang_ja)
         self.menu_lang.addAction(self.act_lang_en)
 
-        # Top Toolbar
         top_tb = QToolBar("Main", self)
         top_tb.setObjectName("MainToolBar")
         top_tb.setMovable(False)
@@ -762,7 +764,6 @@ class FormatuneMainWindow(QMainWindow):
         top_tb.addWidget(self.theme_combo)
 
         spacer = QWidget()
-        from PySide6.QtWidgets import QSizePolicy
         spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         top_tb.addWidget(spacer)
 
@@ -781,8 +782,8 @@ class FormatuneMainWindow(QMainWindow):
         QShortcut(QKeySequence("Ctrl+F"), self, activated=self._focus_search)
         QShortcut(QKeySequence(Qt.Key.Key_Left), self, activated=lambda: self._seek_relative(-5000))
         QShortcut(QKeySequence(Qt.Key.Key_Right), self, activated=lambda: self._seek_relative(5000))
-        QShortcut(QKeySequence(Qt.Key.Key_Return), self.tracks_table, activated=self._play_selected_row)
-        QShortcut(QKeySequence(Qt.Key.Key_Enter), self.tracks_table, activated=self._play_selected_row)
+        QShortcut(QKeySequence(Qt.Key.Key_Return), self.tracks_tree, activated=self._play_selected_item)
+        QShortcut(QKeySequence(Qt.Key.Key_Enter), self.tracks_tree, activated=self._play_selected_item)
 
     def _shortcut_space(self) -> None:
         if self.search_edit.hasFocus():
@@ -798,7 +799,6 @@ class FormatuneMainWindow(QMainWindow):
     def apply_layout_preset(self, preset: str) -> None:
         all_docks = (
             self.folders_dock,
-            self.subtracks_dock,
             self.now_playing_dock,
             self.scopes_dock,
             self.piano_dock,
@@ -812,9 +812,6 @@ class FormatuneMainWindow(QMainWindow):
         if preset == "standard":
             self.layout_combo.setCurrentIndex(0)
             self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.folders_dock)
-            self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.subtracks_dock)
-            self.splitDockWidget(self.folders_dock, self.subtracks_dock, Qt.Orientation.Vertical)
-
             self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.now_playing_dock)
             for d in (self.scopes_dock, self.piano_dock, self.mixer_dock, self.dsp_dock, self.settings_dock):
                 self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, d)
@@ -827,7 +824,6 @@ class FormatuneMainWindow(QMainWindow):
         elif preset == "visualizer":
             self.layout_combo.setCurrentIndex(1)
             self.folders_dock.hide()
-            self.subtracks_dock.hide()
             self.mixer_dock.hide()
             self.dsp_dock.hide()
             self.settings_dock.hide()
@@ -880,6 +876,7 @@ class FormatuneMainWindow(QMainWindow):
         self.act_lang_ja.setChecked(ja)
         self.act_lang_en.setChecked(not ja)
         self._apply_language()
+        self._refresh_track_list()
 
     def _apply_language(self) -> None:
         ja = self._ja
@@ -904,7 +901,6 @@ class FormatuneMainWindow(QMainWindow):
         self.tb_export.setText("書き出し" if ja else "Export")
 
         self.folders_dock.setWindowTitle("フォルダ" if ja else "Folders")
-        self.subtracks_dock.setWindowTitle("サブトラック" if ja else "Subtracks")
         self.now_playing_dock.setWindowTitle("再生中" if ja else "Now Playing")
         self.scopes_dock.setWindowTitle("チャンネル波形" if ja else "Channel Oscilloscope")
         self.piano_dock.setWindowTitle("ピアノロール" if ja else "Piano Roll")
@@ -912,16 +908,18 @@ class FormatuneMainWindow(QMainWindow):
         self.dsp_dock.setWindowTitle("DSP & 10バンドEQ" if ja else "DSP & 10-Band EQ")
         self.settings_dock.setWindowTitle("設定" if ja else "Settings")
 
-        self.search_edit.setPlaceholderText("曲を検索 (Ctrl+F)..." if ja else "Filter tracks (Ctrl+F)...")
-        self.tracks_table.setHorizontalHeaderLabels(
-            ["#", "形式", "ファイル名", "フォルダ"] if ja else ["#", "Fmt", "File", "Folder"]
+        self.search_edit.setPlaceholderText("曲・サブトラックを検索 (Ctrl+F)..." if ja else "Filter tracks & subtracks (Ctrl+F)...")
+        self.tracks_tree.setHeaderLabels(
+            ["#", "形式", "曲名 / ファイル名", "時間", "フォルダ"]
+            if ja
+            else ["#", "Fmt", "Title / File", "Time", "Folder"]
         )
         self.lbl_master_scope.setText("マスター波形オシロスコープ" if ja else "Master Waveform Oscilloscope")
         self.lbl_spectrum.setText("24バンド・スペクトラムアナライザー" if ja else "24-Band Spectrum Analyzer")
         self.channel_scopes.set_empty_text(
             "チャンネル波形対応フォーマットを再生すると表示されます"
             if ja
-            else "Play a multi-channel format (SPC/NSF/VGM/MIDI/Tracker) to view scopes"
+            else "Play a multi-channel format (SPC/NSF/GBS/VGM/MIDI/Tracker) to view scopes"
         )
         self.mixer_reset_btn.setText("ミュート / ソロをすべて解除" if ja else "Reset All Mute / Solo")
 
@@ -952,7 +950,32 @@ class FormatuneMainWindow(QMainWindow):
 
         self._update_loop_btn_text()
 
-    # ------------------------------------------------------------------ Library & Playback
+    # ------------------------------------------------------------------ Library & Subtracks
+
+    def _inspect_entry_subtracks(self, path: Path) -> list[SubtrackEntry]:
+        ext = path.suffix.lstrip(".").lower()
+        if ext not in MULTITRACK_EXTENSIONS:
+            return []
+        raw = self.engine.inspect_subtracks(path)
+        if len(raw) <= 1:
+            return []
+        return [
+            SubtrackEntry(
+                index=int(st.get("index", i)),
+                title=str(st.get("title") or "").strip(),
+                duration_ms=int(st.get("durationMs") or 0),
+            )
+            for i, st in enumerate(raw)
+        ]
+
+    def _build_entry(self, path: Path, rel_folder: str) -> LibraryEntry:
+        return LibraryEntry(
+            path=path,
+            name=path.name,
+            ext=format_badge(path.name),
+            rel_folder=rel_folder,
+            subtracks=self._inspect_entry_subtracks(path),
+        )
 
     def open_file_dialog(self) -> None:
         paths, _ = QFileDialog.getOpenFileNames(
@@ -967,13 +990,13 @@ class FormatuneMainWindow(QMainWindow):
         if not files:
             files = [Path(paths[0])]
         self._library_root = files[0].parent
-        self._library_entries = [
-            LibraryEntry(path=f, name=f.name, ext=format_badge(f.name), rel_folder=f.parent.name)
-            for f in files
-        ]
+        self._library_entries = [self._build_entry(f, f.parent.name) for f in files]
+        self._selected_folder_filter = ""
+        self._current_entry_idx = -1
+        self._current_track_index = 0
         self._rebuild_folder_tree()
-        self._refresh_track_table()
-        self.play_entry(0)
+        self._refresh_track_list()
+        self.play_entry(0, 0)
 
     def open_folder_dialog(self) -> None:
         folder = QFileDialog.getExistingDirectory(
@@ -993,18 +1016,17 @@ class FormatuneMainWindow(QMainWindow):
             for fn in sorted(filenames):
                 p = dp / fn
                 if is_supported_audio(p):
-                    entries.append(
-                        LibraryEntry(path=p, name=fn, ext=format_badge(fn), rel_folder=rel_label)
-                    )
+                    entries.append(self._build_entry(p, rel_label))
         self._library_root = root
         self._library_entries = entries
         self._selected_folder_filter = ""
         self._current_entry_idx = -1
+        self._current_track_index = 0
         self._config["lastFolder"] = str(root)
         self._rebuild_folder_tree()
-        self._refresh_track_table()
+        self._refresh_track_list()
         if auto_play and entries:
-            self.play_entry(0)
+            self.play_entry(0, 0)
 
     def _rebuild_folder_tree(self) -> None:
         self.folder_tree.clear()
@@ -1028,112 +1050,198 @@ class FormatuneMainWindow(QMainWindow):
 
     def _on_folder_selected(self, item: QTreeWidgetItem) -> None:
         self._selected_folder_filter = item.data(0, Qt.ItemDataRole.UserRole) or ""
-        self._refresh_track_table()
+        self._refresh_track_list()
 
-    def _refresh_track_table(self) -> None:
+    def _refresh_track_list(self) -> None:
         query = self.search_edit.text().strip().lower()
         folder_filter = self._selected_folder_filter
 
-        self._visible_indices.clear()
+        # Preserve expanded state of multi-track entries
+        expanded_entries: set[int] = set()
+        for i in range(self.tracks_tree.topLevelItemCount()):
+            top = self.tracks_tree.topLevelItem(i)
+            if top and top.isExpanded():
+                meta = top.data(0, Qt.ItemDataRole.UserRole)
+                if isinstance(meta, tuple) and meta[0] == "parent":
+                    expanded_entries.add(int(meta[1]))
+
+        self.tracks_tree.clear()
+        self._play_queue.clear()
+        self._item_by_key.clear()
+
+        auto_expand_single = len(self._library_entries) <= 5
+        row_num = 0
+        total_playable = 0
+
         for idx, e in enumerate(self._library_entries):
             if folder_filter and e.rel_folder != folder_filter:
                 continue
-            if query and query not in e.name.lower() and query not in e.ext.lower() and query not in e.rel_folder.lower():
-                continue
-            self._visible_indices.append(idx)
 
-        self.tracks_table.setSortingEnabled(False)
-        self.tracks_table.setRowCount(len(self._visible_indices))
-        for row, entry_idx in enumerate(self._visible_indices):
-            e = self._library_entries[entry_idx]
-            num_item = QTableWidgetItem()
-            num_item.setData(Qt.ItemDataRole.DisplayRole, row + 1)
-            num_item.setData(Qt.ItemDataRole.UserRole, entry_idx)
-            num_item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            has_subs = len(e.subtracks) > 1
+            file_matches = (
+                not query
+                or query in e.name.lower()
+                or query in e.ext.lower()
+                or query in e.rel_folder.lower()
+            )
 
-            ext_item = QTableWidgetItem(e.ext)
-            ext_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            if not has_subs:
+                if not file_matches:
+                    continue
+                row_num += 1
+                total_playable += 1
+                item = QTreeWidgetItem([str(row_num), e.ext, e.name, "", e.rel_folder])
+                item.setTextAlignment(0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                item.setTextAlignment(1, Qt.AlignmentFlag.AlignCenter)
+                item.setTextAlignment(3, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                item.setData(0, Qt.ItemDataRole.UserRole, ("track", idx, 0))
+                self.tracks_tree.addTopLevelItem(item)
+                self._play_queue.append((idx, 0))
+                self._item_by_key[(idx, 0)] = item
+            else:
+                matching_subs: list[SubtrackEntry] = []
+                for st in e.subtracks:
+                    st_label = st.title or f"Track {st.index + 1}"
+                    if file_matches or (query and query in st_label.lower()):
+                        matching_subs.append(st)
+                if not matching_subs:
+                    continue
 
-            name_item = QTableWidgetItem(e.name)
-            folder_item = QTableWidgetItem(e.rel_folder)
+                row_num += 1
+                suffix = f" ({len(e.subtracks)}曲)" if self._ja else f" ({len(e.subtracks)} tracks)"
+                parent = QTreeWidgetItem([str(row_num), e.ext, f"{e.name}{suffix}", "", e.rel_folder])
+                parent.setTextAlignment(0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                parent.setTextAlignment(1, Qt.AlignmentFlag.AlignCenter)
+                parent.setData(0, Qt.ItemDataRole.UserRole, ("parent", idx, 0))
+                self.tracks_tree.addTopLevelItem(parent)
 
-            self.tracks_table.setItem(row, 0, num_item)
-            self.tracks_table.setItem(row, 1, ext_item)
-            self.tracks_table.setItem(row, 2, name_item)
-            self.tracks_table.setItem(row, 3, folder_item)
+                for st in matching_subs:
+                    total_playable += 1
+                    st_title = st.title if st.title and st.title != "Untitled" else f"Track {st.index + 1:02d}"
+                    child = QTreeWidgetItem([
+                        f"{st.index + 1:02d}",
+                        e.ext,
+                        st_title,
+                        _fmt_ms(st.duration_ms),
+                        "",
+                    ])
+                    child.setTextAlignment(0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                    child.setTextAlignment(1, Qt.AlignmentFlag.AlignCenter)
+                    child.setTextAlignment(3, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                    child.setData(0, Qt.ItemDataRole.UserRole, ("track", idx, st.index))
+                    parent.addChild(child)
+                    self._play_queue.append((idx, st.index))
+                    self._item_by_key[(idx, st.index)] = child
 
-        self.tracks_table.setSortingEnabled(True)
-        self.track_count_lbl.setText(f"{len(self._visible_indices)} / {len(self._library_entries)}")
+                if auto_expand_single or bool(query) or idx in expanded_entries or idx == self._current_entry_idx:
+                    parent.setExpanded(True)
 
-    def _entry_index_for_row(self, row: int) -> int:
-        item = self.tracks_table.item(row, 0)
-        if item is None:
-            return -1
-        val = item.data(Qt.ItemDataRole.UserRole)
-        return int(val) if val is not None else -1
+        unit = "曲" if self._ja else "tracks"
+        self.track_count_lbl.setText(f"{total_playable} {unit}")
+        self._highlight_current_item()
 
-    def _on_track_activated(self, row: int, _col: int) -> None:
-        idx = self._entry_index_for_row(row)
-        if idx >= 0:
-            self.play_entry(idx)
+    def _highlight_current_item(self) -> None:
+        item = self._item_by_key.get((self._current_entry_idx, self._current_track_index))
+        if item is not None:
+            if item.parent() is not None:
+                item.parent().setExpanded(True)
+            self.tracks_tree.setCurrentItem(item)
+            self.tracks_tree.scrollToItem(item)
 
-    def _play_selected_row(self) -> None:
-        row = self.tracks_table.currentRow()
-        if row >= 0:
-            self._on_track_activated(row, 0)
+    def _on_track_item_activated(self, item: QTreeWidgetItem, _col: int) -> None:
+        data = item.data(0, Qt.ItemDataRole.UserRole)
+        if not isinstance(data, tuple):
+            return
+        kind, entry_idx, track_idx = data
+        if kind == "parent":
+            item.setExpanded(True)
+            self.play_entry(int(entry_idx), 0)
+        else:
+            self.play_entry(int(entry_idx), int(track_idx))
+
+    def _play_selected_item(self) -> None:
+        item = self.tracks_tree.currentItem()
+        if item is not None:
+            self._on_track_item_activated(item, 0)
 
     def _on_track_context_menu(self, pos) -> None:
-        row = self.tracks_table.rowAt(pos.y())
-        if row < 0:
+        item = self.tracks_tree.itemAt(pos)
+        if item is None:
             return
-        idx = self._entry_index_for_row(row)
-        if idx < 0:
+        data = item.data(0, Qt.ItemDataRole.UserRole)
+        if not isinstance(data, tuple):
             return
-        entry = self._library_entries[idx]
+        _kind, entry_idx, track_idx = data
+        if not (0 <= entry_idx < len(self._library_entries)):
+            return
+        entry = self._library_entries[entry_idx]
         menu = QMenu(self)
         act_play = menu.addAction("再生" if self._ja else "Play")
         act_export = menu.addAction("書き出し..." if self._ja else "Export...")
         act_reveal = menu.addAction("エクスプローラーで表示" if self._ja else "Reveal in Explorer")
-        chosen = menu.exec(self.tracks_table.viewport().mapToGlobal(pos))
+        chosen = menu.exec(self.tracks_tree.viewport().mapToGlobal(pos))
         if chosen == act_play:
-            self.play_entry(idx)
+            self.play_entry(int(entry_idx), int(track_idx))
         elif chosen == act_export:
-            self.play_entry(idx)
+            self.play_entry(int(entry_idx), int(track_idx))
             self.open_export_dialog()
         elif chosen == act_reveal:
             subprocess.Popen(["explorer", "/select,", str(entry.path)])
 
-    def play_entry(self, entry_idx: int) -> None:
+    def play_entry(self, entry_idx: int, track_index: int = 0) -> None:
         if not (0 <= entry_idx < len(self._library_entries)):
             return
         entry = self._library_entries[entry_idx]
-        snap = self.engine.load_file(entry.path)
+        if entry_idx == self._current_entry_idx and self._snapshot.get("loaded"):
+            snap = self.engine.select_track(track_index)
+        else:
+            snap = self.engine.load_file(entry.path, track_index)
         if "error" in snap:
             QMessageBox.warning(self, "Load Error", str(snap["error"]))
             return
+
         self._current_entry_idx = entry_idx
+        self._current_track_index = int((snap.get("metadata") or {}).get("trackIndex", track_index))
         self.piano_roll.clear_history()
+
+        # If this file wasn't pre-inspected but turned out to have >1 subtracks, populate inline now
+        snap_subs = snap.get("subtracks") or []
+        if len(snap_subs) > 1 and len(entry.subtracks) != len(snap_subs):
+            entry.subtracks = [
+                SubtrackEntry(
+                    index=int(st.get("index", i)),
+                    title=str(st.get("title") or "").strip(),
+                    duration_ms=int(st.get("durationMs") or 0),
+                )
+                for i, st in enumerate(snap_subs)
+            ]
+            self._refresh_track_list()
+        else:
+            self._highlight_current_item()
+
         self._sync_snapshot(snap)
 
     def play_next_track(self) -> None:
-        if not self._visible_indices:
+        if not self._play_queue:
             return
-        if self._current_entry_idx in self._visible_indices:
-            pos = self._visible_indices.index(self._current_entry_idx)
-            next_idx = self._visible_indices[(pos + 1) % len(self._visible_indices)]
+        cur = (self._current_entry_idx, self._current_track_index)
+        if cur in self._play_queue:
+            pos = self._play_queue.index(cur)
+            nxt = self._play_queue[(pos + 1) % len(self._play_queue)]
         else:
-            next_idx = self._visible_indices[0]
-        self.play_entry(next_idx)
+            nxt = self._play_queue[0]
+        self.play_entry(nxt[0], nxt[1])
 
     def play_prev_track(self) -> None:
-        if not self._visible_indices:
+        if not self._play_queue:
             return
-        if self._current_entry_idx in self._visible_indices:
-            pos = self._visible_indices.index(self._current_entry_idx)
-            prev_idx = self._visible_indices[(pos - 1) % len(self._visible_indices)]
+        cur = (self._current_entry_idx, self._current_track_index)
+        if cur in self._play_queue:
+            pos = self._play_queue.index(cur)
+            prv = self._play_queue[(pos - 1) % len(self._play_queue)]
         else:
-            prev_idx = self._visible_indices[0]
-        self.play_entry(prev_idx)
+            prv = self._play_queue[0]
+        self.play_entry(prv[0], prv[1])
 
     def load_demo(self) -> None:
         snap = self.engine.load_demo()
@@ -1141,6 +1249,7 @@ class FormatuneMainWindow(QMainWindow):
             QMessageBox.warning(self, "Demo Error", str(snap["error"]))
             return
         self._current_entry_idx = -1
+        self._current_track_index = 0
         self.piano_roll.clear_history()
         self._sync_snapshot(snap)
 
@@ -1160,7 +1269,7 @@ class FormatuneMainWindow(QMainWindow):
             return
         target_ms = int(slider_val / 1000.0 * self._duration_ms)
         self.engine.seek_ms(target_ms)
-        self.pos_lbl.setText(_fmt_ms(target_ms))
+        self.pos_lbl.setText(_fmt_ms_zero(target_ms))
 
     def _on_volume_changed(self, val: int) -> None:
         self.engine.set_master_volume(val / 100.0)
@@ -1177,14 +1286,6 @@ class FormatuneMainWindow(QMainWindow):
             self.loop_btn.setText("∞ 無限ループ" if inf else "↻ 有限ループ")
         else:
             self.loop_btn.setText("∞ Infinite" if inf else "↻ Finite")
-
-    def _on_subtrack_clicked(self, item: QListWidgetItem) -> None:
-        idx = item.data(Qt.ItemDataRole.UserRole)
-        if idx is not None:
-            snap = self.engine.select_track(int(idx))
-            if "error" not in snap:
-                self.piano_roll.clear_history()
-                self._sync_snapshot(snap)
 
     # ------------------------------------------------------------------ Mixer / DSP / EQ / Settings
 
@@ -1324,52 +1425,53 @@ class FormatuneMainWindow(QMainWindow):
         self._snapshot = snap
         meta = snap.get("metadata") or {}
         file_name = snap.get("fileName") or ""
-        title = meta.get("title") or (Path(file_name).stem if file_name else "Formatune")
-        game = meta.get("game") or ""
-        artist = meta.get("artist") or ""
-        system = meta.get("system") or ""
-        comment = meta.get("comment") or ""
+        raw_song = (meta.get("song") or "").strip()
+        track_idx = int(meta.get("trackIndex") or 0)
+        track_cnt = int(meta.get("trackCount") or 1)
+        if raw_song and raw_song != "Untitled":
+            title = raw_song
+        elif file_name:
+            stem = Path(file_name).stem
+            title = f"{stem} — Track {track_idx + 1}" if track_cnt > 1 else stem
+        else:
+            title = "Formatune"
+
+        game = (meta.get("game") or "").strip()
+        author = (meta.get("author") or "").strip()
+        system = (meta.get("system") or "").strip()
+        copyright_str = (meta.get("copyright") or "").strip()
+        comment = (meta.get("comment") or "").strip()
 
         self.np_title.setText(title)
-        self.np_badge.setText(format_badge(file_name) if file_name else "READY")
+        fmt_text = (meta.get("format") or "").strip() or (format_badge(file_name) if file_name else "READY")
+        self.np_badge.setText(fmt_text if fmt_text != "UNKNOWN" else "READY")
         self.np_game.setText(game)
         self.np_game.setVisible(bool(game))
 
         parts = []
-        if artist:
-            parts.append(f"{'作曲' if self._ja else 'Artist'}: {artist}")
+        if author:
+            parts.append(f"{'作曲' if self._ja else 'Author'}: {author}")
         if system:
             parts.append(f"{'システム' if self._ja else 'System'}: {system}")
+        if track_cnt > 1:
+            parts.append(f"Track {track_idx + 1}/{track_cnt}")
         if file_name:
             parts.append(f"{'ファイル' if self._ja else 'File'}: {file_name}")
         self.np_meta.setText("  |  ".join(parts))
-        self.np_comment.setText(comment)
-        self.np_comment.setVisible(bool(comment))
+
+        extra_lines = [s for s in (copyright_str, comment) if s]
+        self.np_comment.setText("\n".join(extra_lines))
+        self.np_comment.setVisible(bool(extra_lines))
 
         self.transport_title.setText(f"{title} — {game}" if game else title)
         self.play_btn.setText("⏸" if snap.get("isPlaying") else "▶")
 
         self._duration_ms = int(snap.get("effectiveDurationMs") or 0)
-        self.dur_lbl.setText(_fmt_ms(self._duration_ms))
+        self.dur_lbl.setText(_fmt_ms_zero(self._duration_ms))
 
-        # Subtracks list
-        subtracks = snap.get("subtracks") or []
-        self.subtracks_list.clear()
-        cur_track = int(meta.get("currentTrack") or 0)
-        for st in subtracks:
-            idx = int(st.get("index", 0))
-            st_title = st.get("title") or f"Track {idx + 1}"
-            item = QListWidgetItem(f"{idx + 1:02d}. {st_title}")
-            item.setData(Qt.ItemDataRole.UserRole, idx)
-            self.subtracks_list.addItem(item)
-            if idx == cur_track:
-                self.subtracks_list.setCurrentItem(item)
-
-        # Mixer rows
         voices = snap.get("voices") or []
         self._rebuild_mixer_rows(voices)
 
-        # Loop state
         cfg = snap.get("config") or {}
         is_inf = str(cfg.get("loopMode", "")).lower() == "infinite"
         if self.loop_btn.isChecked() != is_inf:
@@ -1384,7 +1486,7 @@ class FormatuneMainWindow(QMainWindow):
             return
 
         viz = self.engine.poll_viz()
-        self.pos_lbl.setText(_fmt_ms(viz.position_ms))
+        self.pos_lbl.setText(_fmt_ms_zero(viz.position_ms))
         if self._duration_ms > 0 and not self.seek_slider._dragging:
             ratio = max(0.0, min(1.0, viz.position_ms / self._duration_ms))
             self.seek_slider.blockSignals(True)
@@ -1422,13 +1524,13 @@ class FormatuneMainWindow(QMainWindow):
             files = [p for p in paths if p.is_file()]
         if files:
             self._library_root = files[0].parent
-            self._library_entries = [
-                LibraryEntry(path=f, name=f.name, ext=format_badge(f.name), rel_folder=f.parent.name)
-                for f in files
-            ]
+            self._library_entries = [self._build_entry(f, f.parent.name) for f in files]
+            self._selected_folder_filter = ""
+            self._current_entry_idx = -1
+            self._current_track_index = 0
             self._rebuild_folder_tree()
-            self._refresh_track_table()
-            self.play_entry(0)
+            self._refresh_track_list()
+            self.play_entry(0, 0)
 
     # ------------------------------------------------------------------ Persistence
 
@@ -1452,12 +1554,12 @@ class FormatuneMainWindow(QMainWindow):
             pass
         settings = QSettings("Formatune", "FormatuneQt")
         settings.setValue("geometry", self.saveGeometry())
-        settings.setValue("windowState", self.saveState())
+        settings.setValue("windowState_v2", self.saveState())
 
     def _restore_window_state(self) -> bool:
         settings = QSettings("Formatune", "FormatuneQt")
         geom = settings.value("geometry")
-        state = settings.value("windowState")
+        state = settings.value("windowState_v2")
         ok = False
         if isinstance(geom, QByteArray) and not geom.isEmpty():
             self.restoreGeometry(geom)
