@@ -15,26 +15,38 @@ EQ_BAND_COUNT = 10
 EQ_FREQUENCIES_HZ = [32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000]
 
 SUPPORTED_EXTENSIONS: frozenset[str] = frozenset({
-    # Chiptune / Console
+    # Chiptune / Console (libgme, PSF/PSF2, GSF/2SF/USF, FamiTracker, etc.)
     "spc", "nsf", "nsfe", "gbs", "hes", "kss", "sap", "ay", "gym",
     "vgm", "vgz", "psf", "minipsf", "psf2", "minipsf2",
     "2sf", "mini2sf", "gsf", "minigsf", "usf", "miniusf",
     "s98", "mdx", "sid", "psid", "rsid", "ftm", "0cc", "dnm",
-    # MIDI
+    # MIDI (RustySynth)
     "mid", "midi", "rmi", "smf",
-    # Tracker
+    # Tracker (libxmp / libopenmpt)
     "mod", "xm", "it", "s3m", "mptm", "mtm", "669", "amf", "ams",
     "dbm", "dmf", "dsm", "far", "gdm", "imf", "j2b", "mdl", "med",
     "mo3", "mt2", "okt", "plm", "psm", "ptm", "stm", "ult", "umx",
-    # Standard audio (FFmpeg)
-    "mp3", "wav", "flac", "ogg", "opus", "m4a", "aac", "wma", "aiff", "aif", "wv", "ape",
-    # Multi-track game containers
-    "fsb",
+    "sfx", "m15", "digi",
+    # Standard & Lossless Audio (FFmpeg / libvorbis / vgmstream)
+    "mp3", "mp2", "mp1", "flac", "fla", "m4a", "m4b", "mp4", "aac", "alac",
+    "opus", "oga", "spx", "ogg", "logg", "wav", "lwav", "wma",
+    "aiff", "aif", "aifc", "caf", "ape", "wv", "tta", "tak", "mpc",
+    "mka", "webm", "ac3", "eac3", "dts",
+    # VGMStream (Console & PC game stream audio — FMOD, Wwise, CRI, Sony, Nintendo, Square Enix, etc.)
+    "fsb", "wem", "svs", "psh", "vsv", "scd", "awb", "acb", "adx", "hca", "aix",
+    "brstm", "bcstm", "bfstm", "bfwav", "bcwav", "brwav", "bwav", "dsp", "idsp",
+    "vag", "svag", "xa", "str", "msf", "ss2", "ads", "genh", "txth", "hps", "ast",
+    "rsd", "rwsd", "rws", "snd", "xwb", "xma", "at3", "aa3", "oma", "bnsf", "bns",
+    "ktss", "bgw", "sfd", "thp", "baf", "asf", "ckd", "csb", "eaac", "g1l", "ikm",
+    "isd", "mus", "nxa", "p3d", "sab", "sad", "sd9", "sgb", "sgd", "smh", "sng",
+    "sps", "stma", "swav", "vgs", "vs", "mib", "mih", "int", "raw", "pcm", "adp",
+    "bnk",
 })
 
 MULTITRACK_EXTENSIONS: frozenset[str] = frozenset({
-    "gbs", "nsf", "nsfe", "hes", "ay", "kss", "sap", "fsb",
-    "ftm", "0cc", "dnm", "sid", "psid", "rsid",
+    "gbs", "nsf", "nsfe", "hes", "ay", "kss", "sap",
+    "ftm", "0cc", "dnm", "mptm", "sid", "psid", "rsid",
+    "fsb", "awb", "acb", "xwb", "rwsd", "sab", "bnk",
 })
 
 
