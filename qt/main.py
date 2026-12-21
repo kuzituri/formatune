@@ -15,7 +15,6 @@ def _resolve_icon() -> Path | None:
     here = Path(__file__).resolve().parent
     candidates = [
         here / "assets" / "icon.png",
-        here.parent / "rust" / "formatune-egui" / "assets" / "icon.png",
         here.parent / "rust" / "target" / "release" / "formatune.ico",
     ]
     for c in candidates:
