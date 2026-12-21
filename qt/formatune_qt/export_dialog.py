@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import re
+import shutil
+import tempfile
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import QMimeData, QTimer, QUrl
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -24,6 +28,36 @@ from PySide6.QtWidgets import (
 )
 
 from .ffi import FormatuneEngineFFI
+
+_INVALID_FILENAME_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
+
+
+def clipboard_cache_dir() -> Path:
+    """Return the dedicated temporary cache directory for clipboard-only exports."""
+    return Path(tempfile.gettempdir()) / "formatune_clipboard_cache"
+
+
+def cleanup_clipboard_cache() -> None:
+    """Remove all temporary files created for clipboard-only exports."""
+    cache_dir = clipboard_cache_dir()
+    if cache_dir.is_dir():
+        shutil.rmtree(cache_dir, ignore_errors=True)
+
+
+def _sanitize_filename(name: str, fallback: str = "formatune_export") -> str:
+    cleaned = _INVALID_FILENAME_RE.sub("_", (name or "").strip()).strip(". ")
+    return cleaned if cleaned else fallback
+
+
+def copy_file_to_clipboard(path: Path) -> bool:
+    """Place a local file on the OS clipboard (CF_HDROP on Windows) for Ctrl+V pasting."""
+    cb = QApplication.clipboard()
+    if cb is None or not path.is_file():
+        return False
+    mime = QMimeData()
+    mime.setUrls([QUrl.fromLocalFile(str(path.resolve()))])
+    cb.setMimeData(mime)
+    return True
 
 
 class ExportDialog(QDialog):
@@ -43,6 +77,8 @@ class ExportDialog(QDialog):
         self._decoder_settings = decoder_settings
         self._ja = ja
         self._running = False
+        self._active_clipboard_mode = False
+        self._active_out_path: Path | None = None
 
         self.setWindowTitle("書き出し / 変換" if ja else "Export / Convert Audio")
         self.setMinimumWidth(460)
@@ -59,14 +95,30 @@ class ExportDialog(QDialog):
         self.fmt_combo.currentTextChanged.connect(self._on_format_changed)
         form.addRow("フォーマット" if ja else "Format", self.fmt_combo)
 
+        # Clipboard-only mode (no persistent file saved on disk)
+        self.clipboard_check = QCheckBox(
+            "ファイルを残さずクリップボードにコピー" if ja else "Copy to clipboard without saving"
+        )
+        self.clipboard_check.setChecked(False)
+        self.clipboard_check.toggled.connect(self._on_clipboard_mode_toggled)
+        form.addRow("", self.clipboard_check)
+
         # Output path picker
-        default_stem = Path(snapshot.get("fileName") or "formatune_export").stem
+        meta = snapshot.get("metadata") or {}
+        raw_song = str(meta.get("song") or "").strip()
+        file_stem = Path(snapshot.get("fileName") or "formatune_export").stem
+        default_stem = _sanitize_filename(
+            raw_song if raw_song and raw_song.lower() != "untitled" else file_stem,
+            fallback="formatune_export",
+        )
+        self._default_stem = default_stem
+
         out_row = QHBoxLayout()
         self.path_edit = QLineEdit(str(Path.home() / "Music" / f"{default_stem}.wav"))
-        browse_btn = QPushButton("参照..." if ja else "Browse...")
-        browse_btn.clicked.connect(self._browse_output)
+        self.browse_btn = QPushButton("参照..." if ja else "Browse...")
+        self.browse_btn.clicked.connect(self._browse_output)
         out_row.addWidget(self.path_edit, 1)
-        out_row.addWidget(browse_btn)
+        out_row.addWidget(self.browse_btn)
         form.addRow("保存先" if ja else "Output File", out_row)
 
         # Loop count & Fade
@@ -108,6 +160,7 @@ class ExportDialog(QDialog):
 
         self.status_lbl = QLabel("")
         self.status_lbl.setObjectName("MutedLabel")
+        self.status_lbl.setWordWrap(True)
         layout.addWidget(self.status_lbl)
 
         # Buttons
@@ -127,6 +180,14 @@ class ExportDialog(QDialog):
         self._poll_timer.setInterval(80)
         self._poll_timer.timeout.connect(self._poll)
 
+    def _on_clipboard_mode_toggled(self, checked: bool) -> None:
+        self.path_edit.setEnabled(not checked)
+        self.browse_btn.setEnabled(not checked)
+        if checked:
+            self.start_btn.setText("変換してコピー" if self._ja else "Convert & Copy")
+        else:
+            self.start_btn.setText("書き出し開始" if self._ja else "Start Export")
+
     def _on_format_changed(self, fmt: str) -> None:
         self.bitrate_combo.setEnabled(fmt == "mp3")
         cur = Path(self.path_edit.text().strip() or "export.wav")
@@ -144,12 +205,20 @@ class ExportDialog(QDialog):
             self.path_edit.setText(path)
 
     def _on_start(self) -> None:
-        out_path = self.path_edit.text().strip()
-        if not out_path:
-            return
-        Path(out_path).parent.mkdir(parents=True, exist_ok=True)
-        cfg = self._snapshot.get("config", {})
         fmt = self.fmt_combo.currentText()
+        clipboard_mode = self.clipboard_check.isChecked()
+        if clipboard_mode:
+            cleanup_clipboard_cache()
+            cache_dir = clipboard_cache_dir()
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            out_path = str(cache_dir / f"{self._default_stem}.{fmt}")
+        else:
+            out_path = self.path_edit.text().strip()
+            if not out_path:
+                return
+            Path(out_path).parent.mkdir(parents=True, exist_ok=True)
+
+        cfg = self._snapshot.get("config", {})
         opts = {
             "format": fmt,
             "loopCount": self.loop_spin.value(),
@@ -174,8 +243,11 @@ class ExportDialog(QDialog):
             )
             return
 
+        self._active_clipboard_mode = clipboard_mode
+        self._active_out_path = Path(out_path)
         self._running = True
         self.start_btn.setEnabled(False)
+        self.clipboard_check.setEnabled(False)
         self.status_lbl.setText("レンダリング中..." if self._ja else "Rendering...")
         self._poll_timer.start()
 
@@ -186,20 +258,39 @@ class ExportDialog(QDialog):
             self._poll_timer.stop()
             self._running = False
             self.start_btn.setEnabled(True)
+            self.clipboard_check.setEnabled(True)
             if res.get("ok"):
                 self.progress.setValue(1000)
                 kb = res.get("bytes", 0) / 1024.0
-                self.status_lbl.setText(
-                    f"完了: {res.get('path')} ({kb:.1f} KB)"
-                    if self._ja
-                    else f"Done: {res.get('path')} ({kb:.1f} KB)"
-                )
+                if self._active_clipboard_mode:
+                    out_p = Path(res.get("path") or str(self._active_out_path or ""))
+                    if copy_file_to_clipboard(out_p):
+                        self.status_lbl.setText(
+                            f"{out_p.name} ({kb:.1f} KB) をクリップボードにコピーしました（終了時に一時ファイル自動削除）"
+                            if self._ja
+                            else f"Copied {out_p.name} ({kb:.1f} KB) to clipboard (temp file auto-deleted on exit)"
+                        )
+                    else:
+                        self.status_lbl.setText(
+                            "クリップボードへのコピーに失敗しました。"
+                            if self._ja
+                            else "Failed to copy file to clipboard."
+                        )
+                else:
+                    self.status_lbl.setText(
+                        f"完了: {res.get('path')} ({kb:.1f} KB)"
+                        if self._ja
+                        else f"Done: {res.get('path')} ({kb:.1f} KB)"
+                    )
             else:
+                if self._active_clipboard_mode:
+                    cleanup_clipboard_cache()
                 self.status_lbl.setText(str(res.get("error", "Export failed")))
         elif not running:
             self._poll_timer.stop()
             self._running = False
             self.start_btn.setEnabled(True)
+            self.clipboard_check.setEnabled(True)
 
     def _on_cancel(self) -> None:
         if self._running:
@@ -211,5 +302,7 @@ class ExportDialog(QDialog):
     def closeEvent(self, event) -> None:  # noqa: N802
         if self._running:
             self._engine.export_cancel()
+            if self._active_clipboard_mode:
+                cleanup_clipboard_cache()
         self._poll_timer.stop()
         super().closeEvent(event)

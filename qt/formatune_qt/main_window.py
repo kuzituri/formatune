@@ -42,7 +42,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .export_dialog import ExportDialog
+from .export_dialog import ExportDialog, cleanup_clipboard_cache
 from .ffi import (
     EQ_BAND_COUNT,
     EQ_FREQUENCIES_HZ,
@@ -224,6 +224,7 @@ class FormatuneMainWindow(QMainWindow):
         self.setAcceptDrops(True)
         self.setDockNestingEnabled(True)
         self.setTabPosition(Qt.DockWidgetArea.AllDockWidgetAreas, QTabWidget.TabPosition.North)
+        cleanup_clipboard_cache()
 
         self.engine = FormatuneEngineFFI()
         self._config: dict[str, Any] = self._load_config()
@@ -1690,5 +1691,6 @@ class FormatuneMainWindow(QMainWindow):
             self._scan_worker.cancel()
             self._scan_worker.wait(500)
         self._save_config()
+        cleanup_clipboard_cache()
         self.engine.close()
         super().closeEvent(event)
