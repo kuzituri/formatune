@@ -237,7 +237,8 @@ class FormatuneMainWindow(QMainWindow):
         self._library_entries: list[LibraryEntry] = []
         self._play_queue: list[tuple[int, int]] = []
         self._item_by_key: dict[tuple[int, int], QTreeWidgetItem] = {}
-        self._selected_folder_filter: str = ""
+        self._folder_item_by_key: dict[str, QTreeWidgetItem] = {}
+        self._selected_folder_filter: str = "."
         self._current_entry_idx: int = -1
         self._current_track_index: int = 0
         self._duration_ms: int = 0
@@ -253,10 +254,12 @@ class FormatuneMainWindow(QMainWindow):
             **dict(self._config.get("decoderSettings", {})),
         }
         self._default_length_secs: int = int(self._config.get("defaultLengthSecs", 150))
+        self._infinite_loop: bool = bool(self._config.get("infiniteLoop", False))
 
-        # Apply saved volume / SoundFont / BIOS / EQ / Decoder settings
+        # Apply saved volume / loop mode / SoundFont / BIOS / EQ / Decoder settings
         vol = float(self._config.get("volume", 0.85))
         self.engine.set_master_volume(vol)
+        self.engine.set_loop_mode(self._infinite_loop)
         self.engine.set_default_length_secs(self._default_length_secs)
         if sf := self._config.get("soundfontPath"):
             if Path(sf).is_file():
@@ -283,6 +286,7 @@ class FormatuneMainWindow(QMainWindow):
             if p.is_dir():
                 self.load_folder(p, auto_play=False)
 
+        self._restore_last_track()
         self._sync_snapshot(self.engine.snapshot())
 
         self._viz_timer = QTimer(self)
@@ -621,6 +625,7 @@ class FormatuneMainWindow(QMainWindow):
 
         self.loop_btn = QPushButton()
         self.loop_btn.setCheckable(True)
+        self.loop_btn.setChecked(self._infinite_loop)
         self.loop_btn.toggled.connect(self._on_loop_toggled)
         ctrl_row.addWidget(self.loop_btn)
 
@@ -710,7 +715,7 @@ class FormatuneMainWindow(QMainWindow):
             self.menu_theme.addAction(act)
             self._theme_actions[key] = act
 
-        # Top Toolbar (clean, no top-right JP/EN button)
+        # Top Toolbar
         top_tb = QToolBar("Main", self)
         top_tb.setObjectName("MainToolBar")
         top_tb.setMovable(False)
@@ -744,6 +749,13 @@ class FormatuneMainWindow(QMainWindow):
         self.theme_combo.setCurrentIndex(list(THEMES.keys()).index(self._theme_key))
         self.theme_combo.currentIndexChanged.connect(self._on_theme_combo)
         top_tb.addWidget(self.theme_combo)
+
+        self.lang_combo = QComboBox()
+        self.lang_combo.addItem("日本語", True)
+        self.lang_combo.addItem("English", False)
+        self.lang_combo.setCurrentIndex(0 if self._ja else 1)
+        self.lang_combo.currentIndexChanged.connect(self._on_lang_combo)
+        top_tb.addWidget(self.lang_combo)
 
         spacer = QWidget()
         spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
@@ -848,6 +860,11 @@ class FormatuneMainWindow(QMainWindow):
             self.theme_combo.setCurrentIndex(idx)
             self.theme_combo.blockSignals(False)
 
+    def _on_lang_combo(self, idx: int) -> None:
+        ja = bool(self.lang_combo.itemData(idx))
+        if ja != self._ja:
+            self._set_lang(ja)
+
     def _set_lang(self, ja: bool) -> None:
         self._ja = ja
         self._apply_language()
@@ -855,6 +872,11 @@ class FormatuneMainWindow(QMainWindow):
 
     def _apply_language(self) -> None:
         ja = self._ja
+        lang_idx = 0 if ja else 1
+        if self.lang_combo.currentIndex() != lang_idx:
+            self.lang_combo.blockSignals(True)
+            self.lang_combo.setCurrentIndex(lang_idx)
+            self.lang_combo.blockSignals(False)
         self.menu_file.setTitle("ファイル" if ja else "File")
         self.act_open_file.setText("ファイルを開く..." if ja else "Open File...")
         self.act_open_folder.setText("フォルダを開く..." if ja else "Open Folder...")
@@ -981,8 +1003,8 @@ class FormatuneMainWindow(QMainWindow):
         if not files:
             files = [Path(paths[0])]
         self._library_root = files[0].parent
-        self._library_entries = [self._build_entry(f, f.parent.name) for f in files]
-        self._selected_folder_filter = ""
+        self._library_entries = [self._build_entry(f, ".") for f in files]
+        self._selected_folder_filter = "."
         self._current_entry_idx = -1
         self._current_track_index = 0
         self._rebuild_folder_tree()
@@ -1011,7 +1033,7 @@ class FormatuneMainWindow(QMainWindow):
                     entries.append(self._build_entry(p, rel_label))
         self._library_root = root
         self._library_entries = entries
-        self._selected_folder_filter = ""
+        self._selected_folder_filter = "."
         self._current_entry_idx = -1
         self._current_track_index = 0
         self._config["lastFolder"] = str(root)
@@ -1023,31 +1045,44 @@ class FormatuneMainWindow(QMainWindow):
 
     def _rebuild_folder_tree(self) -> None:
         self.folder_tree.clear()
+        self._folder_item_by_key.clear()
         if not self._library_entries:
             return
-        root_name = self._library_root.name if self._library_root else "Library"
-        all_item = QTreeWidgetItem([f"{root_name} ({len(self._library_entries)})"])
-        all_item.setData(0, Qt.ItemDataRole.UserRole, "")
-        self.folder_tree.addTopLevelItem(all_item)
-
         counts: dict[str, int] = {}
         for e in self._library_entries:
             counts[e.rel_folder] = counts.get(e.rel_folder, 0) + 1
+
+        root_name = self._library_root.name if self._library_root else "Library"
+        root_direct = counts.get(".", 0)
+        all_item = QTreeWidgetItem([f"{root_name} ({root_direct})"])
+        all_item.setData(0, Qt.ItemDataRole.UserRole, ".")
+        self.folder_tree.addTopLevelItem(all_item)
+        self._folder_item_by_key["."] = all_item
 
         for folder_key in sorted(k for k in counts if k != "."):
             item = QTreeWidgetItem([f"{folder_key} ({counts[folder_key]})"])
             item.setData(0, Qt.ItemDataRole.UserRole, folder_key)
             all_item.addChild(item)
+            self._folder_item_by_key[folder_key] = item
         all_item.setExpanded(True)
-        self.folder_tree.setCurrentItem(all_item)
+        target_item = self._folder_item_by_key.get(self._selected_folder_filter, all_item)
+        self.folder_tree.setCurrentItem(target_item)
+
+    def _select_folder_in_tree(self, folder_key: str) -> None:
+        key = folder_key or "."
+        self._selected_folder_filter = key
+        item = self._folder_item_by_key.get(key)
+        if item is not None:
+            self.folder_tree.setCurrentItem(item)
 
     def _on_folder_selected(self, item: QTreeWidgetItem) -> None:
-        self._selected_folder_filter = item.data(0, Qt.ItemDataRole.UserRole) or ""
+        val = item.data(0, Qt.ItemDataRole.UserRole)
+        self._selected_folder_filter = val if isinstance(val, str) and val else "."
         self._refresh_track_list()
 
     def _refresh_track_list(self) -> None:
         query = self.search_edit.text().strip().lower()
-        folder_filter = self._selected_folder_filter
+        folder_filter = self._selected_folder_filter or "."
 
         expanded_entries: set[int] = set()
         for i in range(self.tracks_tree.topLevelItemCount()):
@@ -1063,14 +1098,14 @@ class FormatuneMainWindow(QMainWindow):
 
         multitrack_count = sum(
             1 for e in self._library_entries
-            if (not folder_filter or e.rel_folder == folder_filter) and len(e.subtracks) > 1
+            if e.rel_folder == folder_filter and len(e.subtracks) > 1
         )
         auto_expand_multi = multitrack_count <= 20
         row_num = 0
         total_playable = 0
 
         for idx, e in enumerate(self._library_entries):
-            if folder_filter and e.rel_folder != folder_filter:
+            if e.rel_folder != folder_filter:
                 continue
 
             has_subs = len(e.subtracks) > 1
@@ -1205,7 +1240,14 @@ class FormatuneMainWindow(QMainWindow):
         elif chosen == act_reveal:
             subprocess.Popen(["explorer", "/select,", str(entry.path)])
 
-    def play_entry(self, entry_idx: int, track_index: int = 0) -> None:
+    def play_entry(
+        self,
+        entry_idx: int,
+        track_index: int = 0,
+        *,
+        auto_play: bool = True,
+        show_errors: bool = True,
+    ) -> None:
         if not (0 <= entry_idx < len(self._library_entries)):
             return
         entry = self._library_entries[entry_idx]
@@ -1214,12 +1256,19 @@ class FormatuneMainWindow(QMainWindow):
         else:
             snap = self.engine.load_file(entry.path, track_index)
         if "error" in snap:
-            QMessageBox.warning(self, "Load Error", str(snap["error"]))
+            if show_errors:
+                QMessageBox.warning(self, "Load Error", str(snap["error"]))
             return
+
+        if not auto_play and snap.get("isPlaying"):
+            self.engine.toggle_play()
+            snap = self.engine.snapshot()
 
         self._current_entry_idx = entry_idx
         meta = snap.get("metadata") or {}
         self._current_track_index = int(meta.get("trackIndex", track_index))
+        self._config["lastTrackPath"] = str(entry.path)
+        self._config["lastTrackIndex"] = self._current_track_index
         self.piano_roll.clear_history()
 
         # Sync tag title / duration / subtracks back into library entry
@@ -1281,6 +1330,8 @@ class FormatuneMainWindow(QMainWindow):
             return
         self._current_entry_idx = -1
         self._current_track_index = 0
+        self._config.pop("lastTrackPath", None)
+        self._config["lastTrackIndex"] = 0
         self.piano_roll.clear_history()
         self._sync_snapshot(snap)
 
@@ -1308,7 +1359,9 @@ class FormatuneMainWindow(QMainWindow):
         self._config["volume"] = val / 100.0
 
     def _on_loop_toggled(self, infinite: bool) -> None:
-        self.engine.set_loop_mode(infinite)
+        self._infinite_loop = bool(infinite)
+        self._config["infiniteLoop"] = self._infinite_loop
+        self.engine.set_loop_mode(self._infinite_loop)
         self._update_loop_btn_text()
 
     def _update_loop_btn_text(self) -> None:
@@ -1485,6 +1538,7 @@ class FormatuneMainWindow(QMainWindow):
 
         cfg = snap.get("config") or {}
         is_inf = str(cfg.get("loopMode", "")).lower() == "infinite"
+        self._infinite_loop = is_inf
         if self.loop_btn.isChecked() != is_inf:
             self.loop_btn.blockSignals(True)
             self.loop_btn.setChecked(is_inf)
@@ -1535,8 +1589,8 @@ class FormatuneMainWindow(QMainWindow):
             files = [p for p in paths if p.is_file()]
         if files:
             self._library_root = files[0].parent
-            self._library_entries = [self._build_entry(f, f.parent.name) for f in files]
-            self._selected_folder_filter = ""
+            self._library_entries = [self._build_entry(f, ".") for f in files]
+            self._selected_folder_filter = "."
             self._current_entry_idx = -1
             self._current_track_index = 0
             self._rebuild_folder_tree()
@@ -1545,6 +1599,54 @@ class FormatuneMainWindow(QMainWindow):
             self.play_entry(0, 0)
 
     # ------------------------------------------------------------------ Persistence
+
+    def _restore_last_track(self) -> None:
+        raw_path = self._config.get("lastTrackPath")
+        if not raw_path or not isinstance(raw_path, str):
+            return
+        target = Path(raw_path)
+        if not target.is_file():
+            return
+        try:
+            track_idx = max(0, int(self._config.get("lastTrackIndex", 0)))
+        except (TypeError, ValueError):
+            track_idx = 0
+        norm_target = os.path.normcase(os.path.abspath(str(target)))
+
+        matched_idx = -1
+        for i, e in enumerate(self._library_entries):
+            if os.path.normcase(os.path.abspath(str(e.path))) == norm_target:
+                matched_idx = i
+                break
+
+        if matched_idx >= 0:
+            entry = self._library_entries[matched_idx]
+            if entry.rel_folder != self._selected_folder_filter:
+                self._select_folder_in_tree(entry.rel_folder)
+                self._refresh_track_list()
+            self.play_entry(matched_idx, track_idx, auto_play=False, show_errors=False)
+            return
+
+        if not self._library_entries:
+            self._library_root = target.parent
+            self._library_entries = [self._build_entry(target, ".")]
+            self._selected_folder_filter = "."
+            self._rebuild_folder_tree()
+            self._refresh_track_list()
+            self._start_meta_scan()
+            self.play_entry(0, track_idx, auto_play=False, show_errors=False)
+            return
+
+        snap = self.engine.load_file(target, track_idx)
+        if "error" in snap:
+            return
+        if snap.get("isPlaying"):
+            self.engine.toggle_play()
+            snap = self.engine.snapshot()
+        meta = snap.get("metadata") or {}
+        self._current_entry_idx = -1
+        self._current_track_index = int(meta.get("trackIndex", track_idx))
+        self._sync_snapshot(snap)
 
     def _load_config(self) -> dict[str, Any]:
         p = _config_path()
@@ -1558,6 +1660,10 @@ class FormatuneMainWindow(QMainWindow):
     def _save_config(self) -> None:
         self._config["lang"] = "ja" if self._ja else "en"
         self._config["theme"] = self._theme_key
+        self._config["infiniteLoop"] = bool(self._infinite_loop)
+        if 0 <= self._current_entry_idx < len(self._library_entries):
+            self._config["lastTrackPath"] = str(self._library_entries[self._current_entry_idx].path)
+            self._config["lastTrackIndex"] = int(self._current_track_index)
         try:
             _config_path().write_text(
                 json.dumps(self._config, ensure_ascii=False, indent=2), encoding="utf-8"
