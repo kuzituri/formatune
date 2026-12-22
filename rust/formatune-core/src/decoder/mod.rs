@@ -3,6 +3,7 @@ pub mod demo;
 pub mod ffmpeg;
 pub mod ftm;
 pub mod gme;
+pub(crate) mod gme_meta;
 pub mod gsf;
 pub mod midi;
 pub mod openmpt;
