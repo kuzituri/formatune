@@ -1,24 +1,16 @@
 use std::collections::HashMap;
 
-use crate::decoder::aopsf::AoPsf2Decoder;
 use crate::decoder::demo::DemoChiptuneDecoder;
-use crate::decoder::ftm::FtmDecoder;
-use crate::decoder::gme::GmeDecoder;
-use crate::decoder::gme_meta::find_m3u_for_file;
-use crate::decoder::gsf::GsfDecoder;
-use crate::decoder::midi::{has_soundfont, soundfont_name, MidiDecoder};
-use crate::decoder::ffmpeg::{is_ffmpeg_primary_extension, looks_like_flac, FfmpegDecoder};
-use crate::decoder::openmpt::OpenMptDecoder;
-use crate::decoder::psf::{has_psf_bios, PsfDecoder};
-use crate::decoder::sexypsf::SexyPsfDecoder;
-use crate::decoder::twosf::TwoSfDecoder;
-use crate::decoder::usf::UsfDecoder;
-use crate::decoder::vgmstream::VgmstreamDecoder;
-use crate::decoder::xmp::XmpDecoder;
+use crate::decoder::loader::{
+    open_decoder_for_bytes, open_decoder_for_subtrack_inspect, resolve_decoder_volume,
+    resolve_format_volume, DecoderKind,
+};
+use crate::decoder::midi::{has_soundfont, soundfont_name};
+use crate::decoder::psf::has_psf_bios;
 use crate::decoder::{capture_triggered_wave, AudioDecoder, CHANNEL_WAVE_SAMPLES};
+use crate::dsp::eq::{EqConfig, GraphicEq10};
 use crate::dsp::loop_fade::LoopFadeController;
 use crate::dsp::mixer::ChannelMixer;
-use crate::dsp::eq::{EqConfig, GraphicEq10};
 use crate::dsp::pitch::PitchResampler;
 use crate::dsp::pitch_detect::detect_midi_note_and_amp;
 use crate::dsp::time_stretch::WsolaStretcher;
@@ -28,22 +20,6 @@ use crate::metadata::{
 
 const WAVEFORM_PREVIEW_LEN: usize = 256;
 const MASTER_RING_LEN: usize = 2048;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DecoderKind {
-    Demo,
-    Gme,
-    Vgmstream,
-    Xmp,
-    OpenMpt,
-    Ftm,
-    Gsf,
-    TwoSf,
-    Usf,
-    Psf,
-    Midi,
-    Ffmpeg,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RenderStatus {
@@ -148,172 +124,15 @@ impl FormatuneEngine {
         file_name: &str,
         libs: &HashMap<String, Vec<u8>>,
     ) -> Result<EngineSnapshot, String> {
-        let lookup_lib = |lib_name: &str| {
-            let target = lib_name.to_ascii_lowercase();
-            libs.iter()
-                .find(|(k, _)| k.to_ascii_lowercase() == target)
-                .map(|(_, v)| v.clone())
-        };
-
-        // 1. PSF family magic detection
-        if data.len() >= 4 && &data[0..3] == b"PSF" {
-            match data[3] {
-                0x01 => {
-                    if has_psf_bios() && !self.config.decoder_settings.psf_prefer_hle {
-                        let dec = PsfDecoder::open_bytes(data, self.sample_rate, file_name, lookup_lib)?;
-                        self.install_decoder(Box::new(dec), DecoderKind::Psf, file_name.to_string())?;
-                    } else {
-                        let dec = SexyPsfDecoder::open_bytes(data, self.sample_rate, file_name, lookup_lib)?;
-                        self.install_decoder(Box::new(dec), DecoderKind::Psf, file_name.to_string())?;
-                    }
-                    return Ok(self.snapshot());
-                }
-                0x02 => {
-                    if has_psf_bios() && !self.config.decoder_settings.psf_prefer_hle {
-                        let dec = PsfDecoder::open_bytes(data, self.sample_rate, file_name, lookup_lib)?;
-                        self.install_decoder(Box::new(dec), DecoderKind::Psf, file_name.to_string())?;
-                    } else {
-                        let dec = AoPsf2Decoder::open_bytes(data, self.sample_rate, file_name, lookup_lib)?;
-                        self.install_decoder(Box::new(dec), DecoderKind::Psf, file_name.to_string())?;
-                    }
-                    return Ok(self.snapshot());
-                }
-                0x21 => {
-                    let dec = UsfDecoder::open_bytes(data, self.sample_rate, file_name, lookup_lib)?;
-                    self.install_decoder(Box::new(dec), DecoderKind::Usf, file_name.to_string())?;
-                    return Ok(self.snapshot());
-                }
-                0x22 => {
-                    let dec = GsfDecoder::open_bytes(data, self.sample_rate, file_name, lookup_lib)?;
-                    self.install_decoder(Box::new(dec), DecoderKind::Gsf, file_name.to_string())?;
-                    return Ok(self.snapshot());
-                }
-                0x24 => {
-                    let dec = TwoSfDecoder::open_bytes(data, self.sample_rate, file_name, lookup_lib)?;
-                    self.install_decoder(Box::new(dec), DecoderKind::TwoSf, file_name.to_string())?;
-                    return Ok(self.snapshot());
-                }
-                _ => {}
-            }
-        }
-
-        let ext = file_name
-            .rsplit('.')
-            .next()
-            .unwrap_or("")
-            .to_ascii_lowercase();
-
-        // 2. MIDI (.mid / .midi / .smf / .rmi or MThd magic)
-        let is_midi = (data.len() >= 4 && &data[0..4] == b"MThd")
-            || matches!(ext.as_str(), "mid" | "midi" | "smf" | "rmi");
-        if is_midi {
-            let dec = MidiDecoder::open_bytes(data, self.sample_rate, file_name)?;
-            self.install_decoder(Box::new(dec), DecoderKind::Midi, file_name.to_string())?;
-            return Ok(self.snapshot());
-        }
-
-        // 2b. FamiTracker (.ftm)
-        if matches!(ext.as_str(), "ftm" | "0cc" | "dnm") || crate::decoder::ftm::looks_like_ftm(data) {
-            let dec = FtmDecoder::open_bytes(data, self.sample_rate, file_name)?;
-            self.install_decoder(Box::new(dec), DecoderKind::Ftm, file_name.to_string())?;
-            return Ok(self.snapshot());
-        }
-
-        // 2c. Standalone general audio via FFmpeg (.mp3, .flac, .m4a, .aac, .alac, .opus, .wma, .aiff, etc.)
-        if is_ffmpeg_primary_extension(ext.as_str()) || looks_like_flac(data) {
-            if let Ok(dec) = FfmpegDecoder::open_bytes(data, self.sample_rate, file_name) {
-                self.install_decoder(Box::new(dec), DecoderKind::Ffmpeg, file_name.to_string())?;
-                return Ok(self.snapshot());
-            }
-        }
-
-        // 3. OpenMPT (.mptm) & Tracker modules (libxmp -> fallback to libopenmpt)
-        if ext == "mptm" {
-            let dec = OpenMptDecoder::open_bytes(data, self.sample_rate, file_name)?;
-            self.install_decoder(Box::new(dec), DecoderKind::OpenMpt, file_name.to_string())?;
-            return Ok(self.snapshot());
-        }
-
-        let prefer_xmp = matches!(
-            ext.as_str(),
-            "mod" | "xm" | "s3m" | "it" | "med" | "stm" | "mtm" | "ult" | "669" | "far" | "okt"
-                | "ptm" | "mdl" | "imf" | "amf" | "dbm" | "umx"
-        );
-        if prefer_xmp {
-            if let Ok(dec) = XmpDecoder::open_bytes(data, self.sample_rate, file_name) {
-                self.install_decoder(Box::new(dec), DecoderKind::Xmp, file_name.to_string())?;
-                return Ok(self.snapshot());
-            }
-            if let Ok(dec) = OpenMptDecoder::open_bytes(data, self.sample_rate, file_name) {
-                self.install_decoder(Box::new(dec), DecoderKind::OpenMpt, file_name.to_string())?;
-                return Ok(self.snapshot());
-            }
-        }
-
-        // 4. GME chiptunes & SNES SPC
-        let m3u_buf = find_m3u_for_file(file_name, libs);
-        let m3u_data = m3u_buf.as_deref();
-        let prefer_gme = matches!(
-            ext.as_str(),
-            "nsf" | "nsfe" | "spc" | "gbs" | "vgm" | "vgz" | "hes" | "ay" | "gym" | "kss" | "sap"
-        ) || (data.len() >= 11 && &data[0..11] == b"SNES-SPC700");
-
-        if prefer_gme {
-            match GmeDecoder::open_bytes_with_m3u(data, self.sample_rate, file_name, m3u_data) {
-                Ok(dec) => {
-                    self.install_decoder(Box::new(dec), DecoderKind::Gme, file_name.to_string())?;
-                    return Ok(self.snapshot());
-                }
-                Err(gme_err) => {
-                    if let Ok(vgm_dec) =
-                        VgmstreamDecoder::open_bytes(data, self.sample_rate, file_name)
-                    {
-                        self.install_decoder(
-                            Box::new(vgm_dec),
-                            DecoderKind::Vgmstream,
-                            file_name.to_string(),
-                        )?;
-                        return Ok(self.snapshot());
-                    }
-                    return Err(gme_err);
-                }
-            }
-        }
-
-        // 5. VGMStream -> fallback to libxmp -> fallback to GME
-        match VgmstreamDecoder::open_bytes(data, self.sample_rate, file_name) {
-            Ok(dec) => {
-                self.install_decoder(Box::new(dec), DecoderKind::Vgmstream, file_name.to_string())?;
-                Ok(self.snapshot())
-            }
-            Err(vgm_err) => {
-                if let Ok(xmp_dec) = XmpDecoder::open_bytes(data, self.sample_rate, file_name) {
-                    self.install_decoder(Box::new(xmp_dec), DecoderKind::Xmp, file_name.to_string())?;
-                    return Ok(self.snapshot());
-                }
-                match GmeDecoder::open_bytes_with_m3u(data, self.sample_rate, file_name, m3u_data) {
-                    Ok(gme_dec) => {
-                        self.install_decoder(
-                            Box::new(gme_dec),
-                            DecoderKind::Gme,
-                            file_name.to_string(),
-                        )?;
-                        Ok(self.snapshot())
-                    }
-                    Err(_) => {
-                        if let Ok(ff_dec) = FfmpegDecoder::open_bytes(data, self.sample_rate, file_name) {
-                            self.install_decoder(
-                                Box::new(ff_dec),
-                                DecoderKind::Ffmpeg,
-                                file_name.to_string(),
-                            )?;
-                            return Ok(self.snapshot());
-                        }
-                        Err(vgm_err)
-                    }
-                }
-            }
-        }
+        let (dec, kind) = open_decoder_for_bytes(
+            data,
+            file_name,
+            libs,
+            self.sample_rate,
+            self.config.decoder_settings.psf_prefer_hle,
+        )?;
+        self.install_decoder(dec, kind, file_name.to_string())?;
+        Ok(self.snapshot())
     }
 
     fn install_decoder(
@@ -442,36 +261,7 @@ impl FormatuneEngine {
         file_name: &str,
         libs: &HashMap<String, Vec<u8>>,
     ) -> Result<Vec<SubtrackSummary>, String> {
-        let ext = file_name
-            .rsplit('.')
-            .next()
-            .unwrap_or("")
-            .to_ascii_lowercase();
-
-        let is_gme = matches!(
-            ext.as_str(),
-            "nsf" | "nsfe" | "spc" | "gbs" | "vgm" | "vgz" | "hes" | "ay" | "gym" | "kss" | "sap"
-        );
-        let m3u_buf = find_m3u_for_file(file_name, libs);
-        let m3u_data = m3u_buf.as_deref();
-
-        let dec: Box<dyn AudioDecoder> = if matches!(ext.as_str(), "ftm" | "0cc" | "dnm")
-            || crate::decoder::ftm::looks_like_ftm(data)
-        {
-            Box::new(FtmDecoder::open_bytes(data, 44_100, file_name)?)
-        } else if is_gme {
-            match GmeDecoder::open_bytes_with_m3u_opts(data, 44_100, file_name, m3u_data, false) {
-                Ok(d) => Box::new(d),
-                Err(_) => Box::new(VgmstreamDecoder::open_bytes(data, 44_100, file_name)?),
-            }
-        } else {
-            match VgmstreamDecoder::open_bytes(data, 44_100, file_name) {
-                Ok(d) => Box::new(d),
-                Err(_) => Box::new(GmeDecoder::open_bytes_with_m3u_opts(
-                    data, 44_100, file_name, m3u_data, false,
-                )?),
-            }
-        };
+        let dec = open_decoder_for_subtrack_inspect(data, file_name, libs)?;
 
         let count = dec.track_count().min(512);
         let default_cfg = PlaybackConfig::default();
@@ -690,81 +480,17 @@ impl FormatuneEngine {
         }
     }
 
-    fn active_decoder_volume(&self) -> f32 {
-        let s = &self.config.decoder_settings;
-        let raw = match self.decoder_kind {
-            DecoderKind::Demo => 1.0,
-            DecoderKind::Gme => s.gme_volume,
-            DecoderKind::Vgmstream => s.vgmstream_volume,
-            DecoderKind::Xmp => s.xmp_volume,
-            DecoderKind::OpenMpt => s.openmpt_volume,
-            DecoderKind::Ftm => s.ftm_volume,
-            DecoderKind::Gsf => s.gsf_volume,
-            DecoderKind::TwoSf => s.twosf_volume,
-            DecoderKind::Usf => s.usf_volume,
-            DecoderKind::Psf => s.psf_volume,
-            DecoderKind::Midi => s.midi_volume,
-            DecoderKind::Ffmpeg => s.ffmpeg_volume,
-        };
-        if raw.is_finite() {
-            raw.clamp(0.0, 2.0)
-        } else {
-            1.0
-        }
-    }
-
     fn active_format_volume(&self) -> f32 {
-        let map = &self.config.decoder_settings.format_volumes;
-        if map.is_empty() {
-            return 1.0;
-        }
-        let lookup = |key: &str| -> Option<f32> {
-            if key.is_empty() {
-                return None;
-            }
-            map.get(key)
-                .copied()
-                .filter(|v| v.is_finite())
-                .map(|v| v.clamp(0.0, 2.0))
-        };
-
-        let ext_key = self
-            .file_name
-            .rsplit_once('.')
-            .map(|(_, ext)| ext.trim().to_ascii_uppercase())
-            .unwrap_or_default();
-        if let Some(v) = lookup(&ext_key) {
-            return v;
-        }
-
-        let meta_key = self.current_metadata.format.trim().to_ascii_uppercase();
-        if let Some(v) = lookup(&meta_key) {
-            return v;
-        }
-
-        let alias = match ext_key.as_str() {
-            "MINIPSF" => "PSF",
-            "MINIPSF2" => "PSF2",
-            "MINIGSF" => "GSF",
-            "MINI2SF" => "2SF",
-            "MINIUSF" => "USF",
-            "MID" | "RMI" | "SMF" => "MIDI",
-            "FLA" => "FLAC",
-            "M4B" => "M4A",
-            "AIF" | "AIFC" => "AIFF",
-            "OGA" => "OGG",
-            "MP2" | "MP1" => "MP3",
-            "0CC" | "DNM" => "FTM",
-            _ => "",
-        };
-        if let Some(v) = lookup(alias) {
-            return v;
-        }
-        1.0
+        resolve_format_volume(
+            &self.file_name,
+            &self.current_metadata.format,
+            &self.config.decoder_settings,
+        )
     }
 
     fn active_output_gain(&self) -> f32 {
-        self.active_decoder_volume() * self.active_format_volume()
+        resolve_decoder_volume(self.decoder_kind, &self.config.decoder_settings)
+            * self.active_format_volume()
     }
 
     // --- Audio Render ---

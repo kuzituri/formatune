@@ -5,6 +5,7 @@ pub mod ftm;
 pub mod gme;
 pub(crate) mod gme_meta;
 pub mod gsf;
+pub(crate) mod loader;
 pub mod midi;
 pub mod openmpt;
 pub mod psf;
