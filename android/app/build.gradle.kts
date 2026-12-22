@@ -21,8 +21,8 @@ android {
     manifestPlaceholders["appLabel"] = if (isBetaRelease) "Formatune Beta" else "Formatune"
     minSdk = 26
     targetSdk = 36
-    versionCode = overrideVersionCode ?: 2
-    versionName = overrideVersionName ?: "0.1.1"
+    versionCode = overrideVersionCode ?: 3
+    versionName = overrideVersionName ?: "0.2.0"
   }
 
   val keystorePropsFile = rootProject.file("keystore.properties")
