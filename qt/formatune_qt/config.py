@@ -40,6 +40,45 @@ def save_config(data: dict[str, Any]) -> None:
         pass
 
 
+def compute_seek_timeline(
+    raw_pos_ms: int,
+    effective_duration_ms: int,
+    intro_ms: int,
+    loop_len_ms: int | None,
+    is_infinite: bool,
+) -> tuple[int, int]:
+    """Return ``(position_ms, duration_ms)`` for the seek bar.
+
+    Matches Android's ``computeSeekTimelineState``: in Infinite Loop mode,
+    wraps playback position around ``intro_ms .. intro_ms + loop_len_ms`` when
+    loop metadata is present, or ``0 .. duration_ms`` otherwise.
+    """
+    safe_intro = max(0, int(intro_ms))
+    safe_loop = int(loop_len_ms) if loop_len_ms is not None and int(loop_len_ms) > 0 else None
+    safe_eff = max(0, int(effective_duration_ms))
+
+    if is_infinite and safe_loop is not None:
+        duration_ms = max(1000, safe_intro + safe_loop)
+    elif safe_eff > 0:
+        duration_ms = max(1000, safe_eff)
+    else:
+        return max(0, int(raw_pos_ms)), 0
+
+    raw = max(0, int(raw_pos_ms))
+    if is_infinite:
+        if safe_loop is not None:
+            if raw < safe_intro:
+                pos_ms = raw
+            else:
+                pos_ms = safe_intro + ((raw - safe_intro) % safe_loop)
+        else:
+            pos_ms = raw % duration_ms
+    else:
+        pos_ms = min(raw, duration_ms)
+
+    return pos_ms, duration_ms
+
+
 class SeekSlider(QSlider):
     """Horizontal QSlider that jumps directly to the clicked position."""
 

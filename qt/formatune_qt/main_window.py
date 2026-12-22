@@ -33,7 +33,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .config import SeekSlider, config_path, load_config, save_config
+from .config import SeekSlider, compute_seek_timeline, config_path, load_config, save_config
 from .dsp_panel import DspEqPanel
 from .export_dialog import ExportDialog, cleanup_clipboard_cache
 from .ffi import EQ_BAND_COUNT, FormatuneEngineFFI, format_badge, is_supported_audio
@@ -80,6 +80,9 @@ class FormatuneMainWindow(QMainWindow):
         self._current_entry_idx: int = -1
         self._current_track_index: int = 0
         self._duration_ms: int = 0
+        self._effective_duration_ms: int = 0
+        self._intro_ms: int = 0
+        self._loop_len_ms: int | None = None
         self._scan_gen: int = 0
         self._scan_worker: MetaScanWorker | None = None
 
@@ -1085,6 +1088,7 @@ class FormatuneMainWindow(QMainWindow):
         self._config["infiniteLoop"] = self._infinite_loop
         self.engine.set_loop_mode(self._infinite_loop)
         self._update_loop_btn_text()
+        self._sync_snapshot(self.engine.snapshot())
 
     def _update_loop_btn_text(self) -> None:
         inf = self.loop_btn.isChecked()
@@ -1230,9 +1234,6 @@ class FormatuneMainWindow(QMainWindow):
         self.transport_title.setText(f"{title} — {game}" if game else title)
         self.play_btn.setText("⏸" if snap.get("isPlaying") else "▶")
 
-        self._duration_ms = int(snap.get("effectiveDurationMs") or 0)
-        self.dur_lbl.setText(fmt_ms_zero(self._duration_ms))
-
         cfg = snap.get("config") or {}
         is_inf = str(cfg.get("loopMode", "")).lower() == "infinite"
         self._infinite_loop = is_inf
@@ -1242,15 +1243,38 @@ class FormatuneMainWindow(QMainWindow):
             self.loop_btn.blockSignals(False)
             self._update_loop_btn_text()
 
+        self._effective_duration_ms = int(snap.get("effectiveDurationMs") or 0)
+        self._intro_ms = max(0, int(meta.get("introLengthMs") or 0))
+        raw_loop = meta.get("loopLengthMs")
+        self._loop_len_ms = int(raw_loop) if raw_loop is not None and int(raw_loop) > 0 else None
+        _, self._duration_ms = compute_seek_timeline(
+            int(snap.get("positionMs") or 0),
+            self._effective_duration_ms,
+            self._intro_ms,
+            self._loop_len_ms,
+            self._infinite_loop,
+        )
+        self.dur_lbl.setText(fmt_ms_zero(self._duration_ms))
+
     def _on_viz_tick(self) -> None:
         if self.engine.take_track_ended():
             self.play_next_track()
             return
 
         viz = self.engine.poll_viz()
-        self.pos_lbl.setText(fmt_ms_zero(viz.position_ms))
-        if self._duration_ms > 0 and not self.seek_slider.is_dragging:
-            ratio = max(0.0, min(1.0, viz.position_ms / self._duration_ms))
+        pos_ms, dur_ms = compute_seek_timeline(
+            viz.position_ms,
+            self._effective_duration_ms,
+            self._intro_ms,
+            self._loop_len_ms,
+            self._infinite_loop,
+        )
+        if dur_ms != self._duration_ms:
+            self._duration_ms = dur_ms
+            self.dur_lbl.setText(fmt_ms_zero(dur_ms))
+        self.pos_lbl.setText(fmt_ms_zero(pos_ms))
+        if dur_ms > 0 and not self.seek_slider.is_dragging:
+            ratio = max(0.0, min(1.0, pos_ms / dur_ms))
             self.seek_slider.blockSignals(True)
             self.seek_slider.setValue(int(ratio * 1000))
             self.seek_slider.blockSignals(False)
