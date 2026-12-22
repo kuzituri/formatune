@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to build & publish (e.g. v0.1.0-beta.2)'
+        description: 'Release tag to build & publish (e.g. v0.2.0)'
         required: false
         default: ''
         type: string
@@ -16,9 +16,11 @@ permissions:
   contents: write
 
 jobs:
-  release:
-    name: Build Signed Release APKs
+  build-android:
+    name: Build Signed Android Release APKs
     runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
     steps:
       - name: Checkout repository & submodules
         uses: actions/checkout@v4
@@ -139,18 +141,133 @@ jobs:
         if: always()
         run: rm -f "$RUNNER_TEMP/formatune-release.jks"
 
-      - name: Prepare release assets & checksums
+      - name: Stage Android APKs
         run: |
           set -euo pipefail
-          mkdir -p release-assets
-          cp android/app/build/outputs/apk/release/app-universal-release.apk "release-assets/Formatune-${{ steps.meta.outputs.tag }}-universal.apk"
-          cp android/app/build/outputs/apk/release/app-arm64-v8a-release.apk "release-assets/Formatune-${{ steps.meta.outputs.tag }}-arm64-v8a.apk"
-          (cd release-assets && sha256sum *.apk > SHA256SUMS.txt)
+          mkdir -p android-assets
+          cp android/app/build/outputs/apk/release/app-universal-release.apk "android-assets/Formatune-${{ steps.meta.outputs.tag }}-universal.apk"
+          cp android/app/build/outputs/apk/release/app-arm64-v8a-release.apk "android-assets/Formatune-${{ steps.meta.outputs.tag }}-arm64-v8a.apk"
 
-      - name: Upload release artifacts
+      - name: Upload Android artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: Formatune-release-${{ steps.meta.outputs.tag }}
+          name: Formatune-android-${{ steps.meta.outputs.tag }}
+          path: android-assets/*
+          retention-days: 30
+
+  build-windows:
+    name: Build Windows x64 Desktop (Qt 6 + PyInstaller)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository & submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Resolve release tag
+        id: meta
+        shell: pwsh
+        run: |
+          $tag = "${{ inputs.tag }}"
+          if ([string]::IsNullOrWhiteSpace($tag)) { $tag = "${{ github.ref_name }}" }
+          if (-not $tag.StartsWith("v")) {
+            throw "Release tag must start with 'v' (got '$tag')."
+          }
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts (Windows)
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "rust -> target"
+          key: windows-ffi-release
+
+      - name: Install FFmpeg Shared (WinGet)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          winget install --id Gyan.FFmpeg.Shared -e --accept-source-agreements --accept-package-agreements --silent
+          $pkgs = Join-Path $env:LOCALAPPDATA "Microsoft\WinGet\Packages"
+          $ffPkg = Get-ChildItem -Path $pkgs -Directory -Filter "Gyan.FFmpeg.Shared*" | Select-Object -First 1
+          $ffDir = Get-ChildItem -Path $ffPkg.FullName -Directory | Where-Object { Test-Path (Join-Path $_.FullName "include\libavcodec\avcodec.h") } | Select-Object -First 1
+          if (-not $ffDir) {
+            throw "FFmpeg development headers not found under $pkgs"
+          }
+          "FFMPEG_DIR=$($ffDir.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Using FFMPEG_DIR=$($ffDir.FullName)"
+
+      - name: Build native Rust FFI library (formatune_ffi.dll)
+        working-directory: rust
+        run: cargo build --release -p formatune-ffi
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install PySide6, PyInstaller & Pillow
+        run: python -m pip install --upgrade pip -r qt/requirements.txt pyinstaller Pillow
+
+      - name: Package Windows desktop app (PyInstaller --onedir)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          python -c "from PIL import Image; img = Image.open('qt/assets/icon.png').convert('RGBA'); img.save('qt/assets/icon.ico', sizes=[(16,16),(32,32),(48,48),(64,64),(128,128),(256,256)])"
+          pyinstaller --noconfirm --clean --onedir --windowed `
+            --name Formatune `
+            --icon qt/assets/icon.ico `
+            --add-data "qt/assets/icon.png;assets" `
+            --paths qt `
+            qt/main.py
+          $distDir = Join-Path (Get-Location) "dist\Formatune"
+          Copy-Item "rust\target\release\formatune_ffi.dll" -Destination $distDir -Force
+          Copy-Item (Join-Path $env:FFMPEG_DIR "bin\*.dll") -Destination $distDir -Force
+          New-Item -ItemType Directory -Path "windows-assets" -Force | Out-Null
+          $zipName = "Formatune-${{ steps.meta.outputs.tag }}-windows-x64.zip"
+          Compress-Archive -Path "$distDir\*" -DestinationPath "windows-assets\$zipName" -CompressionLevel Optimal -Force
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Formatune-windows-${{ steps.meta.outputs.tag }}
+          path: windows-assets/*
+          retention-days: 30
+
+  publish:
+    name: Publish GitHub Release
+    needs: [build-android, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download Android artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: Formatune-android-${{ needs.build-android.outputs.tag }}
+          path: release-assets
+
+      - name: Download Windows artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: Formatune-windows-${{ needs.build-android.outputs.tag }}
+          path: release-assets
+
+      - name: Generate SHA256 checksums
+        run: |
+          set -euo pipefail
+          (cd release-assets && sha256sum *.apk *.zip > SHA256SUMS.txt)
+          ls -lh release-assets
+
+      - name: Upload combined release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Formatune-release-${{ needs.build-android.outputs.tag }}
           path: release-assets/*
           retention-days: 30
 
@@ -163,7 +280,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 .github/scripts/gemini_helper.py release-notes \
-            --tag "${{ steps.meta.outputs.tag }}" \
+            --tag "${{ needs.build-android.outputs.tag }}" \
             --output release-notes.md \
             --fallback-on-error
           if [ -s release-notes.md ]; then
@@ -176,9 +293,9 @@ jobs:
         if: (startsWith(github.ref, 'refs/tags/v') || inputs.tag != '') && steps.ai_notes.outputs.has_notes == 'true'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.meta.outputs.tag }}
-          name: Formatune ${{ steps.meta.outputs.tag }}
-          prerelease: ${{ contains(steps.meta.outputs.tag, '-') }}
+          tag_name: ${{ needs.build-android.outputs.tag }}
+          name: Formatune ${{ needs.build-android.outputs.tag }}
+          prerelease: ${{ contains(needs.build-android.outputs.tag, '-') }}
           body_path: release-notes.md
           generate_release_notes: false
           files: release-assets/*
@@ -187,8 +304,8 @@ jobs:
         if: (startsWith(github.ref, 'refs/tags/v') || inputs.tag != '') && steps.ai_notes.outputs.has_notes != 'true'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.meta.outputs.tag }}
-          name: Formatune ${{ steps.meta.outputs.tag }}
-          prerelease: ${{ contains(steps.meta.outputs.tag, '-') }}
+          tag_name: ${{ needs.build-android.outputs.tag }}
+          name: Formatune ${{ needs.build-android.outputs.tag }}
+          prerelease: ${{ contains(needs.build-android.outputs.tag, '-') }}
           generate_release_notes: true
           files: release-assets/*

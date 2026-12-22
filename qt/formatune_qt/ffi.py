@@ -5,6 +5,7 @@ from __future__ import annotations
 import ctypes
 import json
 import os
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -62,14 +63,20 @@ def format_badge(path_or_name: str) -> str:
 
 
 def _find_dll_dir() -> Path:
-    """Locate rust/target/release (or debug) containing formatune_ffi.dll."""
+    """Locate formatune_ffi.dll in frozen PyInstaller bundle or dev repo layout."""
+    candidates: list[Path] = []
+    if getattr(sys, "frozen", False):
+        candidates.append(Path(sys.executable).resolve().parent)
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            candidates.append(Path(meipass))
     here = Path(__file__).resolve()
     repo_root = here.parents[2]
-    candidates = [
+    candidates.extend([
         repo_root / "rust" / "target" / "release",
         repo_root / "rust" / "target" / "debug",
         repo_root / "qt",
-    ]
+    ])
     for d in candidates:
         if (d / "formatune_ffi.dll").is_file():
             return d

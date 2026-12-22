@@ -12,11 +12,17 @@ from formatune_qt.main_window import FormatuneMainWindow
 
 
 def _resolve_icon() -> Path | None:
+    candidates: list[Path] = []
+    if getattr(sys, "frozen", False):
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            candidates.append(Path(meipass) / "assets" / "icon.png")
+        candidates.append(Path(sys.executable).resolve().parent / "assets" / "icon.png")
     here = Path(__file__).resolve().parent
-    candidates = [
+    candidates.extend([
         here / "assets" / "icon.png",
         here.parent / "rust" / "target" / "release" / "formatune.ico",
-    ]
+    ])
     for c in candidates:
         if c.is_file():
             return c
