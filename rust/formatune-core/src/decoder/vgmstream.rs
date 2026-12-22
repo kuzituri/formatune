@@ -1,6 +1,7 @@
+use std::collections::{HashMap, HashSet};
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::ptr;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use formatune_vgmstream_sys as sys;
 
@@ -9,10 +10,50 @@ use crate::metadata::{DecoderSettings, TrackMetadata};
 
 const VGMSTREAM_CHANNEL_RING_LEN: usize = 1024;
 
+/// Returns the complete, deduplicated list of lowercase file extensions supported by the
+/// bundled `libvgmstream` (`vgmstream_get_formats()`).
+pub fn vgmstream_supported_extensions() -> &'static [&'static str] {
+    static EXTS: OnceLock<Vec<&'static str>> = OnceLock::new();
+    EXTS.get_or_init(|| {
+        let mut count: c_int = 0;
+        let raw_ptr = unsafe { sys::libvgmstream_get_extensions(&mut count) };
+        if raw_ptr.is_null() || count <= 0 {
+            return Vec::new();
+        }
+        let mut seen = HashSet::with_capacity(count as usize);
+        let mut out = Vec::with_capacity(count as usize);
+        let slice = unsafe { std::slice::from_raw_parts(raw_ptr, count as usize) };
+        for &c_ptr in slice {
+            if c_ptr.is_null() {
+                continue;
+            }
+            if let Ok(s) = unsafe { CStr::from_ptr(c_ptr) }.to_str() {
+                if !s.is_empty() && seen.insert(s) {
+                    out.push(s);
+                }
+            }
+        }
+        out
+    })
+}
+
+/// Returns `true` if `ext` (case-insensitive, without leading dot) is in vgmstream's format list.
+pub fn is_vgmstream_extension(ext: &str) -> bool {
+    static EXT_SET: OnceLock<HashSet<String>> = OnceLock::new();
+    let set = EXT_SET.get_or_init(|| {
+        vgmstream_supported_extensions()
+            .iter()
+            .map(|s| s.to_ascii_lowercase())
+            .collect()
+    });
+    set.contains(&ext.trim_start_matches('.').to_ascii_lowercase())
+}
+
 struct MemSfData {
     bytes: Arc<Vec<u8>>,
     name: CString,
     name_str: String,
+    libs: Arc<HashMap<String, Arc<Vec<u8>>>>,
 }
 
 unsafe extern "C" fn mem_sf_read(
@@ -60,13 +101,19 @@ unsafe extern "C" fn mem_sf_open(
     }
     let data = &*(user_data as *const MemSfData);
     let requested = CStr::from_ptr(filename).to_string_lossy();
-    // Only allow reopening our own in-memory file
     let req_base = requested.rsplit(['/', '\\']).next().unwrap_or(&requested);
     let own_base = data.name_str.rsplit(['/', '\\']).next().unwrap_or(&data.name_str);
-    if !req_base.eq_ignore_ascii_case(own_base) {
-        return ptr::null_mut();
+    if req_base.eq_ignore_ascii_case(own_base) {
+        return create_mem_streamfile(
+            Arc::clone(&data.bytes),
+            &data.name_str,
+            Arc::clone(&data.libs),
+        );
     }
-    create_mem_streamfile(Arc::clone(&data.bytes), &data.name_str)
+    if let Some(comp_bytes) = data.libs.get(&req_base.to_ascii_lowercase()) {
+        return create_mem_streamfile(Arc::clone(comp_bytes), req_base, Arc::clone(&data.libs));
+    }
+    ptr::null_mut()
 }
 
 unsafe extern "C" fn mem_sf_close(libsf: *mut sys::libstreamfile_t) {
@@ -79,13 +126,18 @@ unsafe extern "C" fn mem_sf_close(libsf: *mut sys::libstreamfile_t) {
     }
 }
 
-fn create_mem_streamfile(bytes: Arc<Vec<u8>>, name: &str) -> *mut sys::libstreamfile_t {
+fn create_mem_streamfile(
+    bytes: Arc<Vec<u8>>,
+    name: &str,
+    libs: Arc<HashMap<String, Arc<Vec<u8>>>>,
+) -> *mut sys::libstreamfile_t {
     let safe_name = if name.is_empty() { "stream.bin" } else { name };
     let cname = CString::new(safe_name.replace('\0', "_")).unwrap_or_else(|_| CString::new("stream.bin").unwrap());
     let ud = Box::new(MemSfData {
         bytes,
         name: cname,
         name_str: safe_name.to_string(),
+        libs,
     });
     let sf = Box::new(sys::libstreamfile_t {
         user_data: Box::into_raw(ud) as *mut c_void,
@@ -101,6 +153,7 @@ fn create_mem_streamfile(bytes: Arc<Vec<u8>>, name: &str) -> *mut sys::libstream
 pub struct VgmstreamDecoder {
     lib: *mut sys::libvgmstream_t,
     bytes: Arc<Vec<u8>>,
+    libs: Arc<HashMap<String, Arc<Vec<u8>>>>,
     file_name: String,
     output_sample_rate: u32,
     src_sample_rate: u32,
@@ -147,6 +200,15 @@ impl VgmstreamDecoder {
         output_sample_rate: u32,
         file_name: &str,
     ) -> Result<Self, String> {
+        Self::open_bytes_with_libs(data, output_sample_rate, file_name, &HashMap::new())
+    }
+
+    pub fn open_bytes_with_libs(
+        data: &[u8],
+        output_sample_rate: u32,
+        file_name: &str,
+        companion_libs: &HashMap<String, Vec<u8>>,
+    ) -> Result<Self, String> {
         unsafe {
             sys::libvgmstream_set_log(sys::LIBVGMSTREAM_LOG_LEVEL_NONE, None);
         }
@@ -156,6 +218,15 @@ impl VgmstreamDecoder {
         }
 
         let bytes = Arc::new(data.to_vec());
+        let libs = Arc::new(
+            companion_libs
+                .iter()
+                .map(|(k, v)| {
+                    let base = k.rsplit(['/', '\\']).next().unwrap_or(k).to_ascii_lowercase();
+                    (base, Arc::new(v.clone()))
+                })
+                .collect::<HashMap<_, _>>(),
+        );
         let format_badge = file_name
             .rsplit('.')
             .next()
@@ -165,6 +236,7 @@ impl VgmstreamDecoder {
         let mut dec = Self {
             lib,
             bytes,
+            libs,
             file_name: file_name.to_string(),
             output_sample_rate,
             src_sample_rate: output_sample_rate,
@@ -204,7 +276,7 @@ impl VgmstreamDecoder {
             ..Default::default()
         };
 
-        let sf = create_mem_streamfile(Arc::clone(&self.bytes), &self.file_name);
+        let sf = create_mem_streamfile(Arc::clone(&self.bytes), &self.file_name, Arc::clone(&self.libs));
         let subsong_1based = (index + 1) as c_int;
         let rc = unsafe {
             sys::libvgmstream_setup(self.lib, &mut cfg);

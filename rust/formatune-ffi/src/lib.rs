@@ -622,3 +622,10 @@ pub extern "C" fn formatune_export_cancel(h: *mut DesktopHandle) {
         unsafe { &*h }.export.cancel();
     }
 }
+
+#[no_mangle]
+pub extern "C" fn formatune_vgmstream_extensions_json() -> *mut c_char {
+    let exts = formatune_core::decoder::vgmstream::vgmstream_supported_extensions();
+    let json = serde_json::to_string(exts).unwrap_or_else(|_| "[]".to_string());
+    to_c_string(&json)
+}

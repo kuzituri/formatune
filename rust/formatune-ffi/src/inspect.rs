@@ -5,7 +5,7 @@ use std::path::Path;
 use formatune_core::FormatuneEngine;
 
 const LIB_EXTS: &[&str] = &[
-    "psflib", "psf2lib", "usflib", "2sflib", "gsflib", "m3u", "m3u8", "txt",
+    "psflib", "psf2lib", "usflib", "2sflib", "gsflib", "m3u", "m3u8", "txt", "txth",
 ];
 
 pub(crate) fn collect_companion_libs(path: &Path) -> HashMap<String, Vec<u8>> {
@@ -16,22 +16,47 @@ pub(crate) fn collect_companion_libs(path: &Path) -> HashMap<String, Vec<u8>> {
     let Ok(entries) = fs::read_dir(parent) else {
         return libs;
     };
+    let target_name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let target_stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
     for entry in entries.flatten() {
         let p = entry.path();
         if !p.is_file() {
             continue;
         }
-        let Some(ext) = p.extension().and_then(|s| s.to_str()) else {
+        let Some(name) = p.file_name().and_then(|s| s.to_str()) else {
             continue;
         };
-        if LIB_EXTS.iter().any(|&e| e.eq_ignore_ascii_case(ext)) {
+        let lower_name = name.to_ascii_lowercase();
+        if lower_name == target_name {
+            continue;
+        }
+        let ext = p.extension().and_then(|s| s.to_str()).unwrap_or("");
+        let stem = p
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+
+        let is_lib_ext = LIB_EXTS.iter().any(|&e| e.eq_ignore_ascii_case(ext));
+        let is_same_stem_companion = !target_stem.is_empty() && stem == target_stem;
+        let is_dot_txth = lower_name == ".txth" || lower_name.ends_with(".txth");
+
+        if is_lib_ext || is_same_stem_companion || is_dot_txth {
             if let Ok(meta) = p.metadata() {
-                if meta.len() > 32 * 1024 * 1024 {
+                if meta.len() > 64 * 1024 * 1024 {
                     continue;
                 }
             }
-            if let (Some(name), Ok(bytes)) = (p.file_name().and_then(|s| s.to_str()), fs::read(&p))
-            {
+            if let Ok(bytes) = fs::read(&p) {
                 libs.insert(name.to_string(), bytes);
             }
         }

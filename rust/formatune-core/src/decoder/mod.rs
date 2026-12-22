@@ -140,7 +140,7 @@ pub const SUPPORTED_EXTENSIONS: &[&str] = &[
 
 pub fn is_supported_extension(ext: &str) -> bool {
     let lower = ext.trim_start_matches('.').to_ascii_lowercase();
-    SUPPORTED_EXTENSIONS.iter().any(|&e| e == lower)
+    SUPPORTED_EXTENSIONS.iter().any(|&e| e == lower) || vgmstream::is_vgmstream_extension(&lower)
 }
 
 #[cfg(test)]
@@ -152,9 +152,17 @@ mod tests {
         for ext in [
             "spc", ".NSF", "psf2", "2SF", "usf", "ftm", "mp3", ".FLAC", "svs", "PSH", "ast",
             "brstm", "scd", "awb", "acb", "mptm", "mid",
+            // Additional vgmstream formats pulled directly from libvgmstream
+            "9tav", "2dx9", "afs2", "aax", "ahx", "at9", "ckd", "hca", "ktss", "lopus", "mca",
+            "nub2", "ras", "rwar", "s14", "swav", "txtp", "vgmstream", "xvag", "zwv",
         ] {
             assert!(is_supported_extension(ext), "expected {ext} to be supported");
         }
+        assert!(
+            vgmstream::vgmstream_supported_extensions().len() >= 700,
+            "expected >= 700 vgmstream extensions, got {}",
+            vgmstream::vgmstream_supported_extensions().len()
+        );
         assert!(!is_supported_extension("txt"));
         assert!(!is_supported_extension(".exe"));
     }

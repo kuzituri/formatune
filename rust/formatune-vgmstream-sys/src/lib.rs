@@ -104,6 +104,8 @@ extern "C" {
         level: c_int,
         callback: Option<unsafe extern "C" fn(level: c_int, s: *const c_char)>,
     );
+    pub fn libvgmstream_get_extensions(size: *mut c_int) -> *const *const c_char;
+    pub fn libvgmstream_get_common_extensions(size: *mut c_int) -> *const *const c_char;
     pub fn libstreamfile_close(libsf: *mut libstreamfile_t);
 
     // Direct FFmpeg bridge for standalone audio playback (FLAC, MP3, M4A/AAC/ALAC, Opus, WMA, etc.)

@@ -72,19 +72,13 @@ object MusicLibrary {
         "mp3", "mp2", "mp1", "flac", "fla", "m4a", "m4b", "mp4", "aac", "alac",
         "opus", "oga", "spx", "ogg", "logg", "wav", "lwav", "wma",
         "aiff", "aif", "aifc", "caf", "ape", "wv", "tta", "tak", "mpc", "mka", "webm", "ac3", "eac3", "dts",
-        // VGMStream (Console & PC game stream audio — FMOD, Wwise, CRI, Sony, Nintendo, Square Enix, etc.)
-        "fsb", "wem", "svs", "psh", "vsv", "scd", "awb", "acb", "adx", "hca", "aix",
-        "brstm", "bcstm", "bfstm", "bfwav", "bcwav", "brwav", "bwav", "dsp", "idsp",
-        "vag", "svag", "xa", "str", "msf", "ss2", "ads", "genh", "txth", "hps", "ast",
-        "rsd", "rwsd", "rws", "snd", "xwb", "xma", "at3", "aa3", "oma", "bnsf", "bns",
-        "ktss", "bgw", "sfd", "thp", "baf", "asf", "ckd", "csb", "eaac", "g1l", "ikm",
-        "isd", "mus", "nxa", "p3d", "sab", "sad", "sd9", "sgb", "sgd", "smh", "sng",
-        "sps", "stma", "swav", "vgs", "vs", "mib", "mih", "int", "raw", "pcm", "adp",
-    )
+    ) + VGMSTREAM_EXTENSIONS
 
     val MULTI_TRACK_EXTENSIONS = setOf(
         "nsf", "nsfe", "gbs", "hes", "ay", "kss", "sap", "ftm", "0cc", "dnm", "mptm",
-        "fsb", "awb", "acb", "xwb", "rwsd", "sab", "bnk",
+        "fsb", "awb", "acb", "xwb", "xsb", "rwsd", "sab", "bnk",
+        "afs2", "2dx", "2dx9", "abk", "acx", "akb", "baf", "bns",
+        "csb", "g1l", "p3d", "scd", "sgb", "sps", "vgs", "xwc", "txtp",
     )
 
     val GME_M3U_EXTENSIONS = setOf(

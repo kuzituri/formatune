@@ -14,7 +14,7 @@ MAX_SCOPE_CHANNELS = 48
 EQ_BAND_COUNT = 10
 EQ_FREQUENCIES_HZ = [32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000]
 
-SUPPORTED_EXTENSIONS: frozenset[str] = frozenset({
+SUPPORTED_EXTENSIONS: set[str] = {
     # Chiptune / Console (libgme, PSF/PSF2, GSF/2SF/USF, FamiTracker, etc.)
     "spc", "nsf", "nsfe", "gbs", "hes", "kss", "sap", "ay", "gym",
     "vgm", "vgz", "psf", "minipsf", "psf2", "minipsf2",
@@ -32,7 +32,7 @@ SUPPORTED_EXTENSIONS: frozenset[str] = frozenset({
     "opus", "oga", "spx", "ogg", "logg", "wav", "lwav", "wma",
     "aiff", "aif", "aifc", "caf", "ape", "wv", "tta", "tak", "mpc",
     "mka", "webm", "ac3", "eac3", "dts",
-    # VGMStream (Console & PC game stream audio — FMOD, Wwise, CRI, Sony, Nintendo, Square Enix, etc.)
+    # VGMStream core fallback set (augmented at runtime with all 700+ libvgmstream formats)
     "fsb", "wem", "svs", "psh", "vsv", "scd", "awb", "acb", "adx", "hca", "aix",
     "brstm", "bcstm", "bfstm", "bfwav", "bcwav", "brwav", "bwav", "dsp", "idsp",
     "vag", "svag", "xa", "str", "msf", "ss2", "ads", "genh", "txth", "hps", "ast",
@@ -40,13 +40,15 @@ SUPPORTED_EXTENSIONS: frozenset[str] = frozenset({
     "ktss", "bgw", "sfd", "thp", "baf", "asf", "ckd", "csb", "eaac", "g1l", "ikm",
     "isd", "mus", "nxa", "p3d", "sab", "sad", "sd9", "sgb", "sgd", "smh", "sng",
     "sps", "stma", "swav", "vgs", "vs", "mib", "mih", "int", "raw", "pcm", "adp",
-    "bnk",
-})
+    "bnk", "txtp", "vgmstream",
+}
 
 MULTITRACK_EXTENSIONS: frozenset[str] = frozenset({
     "gbs", "nsf", "nsfe", "hes", "ay", "kss", "sap",
     "ftm", "0cc", "dnm", "mptm", "sid", "psid", "rsid",
-    "fsb", "awb", "acb", "xwb", "rwsd", "sab", "bnk",
+    "fsb", "awb", "acb", "xwb", "xsb", "rwsd", "sab", "bnk",
+    "afs2", "2dx", "2dx9", "abk", "acx", "akb", "baf", "bns",
+    "csb", "g1l", "p3d", "scd", "sgb", "sps", "vgs", "xwc", "txtp",
 })
 
 
@@ -102,6 +104,7 @@ class FormatuneEngineFFI:
             self._dll_dir_handle = os.add_dll_directory(str(dll_dir))
         self._lib = ctypes.CDLL(str(dll_dir / "formatune_ffi.dll"))
         self._bind_signatures()
+        self._sync_vgmstream_extensions()
         self._handle = self._lib.formatune_create()
         if not self._handle:
             raise RuntimeError("formatune_create() returned null handle")
@@ -155,6 +158,10 @@ class FormatuneEngineFFI:
 
         lib.formatune_inspect_file_meta.argtypes = [c_char_p]
         lib.formatune_inspect_file_meta.restype = c_void_p
+
+        if hasattr(lib, "formatune_vgmstream_extensions_json"):
+            lib.formatune_vgmstream_extensions_json.argtypes = []
+            lib.formatune_vgmstream_extensions_json.restype = c_void_p
 
         lib.formatune_load_demo.argtypes = [c_void_p]
         lib.formatune_load_demo.restype = c_void_p
@@ -270,6 +277,24 @@ class FormatuneEngineFFI:
         try:
             raw = ctypes.string_at(ptr).decode("utf-8", errors="replace")
             return json.loads(raw) if raw else {}
+        finally:
+            self._lib.formatune_free_string(ptr)
+
+    def _sync_vgmstream_extensions(self) -> None:
+        if not hasattr(self._lib, "formatune_vgmstream_extensions_json"):
+            return
+        ptr = self._lib.formatune_vgmstream_extensions_json()
+        if not ptr:
+            return
+        try:
+            raw = ctypes.string_at(ptr).decode("utf-8", errors="replace")
+            exts = json.loads(raw) if raw else []
+            if isinstance(exts, list):
+                SUPPORTED_EXTENSIONS.update(
+                    str(e).lstrip(".").lower() for e in exts if isinstance(e, str) and e
+                )
+        except Exception:
+            pass
         finally:
             self._lib.formatune_free_string(ptr)
 

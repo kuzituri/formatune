@@ -155,7 +155,7 @@ pub(crate) fn open_decoder_for_bytes(
         return match GmeDecoder::open_bytes_with_m3u(data, sample_rate, file_name, m3u_data) {
             Ok(dec) => Ok((Box::new(dec), DecoderKind::Gme)),
             Err(gme_err) => {
-                if let Ok(vgm_dec) = VgmstreamDecoder::open_bytes(data, sample_rate, file_name) {
+                if let Ok(vgm_dec) = VgmstreamDecoder::open_bytes_with_libs(data, sample_rate, file_name, libs) {
                     Ok((Box::new(vgm_dec), DecoderKind::Vgmstream))
                 } else {
                     Err(gme_err)
@@ -165,7 +165,7 @@ pub(crate) fn open_decoder_for_bytes(
     }
 
     // 5. VGMStream -> fallback to libxmp -> fallback to GME -> fallback to FFmpeg
-    match VgmstreamDecoder::open_bytes(data, sample_rate, file_name) {
+    match VgmstreamDecoder::open_bytes_with_libs(data, sample_rate, file_name, libs) {
         Ok(dec) => Ok((Box::new(dec), DecoderKind::Vgmstream)),
         Err(vgm_err) => {
             if let Ok(xmp_dec) = XmpDecoder::open_bytes(data, sample_rate, file_name) {
@@ -199,12 +199,12 @@ pub(crate) fn open_decoder_for_subtrack_inspect(
     } else if is_gme_extension(ext.as_str()) {
         match GmeDecoder::open_bytes_with_m3u_opts(data, 44_100, file_name, m3u_data, false) {
             Ok(d) => Ok(Box::new(d)),
-            Err(_) => Ok(Box::new(VgmstreamDecoder::open_bytes(
-                data, 44_100, file_name,
+            Err(_) => Ok(Box::new(VgmstreamDecoder::open_bytes_with_libs(
+                data, 44_100, file_name, libs,
             )?)),
         }
     } else {
-        match VgmstreamDecoder::open_bytes(data, 44_100, file_name) {
+        match VgmstreamDecoder::open_bytes_with_libs(data, 44_100, file_name, libs) {
             Ok(d) => Ok(Box::new(d)),
             Err(_) => Ok(Box::new(GmeDecoder::open_bytes_with_m3u_opts(
                 data, 44_100, file_name, m3u_data, false,
