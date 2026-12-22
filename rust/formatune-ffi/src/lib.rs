@@ -1,63 +1,24 @@
+mod audio_out;
+mod export;
+mod inspect;
+
 use std::collections::HashMap;
 use std::ffi::{c_char, CStr, CString};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{SampleFormat, Stream, StreamConfig};
+use cpal::{Stream, StreamConfig};
 use formatune_core::{
-    export_track_to_file, set_psf_bios, set_soundfont, DecoderSettings, EqConfig, ExportError,
-    ExportOptions, FormatuneEngine, LoopMode, RenderStatus,
+    set_psf_bios, set_soundfont, DecoderSettings, EqConfig, ExportOptions, FormatuneEngine,
+    LoopMode,
 };
 
-#[derive(Default, Clone)]
-struct VizBuffer {
-    waveform: Vec<f32>,
-    spectrum: Vec<f32>,
-    channel_count: usize,
-    channel_waveforms: Vec<f32>,
-    note_channel_count: usize,
-    channel_notes: Vec<f32>,
-    falling_supported: bool,
-    falling_note_count: usize,
-    falling_notes: Vec<f32>,
-    position_ms: u64,
-    is_fading: bool,
-    is_playing: bool,
-}
-
-impl VizBuffer {
-    fn copy_from_engine(&mut self, eng: &FormatuneEngine) {
-        self.waveform.clear();
-        self.waveform.extend_from_slice(eng.waveform_preview());
-        self.spectrum.clear();
-        self.spectrum.extend_from_slice(eng.spectrum_preview());
-        let (ch_count, ch_samples) = eng.channel_waveforms();
-        self.channel_count = ch_count;
-        self.channel_waveforms.clear();
-        self.channel_waveforms.extend_from_slice(ch_samples);
-        let (note_ch, note_samples) = eng.channel_notes();
-        self.note_channel_count = note_ch;
-        self.channel_notes.clear();
-        self.channel_notes.extend_from_slice(note_samples);
-        let (fsup, fcnt, _fspd, _fpos, fslice) = eng.falling_notes();
-        self.falling_supported = fsup;
-        self.falling_note_count = fcnt;
-        self.falling_notes.clear();
-        self.falling_notes.extend_from_slice(fslice);
-        self.position_ms = eng.position_ms();
-        self.is_playing = eng.is_playing();
-    }
-}
-
-#[derive(Clone)]
-struct LoadedSource {
-    file_name: String,
-    data: Option<Vec<u8>>,
-    libs: HashMap<String, Vec<u8>>,
-}
+use crate::audio_out::{build_stream, VizBuffer};
+use crate::export::{ExportState, LoadedSource};
+use crate::inspect::{collect_companion_libs, inspect_file_meta_json, inspect_subtracks_json};
 
 pub struct DesktopHandle {
     engine: Arc<Mutex<FormatuneEngine>>,
@@ -67,10 +28,7 @@ pub struct DesktopHandle {
     sample_rate: u32,
     _stream: Option<Stream>,
     source: Mutex<Option<LoadedSource>>,
-    export_running: Arc<AtomicBool>,
-    export_progress: Arc<AtomicU32>,
-    export_cancelled: Arc<AtomicBool>,
-    export_result: Arc<Mutex<Option<String>>>,
+    export: ExportState,
 }
 
 fn to_c_string(s: &str) -> *mut c_char {
@@ -95,174 +53,23 @@ fn err_json(msg: &str) -> *mut c_char {
     to_c_string(&val.to_string())
 }
 
-fn collect_companion_libs(path: &Path) -> HashMap<String, Vec<u8>> {
-    let mut libs = HashMap::new();
-    let Some(parent) = path.parent() else {
-        return libs;
-    };
-    let Ok(entries) = fs::read_dir(parent) else {
-        return libs;
-    };
-    const LIB_EXTS: &[&str] = &[
-        "psflib", "psf2lib", "usflib", "2sflib", "gsflib", "m3u", "m3u8", "txt",
-    ];
-    for entry in entries.flatten() {
-        let p = entry.path();
-        if !p.is_file() {
-            continue;
+fn with_engine_mut(h: *mut DesktopHandle, f: impl FnOnce(&mut FormatuneEngine)) {
+    if !h.is_null() {
+        if let Ok(mut eng) = unsafe { &*h }.engine.lock() {
+            f(&mut eng);
         }
-        let Some(ext) = p.extension().and_then(|s| s.to_str()) else {
-            continue;
-        };
-        if LIB_EXTS.iter().any(|&e| e.eq_ignore_ascii_case(ext)) {
-            if let Ok(meta) = p.metadata() {
-                if meta.len() > 32 * 1024 * 1024 {
-                    continue;
-                }
-            }
-            if let (Some(name), Ok(bytes)) = (p.file_name().and_then(|s| s.to_str()), fs::read(&p))
-            {
-                libs.insert(name.to_string(), bytes);
-            }
-        }
-    }
-    libs
-}
-
-fn render_into_buffer(
-    frames: usize,
-    scratch: &mut Vec<i16>,
-    engine: &Arc<Mutex<FormatuneEngine>>,
-    viz: &Arc<Mutex<VizBuffer>>,
-    track_ended: &Arc<AtomicBool>,
-) {
-    let needed = frames * 2;
-    if scratch.len() < needed {
-        scratch.resize(needed, 0);
-    }
-    let slice = &mut scratch[..needed];
-    match engine.try_lock() {
-        Ok(mut eng) => {
-            let status = eng.render_pcm_with_viz(slice, true);
-            if status == RenderStatus::TrackEnded {
-                track_ended.store(true, Ordering::Release);
-            }
-            if let Ok(mut v) = viz.try_lock() {
-                v.copy_from_engine(&eng);
-                v.is_fading = false;
-            }
-        }
-        Err(_) => slice.fill(0),
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn build_stream(
-    device: &cpal::Device,
-    config: &StreamConfig,
-    sample_format: SampleFormat,
-    channels: usize,
-    engine: Arc<Mutex<FormatuneEngine>>,
-    viz: Arc<Mutex<VizBuffer>>,
-    master_volume: Arc<AtomicU32>,
-    track_ended: Arc<AtomicBool>,
-) -> Result<Stream, cpal::BuildStreamError> {
-    let err_fn = |err| eprintln!("Formatune FFI audio error: {err}");
-    let mut scratch: Vec<i16> = Vec::with_capacity(4096);
-
-    match sample_format {
-        SampleFormat::F32 => device.build_output_stream(
-            config,
-            move |data: &mut [f32], _| {
-                render_into_buffer(
-                    data.len() / channels.max(1),
-                    &mut scratch,
-                    &engine,
-                    &viz,
-                    &track_ended,
-                );
-                let vol = f32::from_bits(master_volume.load(Ordering::Relaxed)) / 32768.0;
-                for (i, frame) in data.chunks_mut(channels.max(1)).enumerate() {
-                    let l = scratch.get(i * 2).copied().unwrap_or(0) as f32 * vol;
-                    let r = scratch.get(i * 2 + 1).copied().unwrap_or(0) as f32 * vol;
-                    if frame.len() == 1 {
-                        frame[0] = (l + r) * 0.5;
-                    } else if frame.len() >= 2 {
-                        frame[0] = l;
-                        frame[1] = r;
-                        for ch in &mut frame[2..] {
-                            *ch = 0.0;
-                        }
-                    }
-                }
-            },
-            err_fn,
-            None,
-        ),
-        SampleFormat::I16 => device.build_output_stream(
-            config,
-            move |data: &mut [i16], _| {
-                render_into_buffer(
-                    data.len() / channels.max(1),
-                    &mut scratch,
-                    &engine,
-                    &viz,
-                    &track_ended,
-                );
-                let vol = f32::from_bits(master_volume.load(Ordering::Relaxed));
-                for (i, frame) in data.chunks_mut(channels.max(1)).enumerate() {
-                    let l = ((scratch.get(i * 2).copied().unwrap_or(0) as f32) * vol)
-                        .clamp(-32768.0, 32767.0) as i16;
-                    let r = ((scratch.get(i * 2 + 1).copied().unwrap_or(0) as f32) * vol)
-                        .clamp(-32768.0, 32767.0) as i16;
-                    if frame.len() == 1 {
-                        frame[0] = ((l as i32 + r as i32) / 2) as i16;
-                    } else if frame.len() >= 2 {
-                        frame[0] = l;
-                        frame[1] = r;
-                        for ch in &mut frame[2..] {
-                            *ch = 0;
-                        }
-                    }
-                }
-            },
-            err_fn,
-            None,
-        ),
-        SampleFormat::U16 => device.build_output_stream(
-            config,
-            move |data: &mut [u16], _| {
-                render_into_buffer(
-                    data.len() / channels.max(1),
-                    &mut scratch,
-                    &engine,
-                    &viz,
-                    &track_ended,
-                );
-                let vol = f32::from_bits(master_volume.load(Ordering::Relaxed));
-                for (i, frame) in data.chunks_mut(channels.max(1)).enumerate() {
-                    let l = ((scratch.get(i * 2).copied().unwrap_or(0) as f32) * vol)
-                        .clamp(-32768.0, 32767.0) as i32
-                        + 32768;
-                    let r = ((scratch.get(i * 2 + 1).copied().unwrap_or(0) as f32) * vol)
-                        .clamp(-32768.0, 32767.0) as i32
-                        + 32768;
-                    if frame.len() == 1 {
-                        frame[0] = ((l + r) / 2) as u16;
-                    } else if frame.len() >= 2 {
-                        frame[0] = l as u16;
-                        frame[1] = r as u16;
-                        for ch in &mut frame[2..] {
-                            *ch = 32768;
-                        }
-                    }
-                }
-            },
-            err_fn,
-            None,
-        ),
-        _ => Err(cpal::BuildStreamError::StreamConfigNotSupported),
+fn copy_f32_slice(src: &[f32], out: *mut f32, max_len: u32) -> u32 {
+    if out.is_null() || max_len == 0 {
+        return 0;
     }
+    let n = src.len().min(max_len as usize);
+    unsafe {
+        std::ptr::copy_nonoverlapping(src.as_ptr(), out, n);
+    }
+    n as u32
 }
 
 #[no_mangle]
@@ -308,10 +115,7 @@ pub extern "C" fn formatune_create() -> *mut DesktopHandle {
         sample_rate,
         _stream: stream,
         source: Mutex::new(None),
-        export_running: Arc::new(AtomicBool::new(false)),
-        export_progress: Arc::new(AtomicU32::new(0)),
-        export_cancelled: Arc::new(AtomicBool::new(false)),
-        export_result: Arc::new(Mutex::new(None)),
+        export: ExportState::default(),
     }))
 }
 
@@ -403,57 +207,10 @@ pub extern "C" fn formatune_inspect_subtracks(path_utf8: *const c_char) -> *mut 
     let Some(path_str) = from_c_str(path_utf8) else {
         return err_json("Invalid UTF-8 path");
     };
-    let path = PathBuf::from(&path_str);
-    let data = match fs::read(&path) {
-        Ok(b) => b,
-        Err(e) => return err_json(&format!("Failed to read file: {e}")),
-    };
-    let file_name = path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("unknown");
-    let libs = collect_companion_libs(&path);
-    match FormatuneEngine::inspect_subtracks_with_libs(&data, file_name, &libs) {
-        Ok(list) => to_c_string(&serde_json::to_string(&list).unwrap_or_else(|_| "[]".to_string())),
+    match inspect_subtracks_json(&PathBuf::from(&path_str)) {
+        Ok(json) => to_c_string(&json),
         Err(e) => err_json(&e),
     }
-}
-
-fn parse_psf_tag_quick(data: &[u8]) -> Option<(String, u64)> {
-    let needle = b"[TAG]";
-    let start = data.windows(needle.len()).rposition(|w| w == needle)?;
-    let tag_text = String::from_utf8_lossy(&data[start + needle.len()..]);
-    let mut title = String::new();
-    let mut dur_ms = 0u64;
-    for line in tag_text.lines() {
-        if let Some((k, v)) = line.split_once('=') {
-            let key = k.trim().to_ascii_lowercase();
-            let val = v.trim();
-            if key == "title" && !val.is_empty() {
-                title = val.to_string();
-            } else if key == "length" && !val.is_empty() {
-                // Parse mm:ss(.ms) or ss(.ms)
-                let parts: Vec<&str> = val.split(':').collect();
-                let secs: f64 = match parts.as_slice() {
-                    [m, s] => {
-                        m.trim().parse::<f64>().unwrap_or(0.0) * 60.0
-                            + s.trim().parse::<f64>().unwrap_or(0.0)
-                    }
-                    [h, m, s] => {
-                        h.trim().parse::<f64>().unwrap_or(0.0) * 3600.0
-                            + m.trim().parse::<f64>().unwrap_or(0.0) * 60.0
-                            + s.trim().parse::<f64>().unwrap_or(0.0)
-                    }
-                    [s] => s.trim().parse::<f64>().unwrap_or(0.0),
-                    _ => 0.0,
-                };
-                if secs > 0.0 {
-                    dur_ms = (secs * 1000.0).round() as u64;
-                }
-            }
-        }
-    }
-    Some((title, dur_ms))
 }
 
 #[no_mangle]
@@ -461,67 +218,9 @@ pub extern "C" fn formatune_inspect_file_meta(path_utf8: *const c_char) -> *mut 
     let Some(path_str) = from_c_str(path_utf8) else {
         return err_json("Invalid UTF-8 path");
     };
-    let path = PathBuf::from(&path_str);
-    let file_name = path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("unknown");
-    let ext = path
-        .extension()
-        .and_then(|s| s.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-
-    let data = match fs::read(&path) {
-        Ok(b) => b,
-        Err(e) => return err_json(&format!("Failed to read file: {e}")),
-    };
-
-    // Fast path 1: xSF / PSF family — parse [TAG] directly without booting emulators
-    if matches!(
-        ext.as_str(),
-        "psf" | "minipsf" | "psf2" | "minipsf2" | "2sf" | "mini2sf" | "gsf" | "minigsf" | "usf" | "miniusf"
-    ) {
-        let (title, dur_ms) = parse_psf_tag_quick(&data).unwrap_or_default();
-        let val = serde_json::json!({
-            "title": title,
-            "durationMs": dur_ms,
-            "subtracks": [],
-        });
-        return to_c_string(&val.to_string());
-    }
-
-    // Fast path 2: GME / FTM / FSB — inspect_subtracks_with_libs gives tags + subtracks
-    if matches!(
-        ext.as_str(),
-        "gbs" | "nsf" | "nsfe" | "spc" | "vgm" | "vgz" | "hes" | "ay" | "gym" | "kss" | "sap" | "ftm" | "0cc" | "dnm" | "fsb"
-    ) {
-        let libs = collect_companion_libs(&path);
-        if let Ok(list) = FormatuneEngine::inspect_subtracks_with_libs(&data, file_name, &libs) {
-            let title = list.first().map(|s| s.title.clone()).unwrap_or_default();
-            let dur_ms = list.first().map(|s| s.duration_ms).unwrap_or(0);
-            let val = serde_json::json!({
-                "title": title,
-                "durationMs": dur_ms,
-                "subtracks": list,
-            });
-            return to_c_string(&val.to_string());
-        }
-    }
-
-    // Fallback: temporary engine probe for FFmpeg / Tracker / MIDI tags
-    let mut eng = FormatuneEngine::new(44_100);
-    let libs = HashMap::new();
-    match eng.load_bytes_with_libs(&data, file_name, &libs) {
-        Ok(snap) => {
-            let val = serde_json::json!({
-                "title": snap.metadata.song,
-                "durationMs": snap.effective_duration_ms,
-                "subtracks": snap.subtracks,
-            });
-            to_c_string(&val.to_string())
-        }
-        Err(_) => to_c_string("{\"title\":\"\",\"durationMs\":0,\"subtracks\":[]}"),
+    match inspect_file_meta_json(&PathBuf::from(&path_str)) {
+        Ok(json) => to_c_string(&json),
+        Err(e) => err_json(&e),
     }
 }
 
@@ -628,8 +327,7 @@ pub extern "C" fn formatune_seek_ms(h: *mut DesktopHandle, ms: u64) -> i32 {
 #[no_mangle]
 pub extern "C" fn formatune_set_master_volume(h: *mut DesktopHandle, vol: f32) {
     if !h.is_null() {
-        let handle = unsafe { &*h };
-        handle
+        unsafe { &*h }
             .master_volume
             .store(vol.clamp(0.0, 1.5).to_bits(), Ordering::Relaxed);
     }
@@ -640,132 +338,81 @@ pub extern "C" fn formatune_take_track_ended(h: *mut DesktopHandle) -> i32 {
     if h.is_null() {
         return 0;
     }
-    let handle = unsafe { &*h };
-    if handle.track_ended.swap(false, Ordering::AcqRel) { 1 } else { 0 }
+    if unsafe { &*h }.track_ended.swap(false, Ordering::AcqRel) {
+        1
+    } else {
+        0
+    }
 }
 
 #[no_mangle]
 pub extern "C" fn formatune_toggle_voice_mute(h: *mut DesktopHandle, idx: u32) {
-    if !h.is_null() {
-        let handle = unsafe { &*h };
-        if let Ok(mut eng) = handle.engine.lock() {
-            eng.toggle_voice_mute(idx as usize);
-        }
-    }
+    with_engine_mut(h, |eng| eng.toggle_voice_mute(idx as usize));
 }
 
 #[no_mangle]
 pub extern "C" fn formatune_toggle_voice_solo(h: *mut DesktopHandle, idx: u32) {
-    if !h.is_null() {
-        let handle = unsafe { &*h };
-        if let Ok(mut eng) = handle.engine.lock() {
-            eng.toggle_voice_solo(idx as usize);
-        }
-    }
+    with_engine_mut(h, |eng| eng.toggle_voice_solo(idx as usize));
 }
 
 #[no_mangle]
 pub extern "C" fn formatune_reset_mixer(h: *mut DesktopHandle) {
-    if !h.is_null() {
-        let handle = unsafe { &*h };
-        if let Ok(mut eng) = handle.engine.lock() {
-            eng.reset_mixer();
-        }
-    }
+    with_engine_mut(h, FormatuneEngine::reset_mixer);
 }
 
 #[no_mangle]
 pub extern "C" fn formatune_set_tempo(h: *mut DesktopHandle, tempo: f64) {
-    if !h.is_null() {
-        if let Ok(mut eng) = unsafe { &*h }.engine.lock() {
-            eng.set_tempo(tempo);
-        }
-    }
+    with_engine_mut(h, |eng| eng.set_tempo(tempo));
 }
 
 #[no_mangle]
 pub extern "C" fn formatune_set_pitch(h: *mut DesktopHandle, semitones: f64) {
-    if !h.is_null() {
-        if let Ok(mut eng) = unsafe { &*h }.engine.lock() {
-            eng.set_pitch_semitones(semitones);
-        }
-    }
+    with_engine_mut(h, |eng| eng.set_pitch_semitones(semitones));
 }
 
 #[no_mangle]
 pub extern "C" fn formatune_set_link_tempo_pitch(h: *mut DesktopHandle, linked: i32) {
-    if !h.is_null() {
-        if let Ok(mut eng) = unsafe { &*h }.engine.lock() {
-            eng.set_link_tempo_pitch(linked != 0);
-        }
-    }
+    with_engine_mut(h, |eng| eng.set_link_tempo_pitch(linked != 0));
 }
 
 #[no_mangle]
 pub extern "C" fn formatune_reset_tempo_pitch(h: *mut DesktopHandle) {
-    if !h.is_null() {
-        if let Ok(mut eng) = unsafe { &*h }.engine.lock() {
-            eng.reset_tempo_pitch();
-        }
-    }
+    with_engine_mut(h, FormatuneEngine::reset_tempo_pitch);
 }
 
 #[no_mangle]
 pub extern "C" fn formatune_set_loop_mode(h: *mut DesktopHandle, infinite: i32) {
-    if !h.is_null() {
-        if let Ok(mut eng) = unsafe { &*h }.engine.lock() {
-            eng.set_loop_mode(if infinite != 0 {
-                LoopMode::Infinite
-            } else {
-                LoopMode::Finite
-            });
-        }
-    }
+    let mode = if infinite != 0 {
+        LoopMode::Infinite
+    } else {
+        LoopMode::Finite
+    };
+    with_engine_mut(h, |eng| eng.set_loop_mode(mode));
 }
 
 #[no_mangle]
 pub extern "C" fn formatune_set_loop_count(h: *mut DesktopHandle, count: u32) {
-    if !h.is_null() {
-        if let Ok(mut eng) = unsafe { &*h }.engine.lock() {
-            eng.set_loop_count(count);
-        }
-    }
+    with_engine_mut(h, |eng| eng.set_loop_count(count));
 }
 
 #[no_mangle]
 pub extern "C" fn formatune_set_fade_secs(h: *mut DesktopHandle, secs: u32) {
-    if !h.is_null() {
-        if let Ok(mut eng) = unsafe { &*h }.engine.lock() {
-            eng.set_fade_secs(secs);
-        }
-    }
+    with_engine_mut(h, |eng| eng.set_fade_secs(secs));
 }
 
 #[no_mangle]
 pub extern "C" fn formatune_set_default_length_secs(h: *mut DesktopHandle, secs: u32) {
-    if !h.is_null() {
-        if let Ok(mut eng) = unsafe { &*h }.engine.lock() {
-            eng.set_default_length_secs(secs);
-        }
-    }
+    with_engine_mut(h, |eng| eng.set_default_length_secs(secs));
 }
 
 #[no_mangle]
 pub extern "C" fn formatune_set_stereo_depth(h: *mut DesktopHandle, depth: f64) {
-    if !h.is_null() {
-        if let Ok(mut eng) = unsafe { &*h }.engine.lock() {
-            eng.set_stereo_depth(depth);
-        }
-    }
+    with_engine_mut(h, |eng| eng.set_stereo_depth(depth));
 }
 
 #[no_mangle]
 pub extern "C" fn formatune_set_echo_enabled(h: *mut DesktopHandle, enabled: i32) {
-    if !h.is_null() {
-        if let Ok(mut eng) = unsafe { &*h }.engine.lock() {
-            eng.set_echo_enabled(enabled != 0);
-        }
-    }
+    with_engine_mut(h, |eng| eng.set_echo_enabled(enabled != 0));
 }
 
 #[no_mangle]
@@ -856,8 +503,7 @@ pub extern "C" fn formatune_get_viz_header(
     if h.is_null() {
         return;
     }
-    let handle = unsafe { &*h };
-    if let Ok(v) = handle.viz.lock() {
+    if let Ok(v) = unsafe { &*h }.viz.lock() {
         unsafe {
             if !out_pos_ms.is_null() { *out_pos_ms = v.position_ms; }
             if !out_playing.is_null() { *out_playing = if v.is_playing { 1 } else { 0 }; }
@@ -868,17 +514,6 @@ pub extern "C" fn formatune_get_viz_header(
             if !out_falling_cnt.is_null() { *out_falling_cnt = v.falling_note_count as u32; }
         }
     }
-}
-
-fn copy_f32_slice(src: &[f32], out: *mut f32, max_len: u32) -> u32 {
-    if out.is_null() || max_len == 0 {
-        return 0;
-    }
-    let n = src.len().min(max_len as usize);
-    unsafe {
-        std::ptr::copy_nonoverlapping(src.as_ptr(), out, n);
-    }
-    n as u32
 }
 
 #[no_mangle]
@@ -941,9 +576,6 @@ pub extern "C" fn formatune_export_start(
         return 0;
     }
     let handle = unsafe { &*h };
-    if handle.export_running.load(Ordering::Acquire) {
-        return 0;
-    }
     let Some(out_str) = from_c_str(out_path_utf8) else {
         return 0;
     };
@@ -956,49 +588,11 @@ pub extern "C" fn formatune_export_start(
     let Some(src) = handle.source.lock().ok().and_then(|g| g.clone()) else {
         return 0;
     };
-
-    handle.export_running.store(true, Ordering::Release);
-    handle.export_progress.store(0, Ordering::Release);
-    handle.export_cancelled.store(false, Ordering::Release);
-    if let Ok(mut r) = handle.export_result.lock() {
-        *r = None;
+    if handle.export.start(src, PathBuf::from(out_str), opts) {
+        1
+    } else {
+        0
     }
-
-    let running = Arc::clone(&handle.export_running);
-    let prog = Arc::clone(&handle.export_progress);
-    let cancel = Arc::clone(&handle.export_cancelled);
-    let result_slot = Arc::clone(&handle.export_result);
-    let output_path = PathBuf::from(out_str);
-
-    std::thread::spawn(move || {
-        let outcome = export_track_to_file(
-            src.data.as_deref(),
-            &src.file_name,
-            &src.libs,
-            &opts,
-            &output_path,
-            |p| {
-                prog.store((p.clamp(0.0, 1.0) * 1000.0).round() as u32, Ordering::Relaxed);
-                !cancel.load(Ordering::Relaxed)
-            },
-        );
-        let json = match outcome {
-            Ok(r) => serde_json::json!({
-                "ok": true,
-                "path": output_path.display().to_string(),
-                "bytes": r.bytes_written,
-                "durationMs": r.duration_ms,
-            })
-            .to_string(),
-            Err(ExportError::Cancelled) => serde_json::json!({"error": "Export cancelled"}).to_string(),
-            Err(ExportError::Failed(e)) => serde_json::json!({"error": e}).to_string(),
-        };
-        if let Ok(mut guard) = result_slot.lock() {
-            *guard = Some(json);
-        }
-        running.store(false, Ordering::Release);
-    });
-    1
 }
 
 #[no_mangle]
@@ -1010,26 +604,21 @@ pub extern "C" fn formatune_export_poll(
     if h.is_null() {
         return std::ptr::null_mut();
     }
-    let handle = unsafe { &*h };
+    let (progress, running, result) = unsafe { &*h }.export.poll();
     unsafe {
         if !out_progress_per_mille.is_null() {
-            *out_progress_per_mille = handle.export_progress.load(Ordering::Relaxed);
+            *out_progress_per_mille = progress;
         }
         if !out_running.is_null() {
-            *out_running = if handle.export_running.load(Ordering::Acquire) { 1 } else { 0 };
+            *out_running = if running { 1 } else { 0 };
         }
     }
-    if let Ok(mut guard) = handle.export_result.lock() {
-        if let Some(msg) = guard.take() {
-            return to_c_string(&msg);
-        }
-    }
-    std::ptr::null_mut()
+    result.map(|msg| to_c_string(&msg)).unwrap_or(std::ptr::null_mut())
 }
 
 #[no_mangle]
 pub extern "C" fn formatune_export_cancel(h: *mut DesktopHandle) {
     if !h.is_null() {
-        unsafe { &*h }.export_cancelled.store(true, Ordering::Release);
+        unsafe { &*h }.export.cancel();
     }
 }

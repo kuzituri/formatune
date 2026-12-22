@@ -109,25 +109,51 @@ pub trait AudioDecoder: Send {
     fn render_i16(&mut self, out: &mut [i16]) -> Result<(), String>;
 }
 
-/// Supported file extensions for UI filtering & hints.
+/// Supported file extensions for UI filtering & hints (kept in sync with Android & Qt frontends).
 pub const SUPPORTED_EXTENSIONS: &[&str] = &[
     // GME (Console chiptunes & SPC)
     "nsf", "nsfe", "spc", "gbs", "vgm", "vgz", "hes", "ay", "gym", "kss", "sap",
-    // Highly Experimental (PS1 / PS2)
-    "psf", "minipsf", "psf2", "minipsf2",
-    // viogsf (GBA)
-    "gsf", "minigsf",
+    // PS1 / PS2 / GBA / NDS / N64 (xSF family)
+    "psf", "minipsf", "psf2", "minipsf2", "gsf", "minigsf", "2sf", "mini2sf", "usf", "miniusf",
+    // FamiTracker / Chiptune extras
+    "ftm", "0cc", "dnm", "s98", "mdx", "sid", "psid", "rsid",
     // OpenMPT / libxmp (Tracker Modules)
-    "mptm", "mod", "xm", "s3m", "it", "med", "stm", "mtm", "ult", "669", "far", "okt", "ptm", "mdl",
-    "imf", "amf", "dbm", "umx",
+    "mptm", "mod", "xm", "s3m", "it", "med", "stm", "mtm", "ult", "669", "far", "okt", "ptm",
+    "mdl", "imf", "amf", "ams", "dbm", "dmf", "dsm", "gdm", "j2b", "mo3", "mt2", "plm", "psm",
+    "umx", "sfx", "m15", "digi",
     // RustySynth (MIDI)
     "mid", "midi", "smf", "rmi",
-    // VGMStream (Console stream audio)
-    "brstm", "bcstm", "bfstm", "adx", "hca", "dsp", "idsp", "vag", "xa", "wav", "fsb", "wem",
-    "str", "aix", "genh", "hps", "ast", "rsd", "rwsd", "lwav",
+    // Standard & Lossless Audio (FFmpeg / libvorbis)
+    "mp3", "mp2", "mp1", "flac", "fla", "m4a", "m4b", "mp4", "aac", "alac", "opus", "oga", "spx",
+    "ogg", "logg", "wav", "lwav", "wma", "aiff", "aif", "aifc", "caf", "ape", "wv", "tta", "tak",
+    "mpc", "mka", "webm", "ac3", "eac3", "dts",
+    // VGMStream (Console & PC game stream audio)
+    "fsb", "wem", "svs", "psh", "vsv", "scd", "awb", "acb", "adx", "hca", "aix", "brstm", "bcstm",
+    "bfstm", "bfwav", "bcwav", "brwav", "bwav", "dsp", "idsp", "vag", "svag", "xa", "str", "msf",
+    "ss2", "ads", "genh", "txth", "hps", "ast", "rsd", "rwsd", "rws", "snd", "xwb", "xma", "at3",
+    "aa3", "oma", "bnsf", "bns", "ktss", "bgw", "sfd", "thp", "baf", "asf", "ckd", "csb", "eaac",
+    "g1l", "ikm", "isd", "mus", "nxa", "p3d", "sab", "sad", "sd9", "sgb", "sgd", "smh", "sng",
+    "sps", "stma", "swav", "vgs", "vs", "mib", "mih", "int", "raw", "pcm", "adp", "bnk",
 ];
 
 pub fn is_supported_extension(ext: &str) -> bool {
     let lower = ext.trim_start_matches('.').to_ascii_lowercase();
     SUPPORTED_EXTENSIONS.iter().any(|&e| e == lower)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn supported_extensions_cover_all_engines_case_insensitively() {
+        for ext in [
+            "spc", ".NSF", "psf2", "2SF", "usf", "ftm", "mp3", ".FLAC", "svs", "PSH", "ast",
+            "brstm", "scd", "awb", "acb", "mptm", "mid",
+        ] {
+            assert!(is_supported_extension(ext), "expected {ext} to be supported");
+        }
+        assert!(!is_supported_extension("txt"));
+        assert!(!is_supported_extension(".exe"));
+    }
 }
